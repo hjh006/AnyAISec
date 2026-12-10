@@ -4,6 +4,7 @@ import { ApiError, describeError, formatDate, request, workspacePath, type Works
 import { useScenarioContext, withAIWorkflow } from './scenario-context'
 import AIArtifactProvenance from './AIArtifactProvenance.vue'
 import AIAgentInventory from './AIAgentInventory.vue'
+import './workbench-heading.css'
 
 type AssetKind = 'applications' | 'models' | 'tools'
 interface AssetVersion {
@@ -63,7 +64,6 @@ const catalogViews = {
     title: 'AI 应用资产',
     description: '对照应用资产的草稿与发布版本，核对运行回执和关联处理活动。',
     listTitle: '应用列表',
-    refreshLabel: '刷新应用盘点',
     placeholder: '应用名称或标识',
   },
   models: {
@@ -71,7 +71,6 @@ const catalogViews = {
     title: 'AI 模型资产',
     description: '对照模型的草稿与发布版本，核对提供方、处理地域与启用状态。',
     listTitle: '模型列表',
-    refreshLabel: '刷新模型盘点',
     placeholder: '模型名称、标识或提供方',
   },
   tools: {
@@ -79,7 +78,6 @@ const catalogViews = {
     title: '工具与 MCP 资产',
     description: '核对工具协议、许可动作、高影响审批要求和 MCP 定义是否固定。',
     listTitle: '工具与 MCP 列表',
-    refreshLabel: '刷新工具盘点',
     placeholder: '工具名称、标识或协议（如 MCP）',
   },
 } as const
@@ -171,14 +169,19 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <AIAgentInventory v-if="initialSection === 'agents'" :workspace="workspace" @session-expired="emit('sessionExpired')" />
   <div v-else class="asset-inventory">
-    <header class="page-header">
-      <div><h1>{{ view.title }}</h1><p>{{ view.description }}</p></div>
-      <button class="button button-secondary" type="button" :disabled="loading" @click="load">{{ view.refreshLabel }}</button>
+    <header class="workbench-masthead">
+      <div><h1>AI 资产目录</h1><p>核对应用、模型与工具的草稿、发布版本和关联记录。</p></div>
+      <div class="page-actions">
+        <a v-if="['owner', 'operator', 'reviewer'].includes(workspace.role)" class="button button-secondary" :href="inventoryHref('section=agents')">Agent 资产与授权</a>
+        <a class="button button-secondary" :href="inventoryHref('tab=endpoints')">端侧 AI 发现</a>
+        <button class="button button-secondary" type="button" :disabled="loading" @click="load">刷新目录</button>
+      </div>
     </header>
-    <nav class="inventory-tabs" aria-label="相关资产入口">
-      <a v-if="['owner', 'operator', 'reviewer'].includes(workspace.role)" class="button button-secondary" :href="inventoryHref('section=agents')">Agent 资产与授权</a>
-      <a class="button button-secondary" :href="inventoryHref('tab=endpoints')">影子 AI 识别</a>
-      <a class="button button-secondary" :href="inventoryHref('tab=endpoints&section=skills')">Skills 自动发现</a>
+    <nav class="inventory-tabs inventory-type-switch" aria-label="资产类型">
+      <button v-for="tab in tabs" :key="tab" class="button button-secondary" type="button"
+              :class="{ active: kind === tab }" :aria-pressed="kind === tab" @click="select(tab)">
+        {{ catalogViews[tab].label }} <span v-if="inventory">{{ inventory[tab].length }}</span>
+      </button>
     </nav>
     <p v-if="error" class="message message-error" role="alert">{{ error }}<span v-if="inventory"> 下方保留上次读取结果。</span></p>
     <p v-if="loading" class="message" role="status">正在读取{{ view.title }}…</p>
@@ -194,14 +197,8 @@ onBeforeUnmount(() => controller.abort())
 
       <div class="inventory-workbench">
         <section class="panel inventory-list" aria-labelledby="inventory-list-title">
-          <div class="panel-heading"><h2 id="inventory-list-title">{{ view.listTitle }}</h2></div>
+          <div class="panel-heading"><div><h2 id="inventory-list-title">{{ view.listTitle }}</h2><p>{{ view.description }}</p></div></div>
           <div class="inventory-controls">
-            <nav aria-label="资产类型" class="inventory-tabs">
-              <button v-for="tab in tabs" :key="tab" class="button button-secondary" type="button"
-                      :class="{ active: kind === tab }" :aria-pressed="kind === tab" @click="select(tab)">
-                {{ catalogViews[tab].label }} <span>{{ inventory[tab].length }}</span>
-              </button>
-            </nav>
             <label class="field">搜索{{ view.label }}<input v-model="query" type="search" :placeholder="view.placeholder"></label>
           </div>
           <ul v-if="matched.length" class="inventory-entries">
@@ -282,6 +279,7 @@ onBeforeUnmount(() => controller.abort())
 
 <style scoped>
 .asset-inventory { min-width: 0; }
+.inventory-type-switch { margin-block-end: var(--section-gap); }
 .inventory-release { display: flex; flex-wrap: wrap; gap: 14px 28px; padding: 16px 20px; margin-block-end: 16px; }
 .inventory-release > div { display: grid; gap: 4px; min-width: 0; }
 .inventory-release span, .inventory-facts dt { color: var(--secondary); font-size: .8125rem; }

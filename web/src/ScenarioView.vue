@@ -6,7 +6,7 @@ import ScenarioDataPanel from './ScenarioDataPanel.vue'
 import ScenarioChecksPanel from './ScenarioChecksPanel.vue'
 import { defaultScenarioTasks, scenarioPresentations } from './scenario-presentation'
 import { useScenarioContext } from './scenario-context'
-import { productScenarios, scenarioEntryPath } from './scenario-navigation'
+import { productScenarios, scenarioEntryPath, type ScenarioTask } from './scenario-navigation'
 
 const props = defineProps<{ workspace: Workspace; scenarioId: string; taskId?: string }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
@@ -14,6 +14,17 @@ const checksPanel = ref<InstanceType<typeof ScenarioChecksPanel>>()
 const editor = computed(() => ['owner', 'operator'].includes(props.workspace.role))
 const scenario = computed(() => productScenarios.find(item => item.id === props.scenarioId))
 const task = computed(() => scenario.value?.tasks.find(item => item.id === props.taskId))
+const workbenchTitle = computed(() => props.scenarioId === 'ai' ? 'AI 数据安全检查' : props.scenarioId === 'incident' ? '风险监测与处置' : '')
+const workbenchDescription = computed(() => props.scenarioId === 'ai'
+  ? '在同一检查范围内核对 AI 使用、输入与知识库，以及模型和工具权限。'
+  : '按检查范围定位发现、追踪整改，并核对复测证据。')
+const workbenchEntries = computed(() => {
+  const entries = new Map<string, ScenarioTask['entries'][number]>(scenario.value?.views.map(item => [item.page, item]))
+  for (const entry of scenario.value?.tasks.flatMap(item => item.entries) ?? []) {
+    if (!entries.has(entry.page)) entries.set(entry.page, entry)
+  }
+  return [...entries.values()]
+})
 const presentation = computed(() => scenarioPresentations[props.scenarioId + '/' + (task.value?.id ?? defaultScenarioTasks[props.scenarioId])])
 const home = computed(() => `#/${encodeURIComponent(props.workspace.slug)}`)
 const { href } = useScenarioContext(props.workspace.slug)
@@ -51,30 +62,41 @@ function entryHref(page: string) {
     </template>
     <section v-else-if="!scenario" class="panel scenario-unavailable"><h1>未找到这个检查场景</h1><p>从导航选择已有场景，或返回概览核对已接入数据。</p><a class="button button-primary" :href="href('overview')">返回概览</a></section>
     <template v-else>
-      <a v-if="taskId" class="back-link" :href="scenarioHref"><Icon name="back"/>返回{{ scenario.label }}检查</a>
-      <header class="page-header scenario-header"><div><p class="eyebrow">技术检查 / {{ scenario.label }}</p><h1>{{ presentation?.title || task?.label || scenario.label }}</h1><p>{{ presentation?.focus || task?.summary || scenario.description }}</p></div><button v-if="editor && (!taskId || task)" class="button button-primary" type="button" :disabled="!checksPanel?.canRun" @click="checksPanel?.run()"><Icon name="checks"/>{{ checksPanel?.running ? '正在运行检查…' : '运行检查' }}</button></header>
+      <a v-if="taskId && !workbenchTitle" class="back-link" :href="scenarioHref"><Icon name="back"/>返回{{ scenario.label }}检查</a>
+      <header :class="workbenchTitle ? 'scenario-workbench-header' : 'page-header scenario-header'">
+        <div>
+          <p v-if="!workbenchTitle" class="eyebrow">技术检查 / {{ scenario.label }}</p>
+          <h1>{{ workbenchTitle || presentation?.title || task?.label || scenario.label }}</h1>
+          <p>{{ workbenchTitle ? workbenchDescription : presentation?.focus || task?.summary || scenario.description }}</p>
+        </div>
+        <button v-if="editor && (!taskId || task)" class="button button-primary" type="button" :disabled="!checksPanel?.canRun" @click="checksPanel?.run()"><Icon name="checks"/>{{ checksPanel?.running ? '正在运行检查…' : '运行检查' }}</button>
+      </header>
       <section v-if="taskId && !task" class="panel scenario-unavailable"><h2>未找到这项技术检查</h2><p>请从当前场景重新选择检查任务。</p><a class="button button-secondary" :href="scenarioHref">查看本场景检查项</a></section>
       <template v-else>
-        <nav class="scenario-task-switcher scenario-check-task-nav" :aria-label="scenario.label + '专项技术检查'"><a :href="scenarioHref" :aria-current="!taskId ? 'page' : undefined">场景综合技术检查</a><a v-for="item in scenario.tasks" :key="item.id" :href="taskHref(item.id)" :aria-current="task?.id === item.id ? 'page' : undefined">{{ item.label }}</a></nav>
-        <ScenarioDataPanel :workspace="workspace" :scenario-id="scenarioId" :task-id="taskId" technical @session-expired="emit('sessionExpired')"><template #checks="{scope,data,asset,activity}"><ScenarioChecksPanel ref="checksPanel" :workspace="workspace" :scenario-id="scenarioId" :task-id="taskId" :asset-id="scope.assetId" :activity-id="scope.activityId" :scope-ready="scope.ready" :task-data="data" :selected-asset="asset" :selected-activity="activity" @session-expired="emit('sessionExpired')"/></template></ScenarioDataPanel>
+        <nav v-if="!workbenchTitle" class="scenario-task-switcher scenario-check-task-nav" :aria-label="scenario.label + '专项技术检查'"><a :href="scenarioHref" :aria-current="!taskId ? 'page' : undefined">场景综合技术检查</a><a v-for="item in scenario.tasks" :key="item.id" :href="taskHref(item.id)" :aria-current="task?.id === item.id ? 'page' : undefined">{{ item.label }}</a></nav>
+        <ScenarioDataPanel :workspace="workspace" :scenario-id="scenarioId" :task-id="workbenchTitle ? '' : taskId" :independent-scope="!!workbenchTitle && checksPanel?.runtimeEnabled" technical @session-expired="emit('sessionExpired')">
+          <template #checks="{scope,data,asset,activity}">
+            <ScenarioChecksPanel ref="checksPanel" :workspace="workspace" :scenario-id="scenarioId" :task-id="taskId" :asset-id="scope.assetId" :activity-id="scope.activityId" :scope-ready="scope.ready" :task-data="data" :selected-asset="asset" :selected-activity="activity" @session-expired="emit('sessionExpired')"/>
+          </template>
+        </ScenarioDataPanel>
         <details class="panel scenario-secondary-section">
           <summary>相关技术台账与辅助证据</summary>
           <div class="scenario-secondary-body">
             <p>检查判定以本次采用范围和证据时点为准。</p>
             <p><a :href="href('discovery')">查看数据来源</a> · <a :href="href('capabilities?tab=files')">文件识别证据</a> · <a :href="href('capabilities?tab=value-search')">指纹溯源</a></p>
-            <ul class="scenario-result-list"><li v-for="view in scenario.views" :key="view.page"><a :href="entryHref(view.page)"><div><h3>{{ view.label }}</h3><p>{{ view.description }}</p></div><Icon name="chevron"/></a></li></ul>
-            <ul v-if="task?.entries.length" class="scenario-entry-list"><li v-for="entry in task.entries" :key="entry.page + entry.label"><a :href="entryHref(entry.page)"><div><strong>{{ entry.label }}</strong><p v-if="entry.description">{{ entry.description }}</p></div><Icon name="chevron"/></a></li></ul>
+            <ul class="scenario-result-list"><li v-for="view in workbenchTitle ? workbenchEntries : scenario.views" :key="view.page"><a :href="entryHref(view.page)"><div><h3>{{ view.label }}</h3><p v-if="view.description">{{ view.description }}</p></div><Icon name="chevron"/></a></li></ul>
+            <ul v-if="!workbenchTitle && task?.entries.length" class="scenario-entry-list"><li v-for="entry in task.entries" :key="entry.page + entry.label"><a :href="entryHref(entry.page)"><div><strong>{{ entry.label }}</strong><p v-if="entry.description">{{ entry.description }}</p></div><Icon name="chevron"/></a></li></ul>
           </div>
         </details>
-        <details v-if="task || scenario.sources.length" class="panel scenario-secondary-section">
+        <details v-if="workbenchTitle || task || scenario.sources.length" class="panel scenario-secondary-section">
           <summary>检查依据、适用条件与证据参考</summary>
           <div class="scenario-secondary-body">
-            <template v-if="task">
-              <h2>适用条件与核查要求</h2>
-              <ul class="scenario-guidance-list"><li v-for="requirement in task.requirements" :key="requirement">{{ requirement }}</li></ul>
-              <h2>证据参考内容</h2>
-              <ul class="scenario-material-list"><li v-for="material in task.deliverables" :key="material"><Icon name="reports"/><span>{{ material }}</span></li></ul>
-              <p v-if="task.gap" class="scenario-secondary-gap">{{ task.gap }}</p>
+            <template v-for="item in workbenchTitle ? scenario.tasks : task ? [task] : []" :key="item.id">
+              <h2>{{ workbenchTitle ? item.label : '适用条件与核查要求' }}</h2>
+              <ul class="scenario-guidance-list"><li v-for="requirement in item.requirements" :key="requirement">{{ requirement }}</li></ul>
+              <h3 v-if="workbenchTitle">证据参考内容</h3><h2 v-else>证据参考内容</h2>
+              <ul class="scenario-material-list"><li v-for="material in item.deliverables" :key="material"><Icon name="reports"/><span>{{ material }}</span></li></ul>
+              <p v-if="item.gap" class="scenario-secondary-gap">{{ item.gap }}</p>
             </template>
             <template v-if="scenario.sources.length">
               <h2>公开依据与版本</h2>
@@ -94,6 +116,10 @@ function entryHref(page: string) {
 .scenario-header > div { min-width: 0; }
 .scenario-header h1 { overflow-wrap: anywhere; }
 .scenario-header .button { flex: none; max-width: 100%; }
+.scenario-workbench-header { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; min-width: 0; padding: 4px 0 6px; }
+.scenario-workbench-header h1 { margin: 0; color: var(--ink); font-size: clamp(24px, 2.2vw, 34px); line-height: 1.3; }
+.scenario-workbench-header p { margin: 6px 0 0; color: var(--secondary); font-size: var(--type-meta); line-height: 1.65; }
+.scenario-workbench-header .button { min-height: 44px; }
 .scenario-brief { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 22px 24px; gap: 24px; }
 .scenario-brief > div + div { padding-left: 24px; border-left: 1px solid var(--line); }
 .scenario-brief dt { margin-bottom: 9px; color: var(--secondary); font-size: 12px; font-weight: 600; }

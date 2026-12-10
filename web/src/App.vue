@@ -172,7 +172,6 @@ const activeScenario = computed(() => {
   return scenarios.find(item => item.id === route.value.sceneId && scenarioOwnsPage(item, route.value.page))
     || primaryScenarioForPage(route.value.page)
 })
-const activeTask = computed(() => route.value.page === 'scenarios' ? activeScenario.value?.tasks.find(item => item.id === route.value.contextId) : undefined)
 const landingWorkflow = computed(() => workflowLanding(route.value))
 const returnWorkflow = computed(() => {
   const workflow = route.value.workflow
@@ -182,14 +181,12 @@ const activeMenuEntry = computed(() => activeWorkspaceNavigation(route.value.nav
 const activePage = computed(() => {
   if (route.value.page === 'audit' && route.value.recordId !== 'actions') return '来源请求审计'
   if (route.value.page === 'ai-security' && route.value.capabilityTab === 'evidence' && route.value.workspaceEvidence) return '工作区运行回执'
-  if (activeTask.value) return activeTask.value.label
   if (route.value.page === 'scenarios' && activeScenario.value) return activeMenuEntry.value?.item.label || activeScenario.value.label
   return activeMenuEntry.value?.item.label || pages.find(item => item.id === route.value.page)?.label || '概览'
 })
 const navigationPalette = ref<InstanceType<typeof NavigationPalette>>()
 const activeGroup = computed(() => {
   if (returnWorkflow.value) return aiWorkflows[returnWorkflow.value].title
-  if (activeTask.value && activeScenario.value) return activeMenuEntry.value?.parent?.label || activeScenario.value.label
   return activeMenuEntry.value?.group.label || activeScenario.value?.label || '工作区'
 })
 const scenarioReturn = ref<{ slug: string; path: string; label: string; sceneId: string } | null>(null)
@@ -251,7 +248,7 @@ function syncRoute() {
     && !workflowLanding(next) && !next.workflow
     && (!requestedScene || next.sceneId === previous.recordId)) {
     const scene = scenarios.find(item => item.id === previous.recordId)!
-    scenarioReturn.value = { slug: previous.slug, sceneId: scene.id, path: `scenarios/${scene.id}${previous.contextId ? '/' + previous.contextId : ''}`, label: scene.tasks.find(item => item.id === previous.contextId)?.label || scene.label }
+    scenarioReturn.value = { slug: previous.slug, sceneId: scene.id, path: `scenarios/${scene.id}${previous.contextId ? '/' + previous.contextId : ''}`, label: scene.id === 'ai' ? 'AI 数据安全检查' : scene.label }
   } else if (next.slug !== previous.slug || workflowLanding(next) || ['overview', 'scenarios'].includes(next.page)
     || requestedScene && scenarioReturn.value && next.sceneId !== scenarioReturn.value.sceneId) {
     scenarioReturn.value = null
@@ -411,7 +408,7 @@ onUnmounted(() => {
         <ScenarioView v-else-if="route.page === 'scenarios'" :key="`${workspace.slug}/scenarios/${route.recordId}/${route.contextId}`" :workspace="workspace" :scenario-id="route.recordId" :task-id="route.contextId" @session-expired="sessionExpired" />
         <AISecurityPlatform v-else-if="route.page === 'security-platform'" :key="`${workspace.slug}/${route.capabilityTab}`" :initial-tab="route.capabilityTab" :workspace="workspace" @session-expired="sessionExpired" />
         <AIEndpointInventory v-else-if="route.page === 'ai-security' && route.recordId === 'inventory' && route.capabilityTab === 'endpoints'"
-                             :key="`${workspace.slug}/endpoints/${route.securitySection}`" :workspace="workspace"
+                             :key="workspace.slug + '/endpoints'" :workspace="workspace"
                              :view="route.securitySection === 'skills' ? 'skills' : 'tools'" @session-expired="sessionExpired" />
         <AIAssetInventory v-else-if="route.page === 'ai-security' && route.recordId === 'inventory'" :key="workspace.slug"
                           :workspace="workspace" :initial-section="route.securitySection" @session-expired="sessionExpired" />

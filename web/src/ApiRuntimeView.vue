@@ -2,10 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, describeError, formatDate, mutationNeedsReadback, request, workspacePath, type Workspace } from './api'
 import Icon from './Icon.vue'
+import ApiProtectionNav from './ApiProtectionNav.vue'
 import RuntimeFindingsPanel from './RuntimeFindingsPanel.vue'
 import RuntimeMonitor from './RuntimeMonitor.vue'
 import type { RuntimeFinding } from './runtime-findings'
 import './api-security-view.css'
+import './workbench-heading.css'
 
 const kinds = { gateway: '独立采集 Agent / 网关日志', otlp: '应用探针（OTLP）' }
 type SourceKind = keyof typeof kinds
@@ -51,7 +53,6 @@ interface RuntimeRoute {
 const props = defineProps<{ workspace: Workspace }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const home = `#/${encodeURIComponent(props.workspace.slug)}`
-const scanPath = home + '/api-security'
 const runtimePath = workspacePath(props.workspace.slug) + '/api-security/runtime'
 const owner = computed(() => props.workspace.role === 'owner')
 const view = ref<'routes' | 'sources' | 'monitor' | 'findings'>('routes')
@@ -290,11 +291,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="api-workbench api-runtime">
-    <a class="back-link api-back" :href="scanPath"><Icon name="back" />返回契约扫描</a>
-    <header class="api-masthead api-masthead--detail">
+    <header class="workbench-masthead">
       <div class="api-masthead-copy">
-        <p class="api-scan-index">API 安全</p>
-        <h1>{{ view === 'monitor' ? 'API 流量监测' : view === 'findings' ? '运行时风险研判' : 'API 运行时观测' }}</h1>
+        <h1>API 运行时观测</h1>
         <p class="api-scan-context">通过独立采集 Agent 观测服务入口，也可接入既有网关日志和 OTLP 应用追踪。按服务别名与最新 OpenAPI 契约对照。</p>
       </div>
       <div class="page-actions api-runtime-actions">
@@ -306,6 +305,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </header>
+    <ApiProtectionNav :slug="workspace.slug" current="runtime" />
     <p v-if="notice" class="message message-success" role="status">{{ notice }}</p>
     <p v-if="loadError" class="message message-error" role="alert">{{ loadError }}</p>
     <p v-else-if="loading && !loaded" class="message" role="status">正在读取运行时观测…</p>

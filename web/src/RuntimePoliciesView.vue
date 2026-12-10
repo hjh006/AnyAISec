@@ -5,6 +5,8 @@ import { ApiError, describeError, mutationNeedsReadback, formatDate, request, wo
 import type { RuntimeEvidenceSource } from './runtime-evidence-scope'
 import { lifecycleCategoryLabels } from './api-lifecycle'
 import Icon from './Icon.vue'
+import ApiProtectionNav from './ApiProtectionNav.vue'
+import './workbench-heading.css'
 import { policyReadback, runtimeDetectionDescriptions, runtimeDetectionLabels, type RuntimeDetectionPolicy, type RuntimePolicyPage } from './runtime-policies'
 
 const props = defineProps<{ workspace: Workspace }>()
@@ -38,7 +40,6 @@ const historyError = ref('')
 let historyRequest = 0
 const canEdit = computed(() => props.workspace.role === 'owner')
 const windowRule = computed(() => ['subject_bulk_access', 'error_spike', 'off_hours','subject_repeated_access','subject_multi_ip','subject_multi_region'].includes(form.value?.rule||''))
-const home = `#/${encodeURIComponent(props.workspace.slug)}`
 const savedPolicy = computed(() => page.value?.items.find(item => policyKey(item) === selected.value))
 const policyScopeSource = computed(() => form.value?.sourceId ? sourceOptions.value.find(source => source.id === form.value?.sourceId)?.name || '来源 #' + form.value.sourceId : '各已授权来源分别计算')
 
@@ -115,10 +116,11 @@ onBeforeUnmount(() => active.abort())
 
 <template>
   <div ref="workbench">
-    <header class="page-header">
-      <div><p class="eyebrow">安全运营</p><h1 ref="pageHeading" tabindex="-1">运行时检测策略</h1><p>配置真实观测信号的阈值，将命中送入检查、整改和独立复核。</p></div>
-      <div class="page-actions"><a class="button button-secondary" :href="home + '/api-security/runtime'">运行时发现</a><button class="button button-secondary" type="button" :disabled="loading || saving" @click="load()">刷新策略</button></div>
+    <header class="workbench-masthead">
+      <div><h1 ref="pageHeading" tabindex="-1">运行时检测策略</h1><p>配置真实观测信号的阈值，将命中送入检查、整改和独立复核。</p></div>
+      <button class="button button-secondary" type="button" :disabled="loading || saving" @click="load()">刷新策略</button>
     </header>
+    <ApiProtectionNav :slug="workspace.slug" current="policies" />
     <p v-if="error" class="message message-error" role="alert">{{ error }}<span v-if="error.includes('冲突')"> 请刷新当前策略后重新修改。</span></p>
     <p v-if="needsReadback" class="message message-warning" role="status">本次保存结果尚未核实，请刷新策略并核对本规则已保存的全部范围；原草稿保留，取消提示或切换记录不会解锁旧修订提交。</p><p v-if="readAt" class="muted">策略读取于 {{formatDate(readAt,true)}}；保存时服务端继续核对修订。{{error?' 当前保留上次成功读取的配置。':''}}</p>
     <p v-if="saved" class="message message-success" role="status">{{ saved }}</p>

@@ -5,7 +5,9 @@ import { ApiError, describeError, downloadFile, formatDate, request, workspacePa
 import { postgresSensitivityLabel as sensitivityLabel } from './postgresql'
 import { canManageChecks } from './workflow'
 import Icon from './Icon.vue'
+import ApiProtectionNav from './ApiProtectionNav.vue'
 import './api-security-view.css'
+import './workbench-heading.css'
 
 interface ScanSummary {
   id: number
@@ -154,25 +156,24 @@ onBeforeUnmount(() => active.abort())
 
 <template>
   <div class="api-workbench" :class="{'api-workbench--list': !scanId }">
-    <a v-if="scanId" class="back-link api-back" :href="scanPath"><Icon name="back" />返回 API 安全</a>
-    <header class="api-masthead" :class="{ 'api-masthead--detail': scanId }">
+    <a v-if="scanId" class="back-link api-back" :href="scanPath"><Icon name="back" />返回契约扫描</a>
+    <header class="workbench-masthead">
       <div class="api-masthead-copy">
         <p v-if="scanId" class="api-scan-index">API 安全 · 扫描 #{{ scanId }}</p>
-        <h1>{{ scanId ? (detail?.source ? detail.source + ' · 契约扫描详情' : 'API 契约扫描详情') : 'API 安全' }}</h1>
+        <h1>{{ scanId ? (detail?.source ? detail.source + ' · 契约扫描详情' : 'API 契约扫描详情') : 'API 契约扫描' }}</h1>
         <p class="api-scan-context">
           {{ scanId ? '依据接口契约分析，运行时行为待验证。' : '盘点接口、鉴权声明与疑似敏感字段，将契约发现登记到监管检查。' }}
         </p>
       </div>
-      <div class="page-actions">
-        <a class="button button-secondary" :href="scanPath + '/runtime'"><Icon name="automation" />运行时观测</a>
-        <button v-if="detail" type="button" class="button button-primary api-export" :disabled="exporting" @click="exportScan">
+      <div v-if="detail" class="page-actions">
+        <button type="button" class="button button-primary api-export" :disabled="exporting" @click="exportScan">
           <Icon name="download" />{{ exporting ? '正在导出…' : '导出 JSON' }}
         </button>
       </div>
     </header>
     <p v-if="exportError" class="message message-error page-feedback" role="alert">{{ exportError }}</p>
 
-    <nav class="api-context-tabs" aria-label="API安全视图"><a :href="scanPath" aria-current="page">契约扫描</a><a :href="scanPath + '/runtime'">运行时观测</a></nav>
+    <ApiProtectionNav v-if="!scanId" :slug="workspace.slug" current="contract" />
     <dl v-if="!scanId && scans.length" class="api-metrics rw-inline-metrics" aria-label="最近扫描范围与最新契约"><div class="api-metric"><dt>已显示扫描（最多25次）</dt><dd>{{ scans.length }}</dd></div><div class="api-metric"><dt>最新契约 · 接口操作</dt><dd>{{ scans[0]?.operationCount }}</dd></div><div class="api-metric"><dt>最新契约 · 字段候选</dt><dd>{{ scans[0]?.sensitiveFieldCount }}</dd></div><div class="api-metric"><dt>最新契约 · 待核查信号</dt><dd>{{ scans[0]?.findingCount }}</dd></div></dl>
     <div v-if="!scanId" class="api-scan-layout">    <section  class="panel api-panel" aria-labelledby="api-history-title" :aria-busy="loading">
       <div class="api-panel-heading">

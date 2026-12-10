@@ -11,6 +11,7 @@ import ClassificationEvaluation from './ClassificationEvaluation.vue'
 import Icon from './Icon.vue'
 import GovernanceSteps from './GovernanceSteps.vue'
 import './governance-workspace.css'
+import './workbench-heading.css'
 import ClassificationWorkbench from './ClassificationWorkbench.vue'
 import { useScenarioContext } from './scenario-context'
 import { classificationCandidateMethodLabel, taxonomyPath, type ClassificationCandidate } from './classification-workbench'
@@ -248,9 +249,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="classification-view">
     <a v-if="assetId" class="back-link" :href="link('classification')"><Icon name="back" />返回分类台账</a>
-    <header class="page-header">
+    <header :class="assetId ? 'page-header' : 'workbench-masthead'">
       <div>
-        <p class="eyebrow">数据分类分级</p>
+        <p v-if="assetId" class="eyebrow">数据分类分级</p>
         <h1>{{ assetId ? '分类确认与判定依据' : '分类分级' }}</h1>
         <p>{{ assetId ? '核对自动识别线索，记录分类决定和判定依据。' : '默认自有识别引擎，模型建议、人工确认和独立发布分别留证。' }}</p>
       </div>
@@ -268,7 +269,7 @@ onBeforeUnmount(() => {
     <p v-if="collectionError" class="message message-error page-feedback" role="alert">{{ collectionError }}</p>
     <p v-if="collectionNotice" class="message message-success page-feedback" role="status">{{ collectionNotice }}</p>
 
-    <GovernanceSteps :labels="['数据准备','分类识别','确认与修订','发布采用','复核归档']" :current="assetId?2:1"/>
+    <GovernanceSteps v-if="assetId" :labels="['数据准备','分类识别','确认与修订','发布采用','复核归档']" :current="2"/>
     <ClassificationWorkbench v-if="!assetId" :workspace="workspace" @session-expired="emit('sessionExpired')" />
 
     <div v-else-if="detail" class="classification-detail">

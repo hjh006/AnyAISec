@@ -106,6 +106,13 @@ function reviewReasons(item: WorkbenchItem) {
   return reasons
 }
 function facet(key: 'category' | 'businessLevel' | 'statutoryCategory' | 'source' | 'system' | 'kind') { return page.value?.facets[key] ?? [] }
+const objectTypes = computed(() => {
+  const entries = new Map(facet('kind').map(item => [item.key, item]))
+  for (const kind of ['file', filters.kind]) {
+    if (kind && !entries.has(kind)) entries.set(kind, { key: kind, count: 0 })
+  }
+  return [...entries.values()]
+})
 
 const action = ref('')
 const actionHeading = ref<HTMLElement>()
@@ -237,8 +244,6 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
 <template>
   <section class="classification-workbench governance-classification" :aria-busy="loading || busy">
 
-    <section v-if="page" class="governance-distribution" aria-label="工作区数据属性分布"><strong><Icon name="assets"/>工作区数据属性</strong><div class="governance-distribution-bar"><span v-for="entry in facet('category')" :key="entry.key" :style="{flex:Math.max(1,entry.count)}">{{categoryLabels[entry.key]||entry.key||'未知'}} {{entry.count}}</span></div><small>全局分布；本次筛选 {{page.total}} 项。业务场景仅用于导航。</small></section>
-
     <nav class="workbench-tabs" aria-label="分类分级工作视图"><button v-for="item in tabs" :key="item.key" type="button" :disabled="busy" :aria-pressed="tab === item.key" :class="{ active: tab === item.key }" @click="tab = item.key">{{ item.label }}</button></nav>
     <p v-if="error" class="message message-error workbench-message" role="alert">{{ error }}<button v-if="!busy && !loading" type="button" class="table-link" @click="tab === 'publications' ? loadPublications() : load(page?.page ?? 1)">重新读取</button></p>
     <p v-if="notice" class="message message-success workbench-message" role="status">{{ notice }}</p>
@@ -247,10 +252,15 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
       <form class="panel workbench-filters" @submit.prevent="load()">
         <div class="workbench-search">
           <label for="classification-q">搜索台账<input id="classification-q" v-model="filters.q" type="search" :disabled="loading || busy" maxlength="100" placeholder="资产名、来源或库表字段"></label>
+          <label for="classification-kind" class="workbench-object-type">对象类型
+            <select id="classification-kind" v-model="filters.kind" :disabled="loading || busy">
+              <option value="">全部对象</option>
+              <option v-for="entry in objectTypes" :key="entry.key" :value="entry.key">{{ objectKindLabels[entry.key] || entry.key }}（{{ entry.count }}）</option>
+            </select>
+          </label>
           <div class="page-actions"><button class="button button-primary" :disabled="loading || busy">查询</button><button class="button button-secondary" type="button" :disabled="loading || busy" @click="reset">重置</button></div>
         </div>
-        <details class="governance-filter-options"><summary>筛选来源、类型、分类与发布状态</summary>        <fieldset class="workbench-filter-grid" :disabled="loading || busy"><legend class="visually-hidden">分类台账筛选条件</legend>
-          <label>对象类型<select v-model="filters.kind"><option value="">全部对象</option><option v-for="entry in facet('kind')" :key="entry.key" :value="entry.key">{{ objectKindLabels[entry.key] || entry.key }}（{{ entry.count }}）</option></select></label>
+        <details class="governance-filter-options"><summary>筛选来源、分类与发布状态</summary>        <fieldset class="workbench-filter-grid" :disabled="loading || busy"><legend class="visually-hidden">分类台账筛选条件</legend>
           <label>来源<select v-model="filters.source"><option value="">全部来源</option><option v-for="entry in facet('source')" :key="entry.key" :value="entry.key">{{ entry.key || '未记录' }}（{{ entry.count }}）</option></select></label>
           <label>系统<select v-model="filters.system"><option value="">全部系统</option><option v-for="entry in facet('system')" :key="entry.key" :value="entry.key">{{ entry.key || '未记录' }}（{{ entry.count }}）</option></select></label>
           <label>数据属性<select v-model="filters.category"><option value="">全部属性</option><option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ label }}</option></select></label>
@@ -307,6 +317,10 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
 @media(max-width:1099px){.workbench-body{grid-template-columns:minmax(0,1fr)}.workbench-context{grid-template-columns:minmax(0,1fr) 270px}.workbench-filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.workbench-taxonomy{grid-template-columns:minmax(0,1fr) 280px}.workbench-publications{grid-template-columns:240px minmax(0,1fr)}}
 @media(max-width:767px){.workbench-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.workbench-metrics>div:nth-child(4){border-left:0}.workbench-metrics>div:nth-child(n+4){border-top:1px solid var(--line)}.workbench-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.workbench-context,.workbench-publications,.workbench-taxonomy,.workbench-distributions{grid-template-columns:minmax(0,1fr)}.workbench-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.workbench-publication-list{max-height:300px}.workbench-selection{flex-wrap:wrap}.workbench-tabs{gap:20px}.workbench-distributions{gap:18px}.workbench-distributions>section+section{border-top:1px solid var(--line);padding-top:18px}.workbench-pagination{align-items:flex-start}}
 @media(prefers-reduced-motion:reduce){.classification-workbench *{scroll-behavior:auto;transition:none}}
+.workbench-search > .workbench-object-type { flex-basis: 12rem; max-width: 16rem; }
+@media (max-width: 650px) {
+  .workbench-search > .workbench-object-type { max-width: none; }
+}
 </style>
 
 <style scoped>.workbench-scenario-actions{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);display:grid;gap:10px;font-size:12px}.workbench-scenario-actions h4{font-size:12px;color:var(--secondary);font-weight:600}.workbench-scenario-actions a{display:flex;justify-content:space-between;align-items:center}.workbench-scenario-actions .icon{width:14px;height:14px}</style>

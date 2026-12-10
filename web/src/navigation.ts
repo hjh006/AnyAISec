@@ -88,26 +88,17 @@ function navGroup(id: string, label: string, icon: string, items: (MenuItem | Me
     : { ...item, group: label, workflow }) }
 }
 
-const scenarioOverviews: Partial<Record<string, readonly [label: string, icon: string]>> = {
-  ai: ['AI 检查概览', 'api-security'],
-  incident: ['风险处置概览', 'warning'],
-}
-
-const scenarioMenu = productScenarios.map(scene => {
-  const path = `scenarios/${scene.id}`
-  const label = scene.id === 'ai' ? 'AI 数据安全检查' : scene.label
-  const [overviewLabel, overviewIcon] = scenarioOverviews[scene.id] ?? [`${label}概览`, scene.icon]
-  const overview = nav(path, overviewLabel, overviewIcon, scene.description)
-  if (!scene.tasks.length) return { ...overview, label }
-  return navBranch(label, scene.icon, overview, scene.tasks.map(task => {
-    const taskPath = `${path}/${task.id}`
-    const entry = nav(taskPath, task.label, scene.icon, task.summary)
-    if (task.canonicalPath && task.canonicalPath !== taskPath) {
-      return { ...entry, destination: `${task.canonicalPath}?navScenario=${scene.id}` }
-    }
-    return entry
-  }))
-})
+const scenarioMenu = productScenarios.map(scene => nav(
+  `scenarios/${scene.id}`,
+  scene.id === 'ai' ? 'AI 数据安全检查' : scene.label,
+  scene.icon,
+  [
+    scene.id === 'ai' ? 'AI 检查概览' : '风险处置概览 风险工作台 执行回执 独立复核',
+    '场景综合技术检查',
+    ...scene.tasks.map(task => task.label),
+    scene.description,
+  ].join(' '),
+))
 
 export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   navGroup('workspace', '概览', 'overview', [
@@ -116,15 +107,10 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   navGroup('security', 'AI 安全', 'shield', [
     productNavigation[1],
     navBranch('AI 资产盘点', 'ai',
-      nav('ai-security/inventory', 'AI 应用资产', 'ai', '应用资产 运行覆盖'), [
+      nav('ai-security/inventory', 'AI 资产目录', 'ai', 'AI 应用资产 运行覆盖 AI 模型资产 工具与 MCP 资产'), [
         nav('ai-security/inventory?section=agents', 'Agent 资产与授权', 'shield', '主体 权限 数据 模型 MCP 委托 执行回执', ['owner', 'operator', 'reviewer']),
-        nav('ai-security/inventory?section=models', 'AI 模型资产', 'ai', '模型盘点 提供方'),
-        nav('ai-security/inventory?section=tools', '工具与 MCP 资产', 'integrations', '工具盘点 Agent MCP'),
       ]),
-    navBranch('端侧影子 AI 发现', 'ai',
-      nav('ai-security/inventory?tab=endpoints', '影子 AI 识别', 'search', '端侧发现 影子 AI 终端 客户端 进程'), [
-        nav('ai-security/inventory?tab=endpoints&section=skills', 'Skills 自动发现', 'ai', '端侧 Skills 发现 终端 端侧技能 发现 能力'),
-      ]),
+    nav('ai-security/inventory?tab=endpoints', '端侧 AI 发现', 'search', '端侧影子 AI 发现 影子 AI 识别 Skills 自动发现 终端 客户端 进程 技能'),
     nav('ai-security?section=applications', '运行时应用配置', 'integrations', '安全目录 应用授权'),
     nav('ai-security?tab=evidence', '运行回执', 'audit', '客户侧执行 请求证据核对'),
     nav('ai-security?tab=deploy', '安全执行点部署', 'integrations', '运行来源 接入 凭证'),
@@ -139,8 +125,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
     navBranch('数据资产与分类', 'assets',
       nav('assets', '数据资产', 'assets', '字段 数据库权限'), [
         nav('asset-catalog', '业务资产目录', 'assets', '业务归属 责任 来源'),
-        nav('classification', '分类分级', 'classification', '数据标准 分类候选 分级结果'),
-        nav('classification?kind=file', '文件分类结果', 'classification', '内容识别 文件'),
+        nav('classification', '分类分级', 'classification', '数据标准 分类候选 分级结果 文件分类结果 内容识别'),
         nav('classification/standards', '分类分级标准库', 'templates', '标准版本 分类规则'),
       ]),
     navBranch('数据来源与采集', 'automation',
@@ -151,7 +136,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
     nav('data-flows', '数据流转', 'data-flows', '数据流向 变更对比 任务调查'),
     nav('activities', '处理活动', 'activities', '处理活动登记 AI 数据范围'),
     nav('security-platform?tab=risks', '数据风险与证据', 'warning', 'DSPM 态势 权限暴露 网络关联 变更 证据快照'),
-    ...scenarioMenu.filter(item => ('id' in item ? item.id : item.path) === 'scenarios/ai'),
+    ...scenarioMenu.filter(item => item.path === 'scenarios/ai'),
   ], 'data'),
   navGroup('gateway', 'AI 网关', 'integrations', [
     productNavigation[3],
@@ -174,12 +159,9 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
     nav('ai-gateway?tab=identity', '企业身份', 'user', 'OIDC SCIM SSO 单点登录', ['owner']),
   ]),
   navGroup('operations', '安全运营', 'audit', [
-    navBranch('事件与处置', 'shield',
-      nav('operations', '事件与处置概览', 'reports', '安全运营 告警 事件 处置动作 集成来源'), [
-        nav('operations?tab=events', '告警与安全事件', 'warning', '事件 告警 风险'),
-        nav('operations?tab=controls', '受控处置与执行回执', 'checks', '隔离 回滚 审批 复测'),
-        nav('operations?tab=sources', '事件和执行来源', 'integrations', '安全运营 事件来源 执行来源'),
-        nav('capabilities?tab=data-security', '数据外发与调查', 'shield', '处置 证据调查 DLP'),
+    nav('operations', '事件与处置', 'shield', '事件与处置概览 告警与安全事件 受控处置与执行回执 事件和执行来源 隔离 回滚 审批 复测'),
+    navBranch('调查与交付', 'search',
+      nav('capabilities?tab=data-security', '数据外发与调查', 'shield', '处置 证据调查 DLP'), [
         nav('capabilities?tab=value-search', '数据指纹溯源', 'data-flows', '敏感值 来源路径'),
         nav('capabilities?tab=delivery', '事件与结果投递', 'integrations', 'Webhook 事件订阅 分类结果 回执'),
         nav('capabilities?tab=reports', '运营报告', 'reports', '调查报告 周期报告'),
@@ -191,7 +173,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
       ]),
     nav('checks', '安全检查', 'checks', '取证 整改 复测 审核'),
     nav('audit/actions', '平台操作审计', 'audit', '审计中心 操作审计'),
-    ...scenarioMenu.filter(item => ('id' in item ? item.id : item.path) === 'scenarios/incident'),
+    ...scenarioMenu.filter(item => item.path === 'scenarios/incident'),
   ], 'security'),
 ]
 

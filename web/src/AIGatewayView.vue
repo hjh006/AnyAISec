@@ -15,6 +15,7 @@ import {containDialogTab} from './dialog-keyboard'
 import {gatewayCredentialCanPrepare,gatewayApplicationDraft,gatewayProviderDraft,gatewayCachePolicy,gatewayCapabilities,gatewayConfigurationPayload,gatewayDollars,gatewayAuditSummary,gatewayCredentialActive,gatewayRevocationLabel,gatewayCredentialQuery,type GatewayCredentialPage,type GatewayCredentialFilters,type GatewayApplicationDraft,type GatewayProviderDraft,type GatewayBundle,type GatewayCredential,type GatewayAuditPage} from './ai-gateway'
 import './ai-security.css'
 import './ai-gateway.css'
+import './workbench-heading.css'
 
 const props=defineProps<{workspace:Workspace;initialTab?:string}>()
 const emit=defineEmits<{sessionExpired:[]}>()
@@ -30,6 +31,7 @@ function resolveTab(value?: string): Tab {
   return value && Object.hasOwn(tabs, value) ? value as Tab : 'overview'
 }
 const tab = computed(() => resolveTab(props.initialTab))
+const showConfiguration = computed(() => ['overview', 'providers', 'applications'].includes(tab.value))
 const visibleTabs = computed(() => (Object.keys(tabs) as Tab[]).filter(key => key !== 'identity' && key !== 'finops' || owner.value))
 const base = workspacePath(props.workspace.slug) + '/ai-gateway'
 const catalogBase = workspacePath(props.workspace.slug) + '/ai-security'
@@ -346,9 +348,8 @@ onUnmounted(()=>{clearToken();controller.abort()})
 
 <template>
   <section class="ai-security-workspace ai-gateway-workspace" :aria-busy="loading || !!busy">
-    <header class="page-header ai-operation-heading">
-      <span class="ai-operation-icon"><Icon name="integrations" /></span>
-      <div><h1>AI 网关</h1><p>配置模型渠道，向应用签发调用密钥，并核对拦截和调用记录。</p></div>
+    <header class="workbench-masthead">
+      <div><h1>AI 网关</h1><p v-if="tab === 'overview'">配置模型渠道，向应用签发调用密钥，并核对拦截和调用记录。</p></div>
       <div class="page-actions">
         <a class="button button-secondary" :href="policyHref">网关拦截策略</a>
         <button class="button button-secondary" :disabled="loading || !!busy" @click="refreshGateway">{{ dirty?'重新载入并丢弃网关草稿':'刷新网关配置与状态' }}</button>
@@ -368,7 +369,7 @@ onUnmounted(()=>{clearToken();controller.abort()})
       <p v-if="loading && !bundle" class="message" role="status">正在读取网关配置、额度与运行记录…</p>
       <section v-if="!bundle && !loading" class="panel ai-security-empty"><h2>网关管理接口当前不可用</h2><p>尚未取得服务端配置，无法确认路由、额度或运行节点。企业身份管理可在独立页签核对。</p><button class="button button-secondary" @click="load()">重试读取</button></section>
       <template v-if="bundle">
-        <dl class="panel ai-operation-context">
+        <dl v-if="showConfiguration" class="panel ai-operation-context">
           <div><dt>服务端修订</dt><dd>{{ bundle.config.revision }}</dd></div>
           <div><dt>网关调用</dt><dd><span class="gateway-state" :data-enabled="bundle.config.enabled"><Icon :name="bundle.config.enabled ? 'check' : 'info'" />{{ bundle.config.enabled?'已启用':'未启用' }}</span></dd></div>
           <div><dt>草稿基于修订 {{ draftRevision }}</dt><dd>{{ dirty?'有未保存的网关草稿':'草稿与已载入配置一致' }}</dd></div>

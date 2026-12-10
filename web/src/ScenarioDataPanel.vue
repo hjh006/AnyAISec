@@ -11,13 +11,14 @@ import { assetBusinessLevelLabels, assetCategoryLabels, assetStatutoryCategoryLa
 
 interface ApplicationSource { id: number | string; name: string; assetIds: number[]; maxAgeMinutes: number; revokedAt?: string; lastObservedAt?: string; status: string }
 
-const props = defineProps<{ workspace: Workspace; scenarioId?: string; taskId?: string; assetId?: string; activityId?: string; compact?: boolean; technical?: boolean }>()
+const props = defineProps<{ workspace: Workspace; scenarioId?: string; taskId?: string; assetId?: string; activityId?: string; compact?: boolean; technical?: boolean; independentScope?: boolean }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const api = workspacePath(props.workspace.slug)
 const home = `#/${encodeURIComponent(props.workspace.slug)}`
 const { context, setScope, href } = useScenarioContext(props.workspace.slug)
 const currentScenario = computed(() => props.scenarioId ?? context.value.scene)
 const currentTask = computed(() => props.taskId ?? context.value.task)
+const workbenchScope = computed(() => props.technical && ['ai', 'incident'].includes(currentScenario.value))
 const scenarioTasks = computed(() => scenarios.find(scene => scene.id === currentScenario.value)?.tasks ?? [])
 const supportedScenario = computed(() => ['personal', 'domestic', 'crossborder'].includes(currentScenario.value))
 const materialStatusLabels = { auto_filled: '已自动带入', needs_confirmation: '需人工核实', missing: '待补充', not_applicable: '有据不适用' }
@@ -388,22 +389,30 @@ onBeforeUnmount(() => {
     <h2 v-if="technical" id="scenario-data-title" class="visually-hidden">检查范围与采集依据</h2>
     <div v-else class="panel-heading"><div><h2 id="scenario-data-title">{{ technical ? '检查范围与采集依据' : supportedScenario ? '检查证据与辅助资料' : '已接入来源与采集数据' }}</h2><p>{{ technical ? '选择已授权资产或处理活动，运行技术检查并追踪发现、整改与复测。' : supportedScenario ? '按所选范围引用已有事实，逐项核对检查证据、报告内容和待补条件。' : '读取客户侧采集结果，分别保留登记与来源观察。应用 API 返回的是配置声明，仍需与实际处理情况核对。' }}</p></div><button class="button button-secondary" type="button" :disabled="loading || sourceActionBusy" @click="loadData">{{ technical ? '刷新采集依据' : '刷新已采集数据' }}</button></div>
 
-    <component :is="technical ? 'details' : 'div'" :class="{'scenario-scope-choice':technical}" :open="technical && !selectedAssetId && !selectedActivityId">
-      <summary v-if="technical"><strong>{{ selectedScope }}</strong><span>选择 / 更换检查范围</span></summary>
-      <button v-if="technical" class="button button-secondary scope-refresh" type="button" :disabled="loading || sourceActionBusy" @click="loadData">刷新当前来源事实</button>
+    <component :is="technical ? 'details' : 'div'" :class="{'scenario-scope-choice':technical, 'workbench-scope-choice':workbenchScope}" :open="technical && !selectedAssetId && !selectedActivityId && !independentScope">
+      <summary v-if="technical">
+        <strong>{{ workbenchScope ? '检查范围' : selectedScope }}</strong>
+        <span v-if="workbenchScope">{{ independentScope ? '已切换到独立运行时来源' : selectedAssetId || selectedActivityId ? selectedScope : '选择资产或处理活动' }}</span>
+        <span v-else>选择 / 更换检查范围</span>
+      </summary>
+      <button v-if="technical && !workbenchScope" class="button button-secondary scope-refresh" type="button" :disabled="loading || sourceActionBusy" @click="loadData">刷新当前来源事实</button>
     <div v-if="!compact" class="scenario-data-scope">
-      <label class="field" for="scenario-data-activity">按已有处理活动查看<select id="scenario-data-activity" v-model="selectedActivityId" :disabled="activitiesLoading || sourceActionBusy" @change="selectActivity"><option value="">选择处理活动</option><option v-if="selectedActivityId && !selectedActivity" :value="selectedActivityId">处理活动 #{{ selectedActivityId }} · 正在核对身份</option><option v-for="activity in activities" :key="activity.id" :value="String(activity.id)">{{ activity.name }} · {{ activityKindLabels[activity.kind] }} · {{ activity.assetName }}</option></select></label>
-      <label class="field" for="scenario-data-asset">或按已有资产查看<select id="scenario-data-asset" v-model="selectedAssetId" :disabled="assetsLoading || sourceActionBusy" @change="selectAsset"><option value="">选择资产</option><option v-if="selectedAssetId && !selectedAsset" :value="selectedAssetId">{{ selectedActivity?.assetName || '资产 #' + selectedAssetId }} · 活动关联资产</option><option v-for="asset in assets" :key="asset.id" :value="String(asset.id)">{{ asset.name }} · {{ asset.system || asset.source }}</option></select></label>
+      <label class="field" for="scenario-data-activity">按已有处理活动查看<select id="scenario-data-activity" v-model="selectedActivityId" :disabled="activitiesLoading || sourceActionBusy || independentScope" @change="selectActivity"><option value="">选择处理活动</option><option v-if="selectedActivityId && !selectedActivity" :value="selectedActivityId">处理活动 #{{ selectedActivityId }} · 正在核对身份</option><option v-for="activity in activities" :key="activity.id" :value="String(activity.id)">{{ activity.name }} · {{ activityKindLabels[activity.kind] }} · {{ activity.assetName }}</option></select></label>
+      <label class="field" for="scenario-data-asset">或按已有资产查看<select id="scenario-data-asset" v-model="selectedAssetId" :disabled="assetsLoading || sourceActionBusy || independentScope" @change="selectAsset"><option value="">选择资产</option><option v-if="selectedAssetId && !selectedAsset" :value="selectedAssetId">{{ selectedActivity?.assetName || '资产 #' + selectedAssetId }} · 活动关联资产</option><option v-for="asset in assets" :key="asset.id" :value="String(asset.id)">{{ asset.name }} · {{ asset.system || asset.source }}</option></select></label>
       <div class="scenario-scope-feedback"><span v-if="assetsLoading || activitiesLoading" role="status">正在读取可选择的记录…</span><template v-if="assetsError"><p role="alert">资产列表：{{ assetsError }}</p><button type="button" class="button button-secondary" @click="loadAssets()">重试资产列表</button></template><template v-if="activitiesError"><p role="alert">活动列表：{{ activitiesError }}</p><button type="button" class="button button-secondary" @click="loadActivities()">重试活动列表</button></template><button v-if="assetCursor !== null" type="button" class="button button-secondary" :disabled="assetsLoading" @click="loadAssets(true)">加载更多资产</button><button v-if="activityCursor !== null" type="button" class="button button-secondary" :disabled="activitiesLoading" @click="loadActivities(true)">加载更多活动</button><p v-if="!assetsLoading && !activitiesLoading && !assetsError && !activitiesError && !assets.length && !activities.length">尚无可选择的资产或处理活动。先接入数据来源或在已有台账登记实际业务。</p></div>
-      <p class="scenario-scope-caption">{{ selectedScope }}<span>{{ technical ? '选择范围不自动运行；点击运行检查后保存本次结果，来源覆盖与报告缺口分别列示。' : '选择范围仅用于读取已有事实，不会新建检查或评估。' }}</span></p>
+      <button v-if="workbenchScope && !independentScope && (selectedAssetId || selectedActivityId)" class="button button-secondary workbench-scope-refresh" type="button" :disabled="loading || sourceActionBusy" @click="loadData">刷新来源事实</button>
+      <p v-if="!workbenchScope" class="scenario-scope-caption">{{ selectedScope }}<span>{{ technical ? '选择范围不自动运行；点击运行检查后保存本次结果，来源覆盖与报告缺口分别列示。' : '选择范围仅用于读取已有事实，不会新建检查或评估。' }}</span></p>
     </div>
 
-    <div v-if="technical && data?.classification" class="scenario-technical-classification"><strong>{{ data.classification.item.asset.name }}</strong><span>资产 #{{ data.assetId }} · 分类 v{{ data.classification.item.revision }}</span><span>{{ assetCategoryLabels[data.classification.item.asset.category || ''] || '数据属性待判定' }} · {{ assetBusinessLevelLabels[data.classification.item.asset.businessLevel || ''] || '内部级别待判定' }}</span><span class="badge" :class="data.classification.usable ? 'status-verified' : 'status-needs_work'">{{ data.classification.usable ? '当前分类依据可引用' : '分类依据需核实' }}</span></div>
+    <div v-if="technical && !independentScope && data?.classification" class="scenario-technical-classification"><strong>{{ data.classification.item.asset.name }}</strong><span>资产 #{{ data.assetId }} · 分类 v{{ data.classification.item.revision }}</span><span>{{ assetCategoryLabels[data.classification.item.asset.category || ''] || '数据属性待判定' }} · {{ assetBusinessLevelLabels[data.classification.item.asset.businessLevel || ''] || '内部级别待判定' }}</span><span class="badge" :class="data.classification.usable ? 'status-verified' : 'status-needs_work'">{{ data.classification.usable ? '当前分类依据可引用' : '分类依据需核实' }}</span></div>
     </component>
     <slot v-if="technical" name="checks" :scope="{ assetId: selectedAssetId, activityId: selectedActivityId, ready: !!data && !loading && !error }" :data="data" :asset="selectedAsset" :activity="selectedActivity" />
     <p v-if="loading" class="message scenario-data-message" role="status">正在读取来源状态与所选范围的事实…</p>
     <div v-else-if="error" class="message message-error scenario-data-message"><p role="alert">{{ error }}</p><button type="button" class="button button-secondary" @click="loadData">重新读取</button></div>
-    <template v-else-if="data">
+    <component :is="workbenchScope ? 'details' : 'div'" v-if="workbenchScope || data || !compact"
+               class="scenario-source-tools" :class="{ 'workbench-source-tools': workbenchScope }">
+    <summary v-if="workbenchScope">来源事实与采集设置</summary>
+    <template v-if="data">
       <component v-if="supportedScenario" :is="technical ? 'details' : 'div'" class="scenario-auxiliary-evidence"><summary v-if="technical">辅助证据与报告准备</summary><section class="scenario-materials-data" aria-labelledby="scenario-prepared-title">
         <div v-if="data.classification" class="scenario-classification-scope"><div><strong>{{ data.classification.item.asset.name }}</strong><span>资产 #{{ data.assetId }} · 分类 v{{ data.classification.item.revision }}</span></div><span class="badge" :class="data.classification.usable ? 'status-verified' : 'status-needs_work'">{{ data.classification.usable ? '分类依据可带入' : '分类依据需核对' }}</span><p>{{ assetCategoryLabels[data.classification.item.asset.category || ''] || '数据属性待判定' }} · {{ assetBusinessLevelLabels[data.classification.item.asset.businessLevel || ''] || '内部级别待判定' }} · {{ assetStatutoryCategoryLabels[data.classification.item.asset.statutoryCategory || 'unknown'] }}<span> · {{ data.classification.manuallyConfirmed ? '已人工确认' : data.classification.trust === 'legacy_declared' ? '历史登记值' : '候选 / 待确认' }}</span></p><p v-if="data.classification.publication">采用发布 #{{ data.classification.publication.id }} · {{ data.classification.publication.title }} · {{ data.classification.publication.current ? '当前版本相符' : '发布后有变化' }}</p><ul v-if="data.classification.warnings.length"><li v-for="warning in data.classification.warnings" :key="warning">{{ warning }}</li></ul></div>
         <div class="scenario-material-summary"><h3 id="scenario-prepared-title">{{ currentTask ? '本项辅助证据与报告内容' : '本场景辅助证据' }}</h3><p v-if="data.materialCounts"><span>已自动带入 <strong>{{ data.materialCounts.autoFilled }}</strong></span><span>需核实 <strong>{{ data.materialCounts.needsConfirmation }}</strong></span><span>待补充 <strong>{{ data.materialCounts.missing }}</strong></span><span v-if="data.materialCounts.notApplicable">有据不适用 <strong>{{ data.materialCounts.notApplicable }}</strong></span></p></div>
@@ -424,6 +433,8 @@ onBeforeUnmount(() => {
 
       <form v-if="owner" class="scenario-source-registration" @submit.prevent="registerSource"><h4>接入应用 API 采集</h4><p v-if="!registrationAssetId">先选择已有资产或处理活动，来源将绑定其关联资产。</p><template v-else><p>绑定资产：{{ selectedActivity?.assetName || selectedAsset?.name || '所选资产' }}。上报事实按该范围核对，有效期 60 分钟。</p><label class="field" for="scenario-application-name">来源名称<input id="scenario-application-name" ref="registrationNameInput" v-model="registrationName" maxlength="80" placeholder="例如，客服 AI 配置 API" autocomplete="off" required :disabled="sourceActionBusy"></label><button class="button button-primary" type="submit" :disabled="sourceActionBusy || !registrationName.trim()">{{ sourceActionBusy ? '正在处理…' : '创建来源与一次性令牌' }}</button></template><p v-if="sourceActionError" class="message message-error" role="alert">{{ sourceActionError }}</p></form><p v-else class="scenario-source-readonly">当前账号可读取来源与事实；创建和撤销来源由工作区负责人办理。</p>
     </section></details>
+
+    </component>
 
     <dialog ref="revokeDialog" class="app-dialog" aria-labelledby="scenario-revoke-title" aria-describedby="scenario-revoke-description" @keydown="containDialogTab" @cancel="event => sourceActionBusy && event.preventDefault()" @close="revokeClosed">
       <form v-if="revokePlan" class="dialog-content" @submit.prevent="confirmRevoke">
@@ -523,4 +534,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .scenario-data.is-technical{background:transparent;border:0;box-shadow:none;overflow:visible}.scenario-scope-choice{border:1px solid var(--line);border-radius:8px;background:var(--surface)}.scenario-scope-choice>summary{display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:13px;padding:12px 16px;cursor:pointer;line-height:1.7}.scenario-scope-choice>summary>span{color:var(--accent);font-size:12px;white-space:nowrap}.scenario-scope-choice .scope-refresh{margin:10px 16px 0;font-size:12px}.scenario-data.is-technical .scenario-technical-classification{padding:9px 14px;border:0;background:transparent;min-height:36px;gap:8px 12px}.scenario-data.is-technical .scenario-data-scope{padding:14px 16px;gap:10px 16px}.scenario-data.is-technical .scenario-scope-caption{margin-top:0}.scenario-data.is-technical .scenario-scope-feedback{padding:0}
+.scenario-scope-choice.workbench-scope-choice > summary { justify-content: flex-start; min-height: 48px; gap: 10px 16px; }
+.scenario-scope-choice.workbench-scope-choice > summary > strong { flex: none; }
+.scenario-scope-choice.workbench-scope-choice > summary > span { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+.workbench-scope-choice .scenario-data-scope { border-top: 1px solid var(--line); border-bottom: 0; }
+.workbench-scope-choice .scenario-scope-feedback .button, .workbench-scope-refresh { font-size: var(--type-meta); min-height: 40px; }
+.workbench-scope-refresh { justify-self: start; }
+.scenario-source-tools:not(.workbench-source-tools) { display: contents; }
+.workbench-source-tools { border-top: 1px solid var(--line); }
+.workbench-source-tools > summary { color: var(--accent); cursor: pointer; min-height: 44px; padding: 10px 4px; font-size: var(--type-meta); }
 </style>

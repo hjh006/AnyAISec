@@ -69,13 +69,37 @@ test('former category destinations are direct second-level links with their orig
   }
 })
 
-test('all published scenario tasks remain inside their own scene', () => {
-  for (const scene of scenarios) {
-    const group = workspaceNavigationGroups.find(item => item.id === (scene.id === 'ai' ? 'data' : 'operations'))
-    const entry = group.items.find(item => item.id === `scenarios/${scene.id}`)
-    assert.deepEqual(entry.children.map(item => item.path), [entry.id, ...scene.tasks.map(task => `${entry.id}/${task.id}`)])
+test('AI data security checks use one workbench entry and preserve old task URLs', () => {
+  const scene = scenarios.find(item => item.id === 'ai')
+  const group = workspaceNavigationGroups.find(item => item.id === 'data')
+  const path = 'scenarios/ai'
+  const entry = group.items.find(item => item.path === path)
+  assert.equal(entry.label, 'AI 数据安全检查')
+  assert.deepEqual(workspaceNavigationEntries(group).filter(item => item.path.startsWith(path)), [entry])
+  for (const task of scene.tasks) {
+    const bookmark = `${path}/${task.id}?assetId=2&activityId=6`
+    assert.equal(workspaceProductPath(bookmark), bookmark)
+    assert.equal(activeWorkspaceNavigation(bookmark, 'reviewer')?.item, entry)
+    assert.ok(entry.keywords.includes(task.label))
   }
-  assert.equal(activeWorkspaceNavigation('scenarios/ai/data?assetId=2', 'reviewer').item.path, 'scenarios/ai/data')
+})
+
+test('incident uses one discoverable workbench entry for new and bookmarked paths', () => {
+  const path = 'scenarios/incident'
+  const group = workspaceNavigationGroups.find(item => item.id === 'operations')
+  const entry = group.items.find(item => item.path === path)
+  assert.equal(entry.label, '风险监测与处置')
+  assert.deepEqual(workspaceNavigationEntries(group).filter(item => item.path.startsWith(path)), [entry])
+  assert.equal(activeWorkspaceNavigation(path, 'reviewer')?.exact, true)
+  const scene = scenarios.find(item => item.id === 'incident')
+  for (const task of scene.tasks) {
+    const bookmark = `${path}/${task.id}?assetId=2&workflow=security`
+    assert.ok(entry.keywords.includes(task.label))
+    assert.equal(workspaceProductPath(bookmark), bookmark)
+    const active = activeWorkspaceNavigation(bookmark, 'reviewer')
+    assert.equal(active?.item, entry)
+    assert.equal(active?.parent, undefined)
+  }
 })
 
 test('secondary categories expose their former page exclusively through the first third-level link', () => {
@@ -106,24 +130,35 @@ test('sidebar selects exact subviews, compatible aliases, and the location of en
     ['security-platform', 'security-platform?tab=risks'],
     ['capabilities', 'capabilities?tab=files'],
     ['tools', 'ai-data-security'],
-    ['classification?kind=file', 'classification?kind=file'],
+    ['classification?kind=file', 'classification'],
     ['classification/31', 'classification'],
     ['assessments/31?kind=ai', 'assessments?kind=ai'],
-    ['scenarios/ai/data', 'scenarios/ai/data'],
+    ['scenarios/ai/data', 'scenarios/ai'],
   ]) assert.equal(activeWorkspaceNavigation(path, 'owner')?.item.path, expected, path)
   assert.equal(activeWorkspaceNavigation('ai-gateway?tab=identity', 'viewer'), undefined)
 })
 
-test('asset inventory and endpoints have direct, uniquely selected mode links', () => {
-  for (const [path, parent] of [
-    ['ai-security/inventory?section=models', 'ai-security/inventory'],
-    ['ai-security/inventory?section=tools', 'ai-security/inventory'],
-    ['ai-security/inventory?tab=endpoints&section=skills', 'ai-security/inventory?tab=endpoints'],
+test('inventory and endpoint views share entries while retaining deep links', () => {
+  for (const [path, entry, alias] of [
+    ['ai-security/inventory?section=models', 'ai-security/inventory', 'AI 模型资产'],
+    ['ai-security/inventory?section=tools', 'ai-security/inventory', '工具与 MCP 资产'],
+    ['ai-security/inventory?tab=endpoints&section=skills', 'ai-security/inventory?tab=endpoints', 'Skills 自动发现'],
   ]) {
-    const entry = activeWorkspaceNavigation(path, 'reviewer')
-    assert.equal(entry.item.path, path)
-    assert.equal(entry.parent.id, parent)
-    assert.equal(entry.exact, true)
+    const bookmark = `${path}&activityId=6`
+    assert.equal(workspaceProductPath(bookmark), bookmark)
+    const active = activeWorkspaceNavigation(bookmark, 'reviewer')
+    assert.equal(active?.item.path, entry)
+    assert.ok(active?.item.keywords.includes(alias))
+    assert.equal(active?.exact, true)
+  }
+})
+
+test('the operations workbench opens old modes and controls under one sidebar entry', () => {
+  for (const path of ['operations', 'operations?tab=events', 'operations?tab=controls', 'operations?tab=sources', 'operations/7?sourceId=5']) {
+    assert.equal(workspaceProductPath(path), path)
+    const active = activeWorkspaceNavigation(path, 'reviewer')
+    assert.equal(active?.item.path, 'operations')
+    assert.equal(active?.item.label, '事件与处置')
   }
 })
 

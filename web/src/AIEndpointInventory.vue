@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, describeError, formatDate, request, workspacePath, type Workspace } from './api'
 import Icon from './Icon.vue'
 import AIArtifactProvenance from './AIArtifactProvenance.vue'
 import { useScenarioContext, withAIWorkflow } from './scenario-context'
+import './workbench-heading.css'
 
 type ScanStatus = 'complete' | 'partial' | 'unavailable'
 type Management = 'registered' | 'unmanaged' | 'unverified'
@@ -50,9 +51,9 @@ interface EndpointInventory {
 const props = defineProps<{ workspace: Workspace; view: 'tools' | 'skills' }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
 const { href } = useScenarioContext(props.workspace.slug)
-const toolsHref = href(withAIWorkflow('ai-security/inventory?tab=endpoints', 'security'))
-const skillsHref = href(withAIWorkflow('ai-security/inventory?tab=endpoints&section=skills', 'security'))
-const sourcesHref = href(withAIWorkflow('operations?tab=sources', 'security'))
+const toolsHref = computed(() => href(withAIWorkflow('ai-security/inventory?tab=endpoints', 'security')))
+const skillsHref = computed(() => href(withAIWorkflow('ai-security/inventory?tab=endpoints&section=skills', 'security')))
+const sourcesHref = computed(() => href(withAIWorkflow('operations?tab=sources', 'security')))
 const inventoryPath = workspacePath(props.workspace.slug) + '/ai-security/endpoint-inventory'
 const isSkills = computed(() => props.view === 'skills')
 const macApp = ref(false)
@@ -240,6 +241,15 @@ function changeSkillScope() {
   skillLimit.value = skillPageSize
 }
 
+watch(() => props.view, () => {
+  query.value = ''
+  reviewFilter.value = ''
+  reviewDraft.value = undefined
+  reviewError.value = ''
+  reviewNotice.value = ''
+  skillLimit.value = skillPageSize
+})
+
 onMounted(() => {
   void load()
   for (const [artifact, available] of [['zip', macApp], ['pkg', macInstaller]] as const) {
@@ -253,21 +263,18 @@ onBeforeUnmount(() => controller.abort())
 
 <template>
   <div class="endpoint-discovery" :data-view="view">
-    <header class="page-header endpoint-hero">
-      <div v-if="isSkills">
-        <h1>Skills 自动发现</h1>
-        <p>盘点端侧上报的本地 Skill 标记。按运行环境核对已识别条目、来源设备和扫描覆盖。</p>
+    <header class="workbench-masthead">
+      <div>
+        <h1>端侧 AI 发现</h1>
+        <p>核对设备扫描、未纳管的 AI 工具和本地 Skills 变更。</p>
       </div>
-      <div v-else>
-        <h1>影子 AI 识别</h1>
-        <p>查看端侧扫描观测到的已知 AI 工具，对照已发布应用目录定位未纳管线索。</p>
-      </div>
-      <button type="button" class="button button-secondary" :disabled="loading" @click="load">
-        {{ isSkills ? '刷新 Skills' : '刷新 AI 识别' }}
-      </button>
+      <button type="button" class="button button-secondary" :disabled="loading || savingReview" @click="load">刷新扫描</button>
     </header>
 
-    <AIArtifactProvenance v-if="isSkills" :workspace="workspace" kind="skill" @session-expired="emit('sessionExpired')" />
+    <nav class="inventory-tabs endpoint-views" aria-label="端侧发现视图">
+      <a :href="toolsHref" :aria-current="!isSkills ? 'page' : undefined">影子 AI 识别</a>
+      <a :href="skillsHref" :aria-current="isSkills ? 'page' : undefined">Skills 自动发现</a>
+    </nav>
     <details class="panel endpoint-setup">
       <summary>下载端侧采集器</summary>
       <div class="endpoint-setup-content">
@@ -466,17 +473,16 @@ onBeforeUnmount(() => controller.abort())
         <p v-if="data.hasMore" class="endpoint-note">当前读取最近 {{ data.limit }} 条设备扫描。统计和搜索范围以这些记录为准。</p>
       </template>
     </section>
-    <nav class="endpoint-related" aria-label="相关端侧发现">
-      <a v-if="isSkills" class="table-link" :href="toolsHref">查看影子 AI 识别 <Icon name="chevron" /></a>
-      <a v-else class="table-link" :href="skillsHref">查看 Skills 自动发现 <Icon name="chevron" /></a>
-    </nav>
+    <AIArtifactProvenance v-if="isSkills" :workspace="workspace" kind="skill" @session-expired="emit('sessionExpired')" />
   </div>
 </template>
 
 <style scoped>
 .endpoint-discovery { min-width: 0; }
 .endpoint-inventory { min-width: 0; overflow-wrap: anywhere; }
-.endpoint-hero p { max-width: 52ch; }
+.endpoint-views { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-block-end: var(--section-gap); }
+.endpoint-views a { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 12px; text-decoration: none; }
+.endpoint-views a[aria-current="page"] { color: var(--accent); font-weight: 650; }
 .endpoint-setup { margin-block-end: var(--section-gap); }
 .endpoint-setup summary { padding: 12px 16px; min-height: 44px; cursor: pointer; font-weight: 650; }
 .endpoint-setup-content { padding: 0 16px 12px; }
@@ -543,9 +549,6 @@ onBeforeUnmount(() => controller.abort())
 .endpoint-review-reason { flex: 1 1 220px; }
 .endpoint-review-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .endpoint-review-fact { flex-basis: 100%; }
-.endpoint-related { display: flex; justify-content: flex-end; margin-block: 8px; }
-.endpoint-related a { min-height: 44px; display: inline-flex; align-items: center; gap: 6px; }
-.endpoint-related a .icon { width: 12px; height: 12px; }
 @media (max-width: 560px) {
   .endpoint-controls .field { flex: 1 1 100%; }
   .endpoint-metrics { gap: 6px; }
