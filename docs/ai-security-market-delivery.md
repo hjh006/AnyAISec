@@ -2,6 +2,24 @@
 
 首个交付场景从企业知识库问答开始，在同一工作区接入一个实际 Agent 和一个受管业务工具。网关承担模型接入，知识源负责当前资料权限，执行点在工具派发前核对任务、参数和审批。风险调查从资产或 Agent 任务进入对应的调用记录。
 
+按市场交付时先执行[工作区商业交付预检](ai-market-readiness.md)，核对已发布策略、客户节点运行证据、登记地域及适用条款。
+
+## 2026-12-10 后端对标
+
+用同一条业务链路核对能力，从资产发现和权限确认，经发布门禁与执行控制，直到回执、整改和复测。厂商能力以其官方文档公开的适用范围为准。赤翎现状区分目录配置、合成回归、客户接入和源端证据。
+
+| 维度 | 赤翎后端现状 | 对标后仍需补足的覆盖 |
+| --- | --- | --- |
+| 发现与态势 | 已有发布目录、端侧影子 AI 和 Skills 观察、Kubernetes Agent 来源、数据分类及风险证据。回执统计区分来源容量、接收时间和观察时间。 | 以 AWS、Azure、GCP 和主要 SaaS 来源补齐自动发现、有效权限及数据可达链路。按来源标注分母、时效和不可见路径。[Microsoft Defender AI 态势](https://learn.microsoft.com/en-us/azure/defender-for-cloud/ai-security-posture) |
+| AI 运行时 | 受管网关与执行点具备固定路由、数据分类、选择性文本脱敏、输出检查和策略回执。 | 扩大独立网络接入和应用侧覆盖。用真实中英文业务样本与模型兼容矩阵测量漏报、误拦、延迟及故障行为。[Prisma AIRS 运行时架构](https://docs.paloaltonetworks.com/prisma-airs/ai-runtime-security/airs-vm-firewall/ai-runtime-security-overview) |
+| Agent 与 MCP | 受管工具具备动作/参数边界、独立审批、定义固定、短期凭据、任务预算与停止。 | 按真实 IdP 和目标系统接入可撤销的 Agent 与用户委托身份，扩大跨平台权限漂移、责任人和受控停用覆盖。[Microsoft Entra Agent ID](https://learn.microsoft.com/en-us/entra/agent-id/key-concepts) |
+| 制品供应链 | 已有受管 MCP、Skills 验签、扫描发现接入和选定模型的签名扫描准入。 | 接入模型仓库的实际工件字节与版本事件，覆盖原生格式检测、依赖及数据集治理。托管权重需要供应商的独立部署证据。[Prisma AIRS 平台架构](https://docs.paloaltonetworks.com/prisma-airs/getting-started/prisma-airs-platform-architecture) · [Cisco AI Defense](https://www.cisco.com/c/en/us/products/collateral/security/ai-defense/ai-defense-ds.html) |
+| 评测与运营 | 版本化评测、独立发布、结构化回执、运营分页、整改复测和独立复核已有后端契约。 | 在客户链路中将多语言评测与实际执行关联，扩充 SIEM 与值班流程，验证回执完整率、恢复时间及事件处置时长。[Microsoft Foundry 评估](https://learn.microsoft.com/en-us/azure/foundry/concepts/evaluation-overview) |
+
+首条验收链选一个真实知识库和一个需要独立审批的 Agent 动作，核对主体授权、一次发布、实际允许与拒绝、冻结证据和同范围新复测。记录接入范围、请求分母、误拦和漏报、网关附加 P50/P95 延迟、依赖故障时动作以及恢复前后的回执。客户环境的接口、测试账号和数据范围由接入方确认。
+
+控制面用 `/healthz` 检查进程是否可达，用 `/readyz` 核对 PostgreSQL 连通性与当前二进制所需的迁移记录。就绪检查的数据库角色需可读取 `plume.schema_migrations`。运行时执行点和外部来源的状态继续按各自的回执核对。
+
 ## 验收场景
 
 | 检查 | 通过条件 |

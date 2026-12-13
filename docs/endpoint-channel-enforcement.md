@@ -69,15 +69,33 @@ macOS 可将图形版解压到「应用程序」，或由管理员用 `.pkg` 部
 .\scarlet-endpoint-agent-windows-amd64.exe -url https://platform.example -ai-discovery
 ```
 
-代理检查进程名，匹配内置的 AI 客户端和 CLI 名称。Skills 发现检查当前用户目录下的 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.cursor/skills`、`.gemini/skills` 和 `.config/opencode/skills`，按一级文件夹中普通 `SKILL.md` 文件的存在性列出名称。`-ai-discovery-home` 可指定获准的绝对目录。代理上报设备引用、工具标识、Skill 名称、运行环境和采集状态，文件正文、进程参数、用户名及路径留在采集端。
+代理检查进程名，匹配内置的 AI 客户端和 CLI 名称。Skills 发现检查当前用户目录下的 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.cursor/skills`、`.gemini/skills` 和 `.config/opencode/skills`，按一级文件夹中普通 `SKILL.md` 文件的存在性列出名称。`-ai-discovery-home` 可指定获准的绝对目录。代理在本机将每个 Skill 目录名转换成设备专属的 `skill-` 代号。上报范围包括设备引用、已知工具标识、Skill 代号、运行环境和采集状态。目录名、文件正文、进程参数、用户名和路径留在终端。
 
 在「影子 AI 识别」查看进程观测、目录匹配和进程扫描覆盖，在「Skills 自动发现」核对运行环境、Skill 标记和目录扫描覆盖。进程标识与已发布且启用的应用标识严格匹配，其他匹配到的工具展示为未纳管线索，供经办人核对。未发布目录时显示待核对。扫描覆盖内置进程名称及固定 Skills 目录，结果属于单次观察。
 
-获准采集标记指纹时，可在现有命令行采集参数中添加 `-ai-discovery-skill-fingerprints`。该选项默认关闭。代理对允许目录下确切匹配的普通 `SKILL.md` 文件在终端计算 SHA-256，每个文件最多读取 64 KiB，最多处理本次选中的 256 个标记。超限、重定向、读取错误或采集期间变化的文件不产生摘要，目录扫描显示为部分完成。已获确认的标记名称仍可显示。上报中附带的是可选 `markerDigest`，正文、路径及标记内的文字元数据继续留在终端。旧采集器、Mac 和 Windows 员工端的默认名称采集保持兼容。
+需要比较标记版本时，在采集命令中添加 `-ai-discovery-skill-fingerprints`。该选项默认关闭。代理在本机读取普通 `SKILL.md`，每个文件限 64 KiB，每次限 256 个。对超限、重定向、读取失败或读取期间发生变化的文件，扫描覆盖显示为部分完成。成功时，设备使用登记密钥和本机 Skill 标识计算专属版本指纹，原始 SHA-256 留在终端。
 
-「Skills 自动发现」按同一来源、设备、运行环境和名称比较两次有效指纹。展开设备观测可查看当前和上一摘要及观测时间，并可筛选标记内容变化。指纹反映的是所读取的标记版本，完整目录、外部脚本及其执行结果需各自取得证据。
+「Skills 自动发现」可据此比较同一设备上同一 Skill 的版本。设备身份、密钥或作用域改变后需建立新基线。发布方签署的制品需要独立登记比对基线。界面中的「暂无当前摘要」表示缺少可与该制品比较的有效证据。
 
-当前有效的工具或 Skill 观测可由工作区所有者、操作员登记复核。经办人记录在案，可选择批准、存在风险或临时例外，并填写依据。临时例外最长 90 天。当前没有指纹的 Skill 可登记风险，批准和例外须有对应观测指纹。新指纹与先前复核不符或例外到期时，该观测回到待复核范围。复核保存校验当前来源、观测时间、标记和复核版本，变更冲突时先刷新。复核状态供调查与排队使用，终端执行仍由独立策略及支持的执行点控制。
+工作区负责人和操作员可对当前有效观测登记批准、风险或临时例外。记录使用成员编号、状态和时间。临时例外最长 90 天，批准和例外须绑定同一 Skill 的有效版本指纹。标记变更或例外到期后须重新复核。请在浏览器复核表单中仅填写处理结论，具体调查资料保留在客户侧。
+
+### 登记已发布制品的设备基线
+
+客户部署人员从已批准的发布取得目录 JSON、独立核对过的目录摘要、应用标识和签名制品 ZIP。使用与目标设备采集器相同的 `SCARLET_ENDPOINT_KEY_HEX`、`SCARLET_ENDPOINT_SCOPE` 和 `SCARLET_ENDPOINT_DEVICE_ID`。在本地运行下列命令，从标准输入提供本机安装目录的一级别名，然后换行。安装名与登记名相同时可省略 `-skill-alias-stdin`。目录文件由部署账户管理。
+
+```sh
+umask 077
+./scarlet-endpoint-agent -mode skill-baseline \
+  -catalog current-catalog.json -catalog-digest "$PUBLISHED_CATALOG_DIGEST" \
+  -application approved-assistant -skill codex:sample-skill -skill-version v1 \
+  -package approved-skill.zip -skill-alias-stdin > baseline.json
+```
+
+输出包括设备、运行环境、Skill 代号、预期指纹、签名声明引用和目录摘要。平台仅需这份结果。工作区负责人可通过同源管理会话向 `/api/v1/workspaces/{slug}/ai-security/endpoint-inventory/baselines/{source}/{device}/{runtime}/{skill}` 发送 `PUT`。路径使用已登记的来源编号和结果中的 `deviceRef`、`runtime`、`skillRef`。请求体中 `baseline` 的值为完整结果对象，`expectedRevision` 首次为 0。写入成功后保存响应中的 `revision`。如遇 409，使用同一路径的 `GET` 读取记录再核对。撤销时向同一路径发送 `DELETE`，请求体只放当前 `expectedRevision`。写请求需要与控制台一致的 Origin。设备只持有采集凭证时无法登记基线。
+
+平台按来源、设备、运行环境和 Skill 代号逐项比较。工作台最多统计最近 100 台有对应基线和新鲜观测的设备，超过上限时提示截断。设备注册包含的活动记录和已撤销记录合计最多 512 个不同的键，每个来源最多 10,000 个。对已有键更新、撤销和重新登记均使用当前版本号。发布版本切换、设备身份或密钥轮换、签名到期后需重新核对并登记。设备缺少可用观测时，查看端侧任务状态与采集覆盖。执行准入仍由受管启动器独立校验。
+
+**从旧协议升级**。先暂停客户侧既有采集任务，替换已安装的代理与调度脚本，再恢复任务。每台设备继续使用其专属登记文件。新版使用 `/api/v1/endpoint/ai-discovery/results`，验证与本次设备及观测时间绑定的回执后记录成功。旧上报地址返回 HTTP 410。平台更新后，已安装的旧代理仍需在客户侧替换才能阻止发送旧格式内容。
 
 平台按来源和设备保留最新快照。同一观测重复上报幂等，旧观测无法覆盖新观测。台账返回最近 30 天最多 100 条快照，撤销来源的记录可在历史筛选中核对。部署方可按需定期运行采集命令。
 

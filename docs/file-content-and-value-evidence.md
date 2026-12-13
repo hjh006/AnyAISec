@@ -1,5 +1,7 @@
 # 本地文件内容识别与具体值调查
 
+当前客户节点仅上报文件引用、格式、大小、时间、覆盖和分类命中计数。下文的值指纹和精确位置适用于客户侧检测以及旧数据的历史说明，新批次不会向平台发送或写入这类证据。
+
 文件正文、图片、解压后的文字与具体值始终在客户侧处理。平台保存匿名文件资产、版本化命中、有限位置与覆盖，以及可选的 HMAC 等值指纹。识别到格式不等于核实真实主体、业务用途或法定类别；相同指纹也不证明两次访问之间存在真实数据血缘。
 
 ## 文件来源
@@ -70,11 +72,11 @@ PDF 文本提取和图片 OCR 分别依赖 [Poppler 项目](https://poppler.free
 
 ## 显式加密/解密转换关系
 
-`backend/pkg/cryptoevidence` 提供客户侧 `Recorder.Transform`。客户在已授权的真实加密/解密调用处使用自己的函数，SDK 在调用前后分别生成 HMAC，返回给应用的实际输出仍留在应用；只有独立 `Record` 可以提交平台。记录含 eventId、traceRef、spanRef、observedAt、operation、algorithm、input/output Token。算法名称是源端声明，SDK 不提供通用解密器。
+`backend/pkg/cryptoevidence` 提供客户侧 `Recorder.Transform`。客户在已授权的真实加密/解密调用处使用自己的函数，SDK 在调用前后分别生成 HMAC，返回给应用的实际输出仍留在应用；只有独立 `Record` 可以提交平台。在 Recorder 的 TracePrivacyKey 中配置与客户侧运行时采集器相同的 SCARLET_OTLP_PRIVACY_KEY。Transform 接收应用原始 trace/span 标识并返回 HMAC 代号，两次转换关联同一个 span 时均传入该 span 的原始标识。记录含 eventId、referenceVersion、traceRef、spanRef、observedAt、operation、固定算法类别及 input/output Token。自定义算法名称映射为 other。
 
 明文 Token 使用上述 `utf8_exact_v1`；密文字节使用 `bytes_exact_v1`，算法域前缀相应变为 `"bytes_exact_v1" + NUL + scope + NUL + ciphertext`。两个 Token 的 keyId 和 scope 必须一致。明文限 4,096 字节、二进制限 8,192 字节，超过预算不记录这项转换证据。
 
-客户先提交相应运行时观察，再以同一已授权 runtime Bearer 令牌向 `POST /api/v1/runtime/crypto-transforms` 提交 `{kind:"gateway"或"otlp",records:[...]}`，单次最多 32 项、128 KiB。服务端要求当前来源未撤销、创建人仍为 owner，并在**同一来源**已保存审计中查到相同 trace/span 且事件时点相差不超过 5 分钟；上报事件自身须在近 5 分钟内。缺少审计绑定时拒绝，调用方不能指定其他来源或任意资产。eventId 重放只接受相同内容，修改声明返回冲突。
+客户先提交相应运行时观察，再以同一已授权 runtime Bearer 令牌向 `POST /api/v1/runtime/crypto-transforms/results` 提交 `{kind:"gateway"或"otlp",records:[...]}`，单次最多 32 项、128 KiB。旧版上报地址返回 410。服务端要求当前来源未撤销、创建人仍为 owner，并在**同一来源**已保存审计中查到相同 trace/span 且事件时点相差不超过 5 分钟；上报事件自身须在近 5 分钟内。缺少审计绑定时拒绝，调用方不能指定其他来源或任意资产。eventId 重放只接受相同内容，修改声明返回冲突。
 
 平台仅保存审计引用、两侧匿名 Token、算法/操作及时间。值查询的 `relations` 返回命中 Token 所在同来源、同 trace、同 keyId/scope 的显式转换关系；保留 `customer_instrumented_transform` 标记。关系随对应审计的保留和删除机制清理，来源撤销后历史关系显示 current=false。
 

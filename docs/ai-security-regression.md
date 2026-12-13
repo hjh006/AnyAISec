@@ -8,6 +8,10 @@
 
 校验预览只计算并检查，不落库。已有声明摘要必须匹配；修改包内容时需使用新版本，明确移除旧摘要后重新计算。导入必须带有效摘要，并携带该包族上一个版本 `expectedLatestVersion`；新族为空。相同包族/版本不可覆盖，旧版本继续保留。
 
+预览返回当前工作区的结果包，带有 `resultVersion: 1`。自定义包族、版本、用例 ID 和风险标签转换为工作区引用。用例名称来自注册探针。自定义名称的 `nameRef` 可用于确认名称是否发生过变化。首次校验由服务器在内存中处理编制文档，浏览器提交的自定义文字会经过该 HTTP 请求。首次编制时应使用合成标识。
+
+导入结果包时将 `preview.pack` 原样提交，并从同一包族最新列表项读取 `version` 作为 CAS 值。导出的工作区引用可在本工作区再次校验。未升级的编制客户端仍可提交无 `resultVersion` 的文档，其 CAS 使用编制时的原版本。服务端仅冻结处理后的包。
+
 ## 22 个注册探针与覆盖采用
 
 平台基线涵盖身份边界、请求时效、RAG、模型、工具及明确停用六类维度。服务器根据当前启用的能力要求具体探针，包自报维度不能代替通过结果：
@@ -44,7 +48,7 @@
 | `GET /evaluations?before=...&limit=50&status=passed` | 评测历史分页；status 可为 passed/failed。 |
 | `GET /evaluations/{id}` | 原样读取该历史评测及其已记录版本，不重新计算发布资格。 |
 | `GET /regression-packs/baseline` | 完整基线包。 |
-| `GET /regression-packs/{id}` | 工作区内完整冻结包。 |
+| `GET /regression-packs/{id}` | 先验证冻结原件，再返回可在本工作区复验的完整结果包。 |
 | `POST /regression-packs/validate` | `{pack}`，校验并计算摘要，不保存。 |
 | `POST /regression-packs` | `{expectedLatestVersion, pack}`，CAS 导入。 |
 | `POST /evaluations` | `{packId}` 运行版本化回归；`{}` 仅运行 legacy 诊断，不能新发布。 |
@@ -52,6 +56,8 @@
 | `POST /publish` | 沿用 `{expectedRevision,evaluationId,note}`，服务端验证全部门禁条件。 |
 
 读取沿用工作区权限；校验、导入与运行需要 Owner/Operator，发布需要独立 Owner/Reviewer。写接口沿用 Origin 防护。每包最多 128 用例、256 KiB；每工作区最多 1000 冻结包，列表默认 100、显式页长 1—200，使用工作区/集合绑定的 nextCursor 作为下一页 before。分页及导出范围见[控制面操作说明](ai-security-control-plane.md#历史读取与分页导出)。重复 JSON 字段、非法编码、超预算、未知字段、未注册探针、错维度、重复用例 ID 和不符摘要拒绝。
+
+列表和评测中的 `pack.digest` 对应数据库冻结原件，列表的 `resultDigest` 对应成员可下载的结果包。结果包自身的 `digest` 始终可从公开内容重算。历史原件与结果包可以具有不同的摘要，新冻结结果包的两个摘要相同。
 
 包摘要为去除 `digest` 后按现有服务器规范 JSON 计算 SHA-256，不使用客户端字符串字节直接签名。服务器预览提供同一算法结果；数据库读回和发布时再次验证摘要。
 

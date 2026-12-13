@@ -1,4 +1,4 @@
-# Skills 与 MCP 制品准入
+# 模型、Skills 与 MCP 制品准入
 
 按工作区登记经独立核实的发布者公钥、制品版本、来源和摘要。工作台分别显示已保存草稿和已发布目录的签名校验与目录比对结果。对需要强制准入的受管 MCP 工具，在已发布的 `policy.artifactProvenance.requiredMcpToolIds` 中放入现有工具 ID。
 
@@ -15,7 +15,7 @@ go run ./cmd/ai-artifact-evidence -package '/path/to/release.zip' \
 
 本机输出存有 ZIP 原字节的 `packageSha256`、普通文件路径和每个文件的摘要，以及按文件路径排序的清单摘要 `manifestSha256`。报告含文件名，按客户侧制品证据管理。支持单包 128 MiB、最多 4096 个条目、展开总量 256 MiB。归档损坏、重复或冲突路径、异常名称、链接和内容不完整会使取证失败。工具逐个验证归档成员，无需在本机解压。
 
-MCP 定义文件是发布侧批准的完整 Tool 对象 JSON 数组。仅放入该目录工具的全部允许动作，每个动作对应一个对象。报告的 `mcpDefinitionDigests` 写入工具的 `definitionDigests`，`mcpDefinitionsDigest` 写入版本声明。外置依赖、远程下载和运行环境需要发布方提供对应证据。端侧 Skills 盘点按 `SKILL.md` 指纹核对实际标记，受管 Skills 准入另外核对整包和文件清单。
+MCP 定义文件是发布侧批准的完整 Tool 对象 JSON 数组。仅放入该目录工具的全部允许动作，每个动作对应一个对象。报告的 `mcpDefinitionDigests` 写入工具的 `definitionDigests`，`mcpDefinitionsDigest` 写入版本声明。外置依赖、远程下载和运行环境需要发布方提供对应证据。端侧 Skills 盘点使用负责人登记的设备专属基线核对来源上报的标记指纹，受管 Skills 准入另外核对整包和文件清单。
 
 ## 受管 Skills 签名与读取
 
@@ -48,6 +48,10 @@ go run ./cmd/ai-artifact-evidence -package /path/to/approved-skill.zip \
 
 受管入口适用于接入该 CLI 或库的启动器。已有员工 IDE、第三方 Skills 加载器和独立复制文件流程需要分别接入，后续执行、隔离和脚本权限由启动器控制。
 
+### 设备盘点的比对依据
+
+部署人员可以在客户环境使用 `scarlet-endpoint-agent -mode skill-baseline` 读取批准的完整包并生成设备专属的预期指纹。工作区负责人登记该结果后，工作台对当前发布目录中有效的声明统计近期设备观测。某份声明显示零条匹配、零条不符时，表示缺少可比较的当前观测。离线命令、登记接口和撤销流程参见[端侧 AI 发现的基线登记](endpoint-channel-enforcement.md#登记已发布制品的设备基线)。
+
 ## MCP 签名与受管执行点
 
 在目录工具设置 `protocol: mcp_http`、`version`、`sourceRef`、`integrityDigest` 和完整 `definitionDigests`。`version` 用最多 80 字节的字母、数字、点、下划线或连字符标识，首字符为字母或数字。`integrityDigest` 使用实际部署 ZIP 的 `packageSha256`。选择经过验证的固定 HTTPS 工具地址和受保护的服务凭据。
@@ -73,4 +77,38 @@ tool
 
 紧急停止继续使用工具授权撤销或任务停止。发布方撤销后，保持 `requiredMcpToolIds`，移除对应声明和受影响公钥，并按现有发布门禁同步变更。需要发布明确的停用状态时，也停用对应工具。新请求和在途结果会按当前发布和授权复核。实际运行进程的证明由客户可信部署层提供，使用本契约前应在客户环境验收签名失效、版本漂移、节点切换和撤权。
 
-完整包文件摘要支持完整性与变更核对。模型权重、训练数据集、组件漏洞和恶意内容扫描继续依赖获准的专业扫描服务和外部证据，目前没有连接或自动采信这些服务的结果。
+完整包文件摘要可用于完整性与变更核对。模型权重、训练数据集、组件漏洞及恶意内容由客户批准的扫描器检查。
+
+## 模型扫描准入
+
+对需要强制扫描准入的模型，在目录模型条目填入准确的 `id`、`version`、`sourceRef` 和 `integrityDigest`。最后一项使用已批准制品的完整 SHA-256。分片模型的摘要应采用扫描与发布双方约定的确定性清单口径。
+
+在现有策略 `policy.artifactProvenance.modelScan` 中填写以下字段。
+
+| 字段 | 内容 |
+| --- | --- |
+| `requiredModelIds` | 需要扫描准入的目录模型 ID。只有启用的模型会阻止发布。 |
+| `scanners` | 每项包含 `id`、`publicKey` 和 `profileSha256`。公钥采用 Ed25519 的 64 位小写十六进制，`profileSha256` 是获准扫描配置的 SHA-256。扫描器标识和公钥须与发布者不同。 |
+| `attestations` | 每个模型最多一项。填写下方签名原文对应字段及 `signature`，使用扫描器私钥签署。签名编码为 128 位小写十六进制。 |
+
+工作区负责人登记或撤销扫描器、公钥、获准配置和模型范围。经办人可以登记签名结果。扫描器在实际扫描完成后只签署明确结论，`outcome` 为 `completed_pass` 或 `completed_fail`。`reportSha256` 固定客户侧原始报告，`expiresAt` 须晚于 `scannedAt`，最长有效期为七天。扫描结果保存原始报告以便独立复核。[事件桥扫描接入](ai-artifact-scan.md)可继续投递发现。
+
+签名原文为以下十一行 UTF-8 字符串，行之间用 LF，末尾没有换行。时间转为 UTC 并采用 Go 的 RFC 3339 Nano 格式。`aisecurity.ModelScanSignatureMessage` 可生成同样的签名原文。
+
+```text
+scarlet-model-scan-v1
+<modelId>
+<modelVersion>
+<sourceRef>
+<artifactSha256>
+<scannerId>
+<profileSha256>
+<reportSha256>
+<outcome>
+<scannedAt>
+<expiresAt>
+```
+
+独立发布前核对全部启用且要求准入的模型。证据必须签名有效、在有效期内、获准配置匹配、精确绑定目录中的制品版本、来源及摘要，且扫描结论为 `completed_pass`。已有制品 API 分别返回草稿和已发布目录的扫描准入状态。证据过期、扫描器撤销或制品变更后需要采用新证据重新发布。
+
+受管网关和运行时在模型请求发出前重新核对已发布目录和证据时效。启用策略前，应先更新使用该目录的运行节点。准入验证的是签名报告与目录固定值，远端服务实际加载的权重需由部署方独立证明。报送内容使用报告摘要，原始报告、数据集、权重及签名私钥保存在客户环境。

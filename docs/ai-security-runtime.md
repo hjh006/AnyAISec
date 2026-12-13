@@ -363,26 +363,23 @@ again after success, failure or restart, even with changed parameters. A
 `Idempotency-Key` derived from the request digest; upstream services should
 implement their own durable deduplication as well.
 
-Use one active runtime with the same durable journal for a credential scope.
-Independent journals do not provide distributed deduplication. An exclusive
-`.lock` prevents concurrent journal use; after a crash, an operator must verify
-the old process has stopped before removing its stale lock. The journal fails
-closed on invalid records, 32 MiB input size or 100,000 consumed nonce entries.
-Do not delete/rotate it to retry a possibly executed action; reconcile upstream
-effects first and plan maintenance outside active credential scopes.
+Use one active runtime per local journal. The process holds an OS lock on the
+transactional index and commits each reservation before any upstream action.
+On first open it checks and imports the old private JSONL and replaces it with
+a version marker. Back up the marker, the adjacent `.db` and `.key` together
+while the node is stopped. Restoring an older copy loses reservations made
+after that backup. Independent local journals need a shared control plane for
+cross-node admission. Upgrade and recovery details are in the
+[customer gateway guide](ai-gateway-bifrost.md).
 
-`AuditRecord` contains `eventId`, `requestId`, `attemptId`, `stage`, `observedAt`, `decision`
-and `execution`, plus `runtimeProtocolVersion`, `inspectionVersion`, and
-`mcpProtocolVersion` when a known MCP tool is involved. Older receipts without
-versions are unknown coverage, not evidence that the new profile was enforced.
-Stages are `decision`, `prepared`, `completed`.
-Each accepted HTTP attempt receives a runtime-generated random `attemptId`;
-its stages share that reference and retries receive a different one. Callers
-cannot provide it. `Execution` contains `attempted`, `outcome`, and optional `httpStatus`. Outcomes are
-`not_attempted`, `succeeded`, `failed`, `unknown` or `blocked_output`. Records
-include catalog version/digest and request digest without body, parameter
-values, endpoint URLs or credentials. Local JSONL audit writes are synced.
-Audit/configuration unavailability before execution denies the operation.
+The runtime projects each in-memory audit decision into a versioned result
+envelope before syncing it to local JSONL. The result includes a random event
+ID, time, stage, invocation kind, decision, bounded reason and categories, and
+execution outcome. When available, it includes a runtime-generated attempt ID,
+recognized inspection versions and usage counts. The `decision`, `prepared`
+and `completed` stages of a single attempt share its attempt ID.
+The local file and the unified reporting endpoint use the same result format.
+Audit or configuration unavailability before execution denies the operation.
 
 `succeeded` means the local source read or upstream protocol response completed
 successfully and passed the implemented output guard. It is not independent

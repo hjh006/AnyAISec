@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | 托管 PostgreSQL | 已有结构识别结果、源内分析覆盖 | 对应资产、最新成功且目标匹配的检查结果 |
 | MySQL / MariaDB / MongoDB / OpenMetadata 多源发现 | 已采集的结构、识别类型、可得权限、采集覆盖与限制 | 对应目录资产；校验来源修订、最近采集、有效期、启停及创建人权限 |
-| 应用配置 API | 应用、供应商、模型、配置地域、留存、训练使用、服务对象声明、知识库、工具及数据类别声明 | 来源令牌绑定的工作区与资产；最新成功且未过期的快照 |
-| 处理活动、分类与 CMDB | 复用已有登记；CMDB 的来源声明、人工确认和冲突分开保留 | 对应活动或资产，显示为“已登记” |
+| 应用配置 API | 应用、供应商、模型、知识库、工具和数据类别的配置状态，以及可识别的地域、留存天数、训练设置和服务对象 | 来源令牌绑定的工作区与资产；最新成功且未过期的快照 |
+| 处理活动、分类与 CMDB | 新增 [CMDB 定时获取](automation.md#定时读取-cmdb)。复用已有登记，来源观察、人工确认和冲突分开保留 | 对应活动或资产，显示为“已登记” |
 | API 运行时与安全运营 | 来源连接、最近接收状态与时间 | 来源状态用于接入排查；具体事件和控制证据仍在对应专业工具中核对 |
 
 “已获取”表示来源返回了数据。应用/API 设置属于配置声明，需要结合实际处理情况和合同核对。去重主体数量、合法性依据、法定例外、关基身份等业务与法律条件继续保留待确认项。已有托管 PG 检查未记录采集时的配置修订号，也未增加年龄时效校验，其失效能力与新版多源目录及应用采集不同。
@@ -34,8 +34,8 @@
 
 1. 工作区负责人在场景页选择已有资产或处理活动，填写来源名称并创建来源。页面仅在创建时展示一次来源令牌；数据库保存摘要。
 2. 在客户侧配置获准的只读 API 和认证凭据。该 API 或客户侧适配层须返回下述约定 JSON，并将资产标识映射到平台实际 `assetId`。页面会显示此来源允许的资产 ID。
-3. 启动客户侧 `scarlet-application-agent`。它定期 GET 配置快照，仅将允许字段上报赤翎；应用 API 的认证凭据留在客户侧。
-4. 在场景页刷新数据，核对来源、观察时间、覆盖范围与缺口。选择对应活动创建 AI 评估时，v2 内置模板自动采用可用的配置摘要。摘要中的长值标明节选，完整值保留在来源事实中。
+3. 启动客户侧 `scarlet-application-agent`。它定期读取配置快照，在客户侧内存中提取配置状态和规范值后上报。
+4. 在场景页刷新数据，核对来源、观察时间、覆盖范围与缺口。选择对应活动创建 AI 评估时，v2 内置模板自动采用可用的配置摘要。同为 `configured` 的记录仅表明两边各自有配置，具体供应商、模型或知识库仍需在客户环境核实。
 
 客户侧运行环境变量：
 
@@ -49,10 +49,14 @@ SCARLET_APPLICATION_API_TOKEN=<可选，应用 API 的 Bearer 凭据>
 快照地址不能带用户信息、查询参数或片段。使用 Go 源码运行时，在 `backend` 目录执行：
 
 ```sh
-go run ./cmd/application-agent -interval 1m
+go run ./cmd/application-agent -check-config
+go run ./cmd/application-agent -check-ready
+go run ./cmd/application-agent
 ```
 
-发布镜像中包含 `/usr/local/bin/scarlet-application-agent`，支持相同参数。`-once` 执行一次；计划间隔至少 30 秒。显式的 `-allow-insecure-loopback` 仅用于字面回环 IP 的本地合成样例。生产连接校验证书和主机名。
+`-check-config` 离线检查参数。`-check-ready` 核对来源、发起人的负责人权限及登记资产是否仍在该工作区，不读取业务快照，不更新心跳。新版程序每次读取前执行此检查，未获确认时跳过本轮。平台写入时仍会重新核对实际资产范围。
+
+先升级平台，再停止旧采集进程，再用本次发布镜像的 `/usr/local/bin/scarlet-application-agent` 替换并启动。原有来源令牌和资产绑定可继续使用。默认每分钟读取一次，`-once` 仅执行一次。可配置 `-interval`，范围为 30 秒至 24 小时。应用快照服务应与平台使用独立地址和凭据。应设置小于本来源有效期的采集周期，并留出短时故障恢复空间。显式的 `-allow-insecure-loopback` 仅用于字面回环 IP 的本地合成样例。生产连接校验证书和主机名。
 
 获准 API 返回 `Content-Type: application/json`：
 
@@ -65,7 +69,7 @@ go run ./cmd/application-agent -interval 1m
         "application_name": "客服助手",
         "application_vendor": "配置中的供应商",
         "application_model": "配置中的模型",
-        "application_region": "配置地域",
+        "application_region": "CN",
         "application_retention": "30 days configured",
         "application_training_use": "disabled"
       }
@@ -75,6 +79,8 @@ go run ./cmd/application-agent -interval 1m
 ```
 
 `41` 是格式示例，必须替换为获准资产 ID。其余可选字段为 `application_service_audience`、`application_knowledge_bases`、`application_tools`、`application_data_categories`。未知字段省略，每个资产至少一个非空事实；每次最多 50 个不重复资产，字段值最多 1,000 个 Unicode 字符。适配层应只输出配置描述，避免原始记录、提示词和凭据。
+
+以上样例在上报时将应用名称、供应商和模型转换为 `configured`，其余三项结果分别为 `CN`、`30 days` 和 `disabled`。客户侧原始配置由客户系统管理。
 
 通用连接器提供约定快照采集。具体厂商原生 API 需要对应的字段映射或适配；仓库测试使用独立合成 API，不能代替实际应用的授权和字段映射验证。采集器细节与样例见 [命令说明](../backend/cmd/application-agent/README.md)。
 
@@ -93,6 +99,7 @@ go run ./cmd/application-agent -interval 1m
 | `GET /api/v1/workspaces/{slug}/application-sources` | 工作区成员；读取来源列表，不返回令牌 |
 | `POST /api/v1/workspaces/{slug}/application-sources` | 负责人；提交 `name`、`assetIds`、`maxAgeMinutes`，返回一次性令牌 |
 | `DELETE /api/v1/workspaces/{slug}/application-sources/{id}` | 负责人；撤销来源令牌 |
-| `POST /api/v1/application-agent/observations` | 来源 Bearer 令牌；采集器提交带 `batchId`、`observedAt`、`status`、`items` 的受限快照 |
+| `POST /api/v1/application-agent/observations` | 旧地址返回 HTTP 410 |
+| `POST /api/v1/application-agent/results` | 来源令牌绑定资产；只接收固定配置结果，回执含记录 ID、原批次号、状态和重放标志 |
 
 来源令牌只能向已绑定资产上报配置，不能用作用户会话或读取其他工作区。采集器关闭代理和跳转，GET 与上报均有 10 秒时限及 512 KiB 大小限制；日志省略来源响应、地址与凭据。

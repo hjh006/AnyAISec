@@ -1,18 +1,30 @@
 # 多数据源发现、识别规则与统一目录
 
-赤翎的 DDLC/DAI 切片由客户侧 `discovery-agent`、平台任务、版本化识别规则与统一目录组成。现有 PostgreSQL 托管采集继续使用自动采集页的连接配置、测试与计划。多源任务在“数据发现”页配置，无需向平台提交数据库连接凭据。
+赤翎的 DDLC/DAI 切片由客户侧 `discovery-agent`、平台任务、版本化识别规则与统一目录组成。多源任务在“数据发现”页配置，无需向平台提交数据库连接凭据。
 
 ## 接入与权限边界
 
-1. 工作区 owner 创建来源，设置接入方式、实际数据库类型、数据库名、授权范围、周期（1–1440分钟）。平台只保存这些非秘密配置。
-2. 保存新任务时显示一次任务令牌。在客户环境中配置 `SCARLET_URL`、`SCARLET_DISCOVERY_TOKEN` 与 `SCARLET_DISCOVERY_DSN`。OpenMetadata 改用 `SCARLET_OPENMETADATA_URL`、`SCARLET_OPENMETADATA_TOKEN`。
-3. 在 `backend` 目录运行 `go run ./cmd/discovery-agent -poll 15s`。生产连接要求验证证书和主机名的 TLS。只有显式 `-allow-insecure-loopback` 才允许字面回环地址的明文开发连接。单次运行用 `-once`。
-4. UI 的“测试连接”排队执行实际只读发现并记录覆盖，不写入目录；“立即采集”排队写入目录。客户采集器必须在线。后台按平台计划轮询领取任务，2分钟租约防止并发领取。
-5. owner 可暂停来源或更换令牌。更换令牌立即撤销旧令牌及在途租约。来源修订后旧目录身份不再用于精确数据流关联。任务创建人不再是 owner 时，令牌也不能领取或提交。
+1. 先在客户节点按[自动接入说明](automation.md)配置提供方、授权范围和独立目录密钥。`-registration` 离线生成只含引用的登记对象，库、服务和范围分别使用 `dbref-`、`svcref-` 和 `scoperef-`。工作区负责人使用现有登录会话登记。未指定周期的新任务默认启用，每 15 分钟一次。
+2. 在客户环境注入一次显示的 `SCARLET_DISCOVERY_TOKEN` 和平台源站 `SCARLET_URL`。连接由 `SCARLET_DISCOVERY_DSN`、`SCARLET_FILE_ROOT` 或 OpenMetadata 专用地址和令牌提供。客户目录密钥 `SCARLET_CATALOG_KEY_HEX` 须独立保存，令牌轮换不更换目录密钥。将 `SCARLET_DISCOVERY_BINDING` 设为 `private` 可拒绝旧版明文绑定。
+3. 执行 `scarlet-discovery-agent -check-config` 核对本地参数，再用 `scarlet-discovery-agent -check-ready` 核对平台授权和当前规则版本。后者凭任务令牌向 `POST /api/v1/discovery-agent/results/preflight` 发送空对象，不读取业务源、不推进心跳或任务时间。`scarlet-discovery-agent` 默认每 15 秒领取到期任务。生产要求验证服务器证书和主机名。仅字面回环测试可显式使用 `-allow-insecure-loopback`。`-once` 只检查一次待领任务。
+4. 连接测试会执行只读发现并记录覆盖，不更新目录。立即采集和自动采集均受窗口和租约约束。成功测试不能延长过期观测。上报遇到短时网络或服务故障时，在内存中复用同一份结果和任务标识，累计最多 40 秒、三次请求。明确拒绝、过期租约和无效回执不重发，平台指定等待时间时按指示延迟轮询。任务超时由服务端独立回收，下一次重试仍需持有当前授权。
+5. 负责人可以改变计划、暂停或轮换令牌。轮换撤销旧令牌和在途租约，来源修订后按新范围重采，原创建人失去负责人权限后不能继续接收对应结果。客户节点的本地范围始终优先。多源调整使用[批量预览和提交](automation.md#调整一项或多项计划)。
 
-凭据保存在客户侧环境或服务配置，采集端日志只记录来源名与通用结果，不记录连接字符串、源端错误详情或样本。平台写接口要求当前工作区的 owner/operator；来源和令牌管理要求 owner。只读角色可查看被授权工作区目录。令牌只能提交其绑定来源、工作区及已领取修订的结果。
+客户侧日志只记录数字来源编号、通用状态码、数量和复用次数。旧配置如含真实目录名和业务标签，需先在客户侧完成引用登记和下游关联核对，再停用原任务。观察数据、目录指纹和登记引用用途不同，任何一项都不能替代来源授权。
+
+## 客户侧结果和目录引用
+
+采集器使用 `/api/v1/discovery-agent/results/claim` 领取任务，通过 `/api/v1/discovery-agent/results` 回传范围内的结果。平台保留任务已有的库和授权范围、表与字段的不透明引用、类别、命中和扫描数量、约束范围内的状态码，以及可见权限条数。权限主体、授权语句、注释、关联描述、值指纹、文件内容摘要和单元格位置仅在客户侧处理。失败回执只含错误码。CMDB 清单可用 `scarlet-collector -provider cmdb -source <本地来源别名>` 从标准输入转换为版本 2 的导入结果。
+
+若要在数据流图中关联 OTLP 观察与目录表，请在客户侧的 `scarlet-gateway-log -otlp-listen` 中配置 `SCARLET_OTLP_CATALOG_SCOPES`。值为 JSON 数组，例如 `[{"sourceId":12,"revision":3,"provider":"postgresql","system":"postgresql","source":"inventory-reader","database":"inventory","schema":"public"}]`。其中 ID、修订和接入方式对应已登记的发现任务，其余三个来源标识精确匹配本地 trace；同时注入与该目录采集端相同的 `SCARLET_CATALOG_KEY_HEX`，链路自身的 `SCARLET_OTLP_PRIVACY_KEY` 仍可独立轮换。对使用独立目录密钥的来源分别运行接收器。命中配置后，链路结果携带来源 ID、修订和带密钥的表引用。缺少映射时标记 `catalog_mapping_missing`，目录修订不匹配、采集失效或表离开当前范围时，图中保留未匹配状态。源端 SQL 和属性内容始终在客户环境处理。
+
+`scarlet-result-projector -kind <类型>` 从客户侧标准输入接收 OpenAPI 文档（`openapi_scan`）、规则校准输入（`rule_calibration`）或分类样本（`classification_training`、`classification_evaluation`）。标准输出仅包含统一结果信封，可直接传入来源已绑定的 `scarlet-ai-security-receipts`。
+
+浏览器字段标注可在客户机器运行 `scarlet-result-projector -kind browser_annotation -asset-id 123`。从标准输入传入与扩展本地采集格式一致的版本 1 JSON，输出包含随机页面代号、字段槽号、元素类型和分类。首次投影后保留结果可供重试，重新投影同一份标注时可用 `-page-ref` 沿用代号。工作区负责人或操作员将结果提交到 `POST /api/v1/workspaces/{slug}/browser-annotations/results`。如有已登记的 OpenAPI 扫描，加 `-scan-id` 并将结果提交到同路径下的 `/match` 查询同类别候选。默认每页至多 1000 条，可用 `limit` 缩小页长；`hasMore` 为 true 时，将 `nextCursor` 作为下一次的 `after`，并提交相同的扫描、资产和所选字段。人工确认后可在对应字段填入返回的 `apiFieldSlot` 并保存。旧版浏览器页面仍使用已停用的原文保存与匹配入口，客户侧投影用于本次接入。
 
 ## 适配器能力和验收范围
+
+下表描述客户侧可以读取和检测的内容。跨环境提交统一按上述结果边界投影。
 
 | 接入方式 | 深元数据 | 内容识别 | 权限 | 血缘 | 验证证据 |
 | --- | --- | --- | --- | --- | --- |
@@ -21,7 +33,7 @@
 | TiDB 原生 | 数据库、表、字段、类型、注释、约束，可按表名限定 | 同一客户侧聚合规则，样本留在客户环境 | 当前账号可见授权，应使用仅有 `SELECT` 权限的独立账号 | 未采集，unknown | TiDB 8.5.7 隔离真实实例验证 TLS、表范围及汇总；普通 MySQL 目标拒绝作为 TiDB 采集 |
 | MongoDB 原生 | 集合、JSON Schema validator声明字段及说明、受限文档字段路径、类型 | 客户侧受限文档，嵌套对象路径；数组元素不推断 | 未采集源ACL，unknown | 未采集，unknown | MongoDB 8.0 真实合成库，覆盖只读角色、嵌套对象、词典命中及 TLS 副本集种子连接 |
 | OpenMetadata 深目录 | service/database/schema/table/column、嵌套字段、注释、标签、约束 | 不读取源数据值，标签与元数据规则仅为候选 | 源数据库ACL unknown；OpenMetadata owners不当作源ACL | `/v1/lineage/table/{id}` 一跳边，权限拒绝记unknown | 真实OpenMetadata2.0.7与官方PostgreSQL采集工作流已联调；新增源表/视图自动同步、真实401使旧批次失效、目录证据及报告通过；其他源系统仍须分别验收 |
-| 本地文件 `local_files` | 匿名文件资产、格式、大小、修改时间、来源专用HMAC摘要 | TXT/CSV/JSON/JSONL、DOCX主文档与PPTX文字；显式本地Poppler PDF文本层、Tesseract图片OCR | 不推定文件有效ACL，unknown | 不推定业务血缘，unknown | 真实本地提取、隔离PostgreSQL资产/候选/指纹查询；原名、路径及正文不上送，格式和预算边界见[文件与指纹说明](file-content-and-value-evidence.md) |
+| 本地文件 `local_files` | 匿名文件资产、格式、大小、修改时间、识别计数 | TXT/CSV/JSON/JSONL、DOCX主文档与PPTX文字；显式本地Poppler PDF文本层、Tesseract图片OCR | 不推定文件有效ACL，unknown | 不推定业务血缘，unknown | 真实本地提取、隔离PostgreSQL资产/候选/指纹查询；原名、路径及正文不上送，格式和预算边界见[文件与指纹说明](file-content-and-value-evidence.md) |
 
 客户已有 OpenMetadata 时，可通过同一深元数据适配链路接入 SQL Server、Oracle、DB2、Hive、ClickHouse、Snowflake、BigQuery 等来源。来源配置允许填写 OpenMetadata 实际使用的数据库服务类型，例如 `SQLite`、`DynamoDB`、`Cassandra`、`Couchbase`、`Doris` 或 `StarRocks`。平台严格绑定 service/database/schema，并核对每张返回表的 `serviceType`，缺失或矛盾时拒绝该批次。该方式的覆盖取决于客户使用的 OpenMetadata 版本和实际采集结果。源数据库权限及内容值保持未知，必须分别验收。服务类型见 [OpenMetadata databaseService schema](https://github.com/open-metadata/OpenMetadata/blob/main/openmetadata-spec/src/main/resources/json/schema/entity/services/databaseService.json)。
 
@@ -44,30 +56,30 @@ mongodb+srv://reader:<密码>@cluster.example.net/inventory?retryWrites=true&w=m
 
 ## 识别规则和分类
 
-owner/operator 可管理关键词、RE2正则、精确词典规则，规则明确元数据或内容范围。草稿不会下发；发布替换同标识的上一发布版本，旧版本与规则命中证据保留。每项命中保存规则标识、版本、方法、匹配数、扫描数、库表字段范围、来源批次与覆盖，结果协议无原值字段。负向结果只表示本次样本未匹配。
+owner/operator 可向 `POST /api/v1/workspaces/{slug}/discovery/rules/references` 登记规则的 key、version、kind、target、category 和 status。自定义规则实际匹配内容通过客户侧 `SCARLET_DISCOVERY_RULES` 注入，例如 `{"customer.project@1":{"dictionary":["synthetic-example"]}}`。关键词和 RE2 正则使用 `expression`。也可用 `SCARLET_DISCOVERY_RULES_FILE` 指向客户侧机密管理器提供的 JSON 只读挂载文件，宜使用内存卷。只选环境变量或文件一种，文件需要绝对路径，最大 1 MiB。节点在每次任务开始时重读，建议原子替换，并用新版本号发布有语义变化的规则。拒绝重复键、未知参数和内置规则覆盖。若客户节点缺少当前版本，采集任务报告失败，修复后会按退避计划重试。草稿不会下发；发布替换同标识的上一发布版本，旧版本与规则命中证据保留。每项命中保存规则标识、版本、方法、匹配数、扫描数、库表字段范围、来源批次与覆盖，结果协议无原值字段。负向结果只表示本次样本未匹配。
 
 内置邮箱、手机号、身份证校验位、银行卡Luhn格式，以及个人信息字段名候选；原生采集共享格式校验，PostgreSQL保留既有源内聚合。已验证的原生数据库内置格式统计进入现有分类标准引擎，采用工作区默认或资产已选标准，保留缺失条件。自动判定只升级可确定的个人信息属性与业务等级；人工确认不被自动覆盖，负向采样不会降级，重要/核心等法定类别仍需独立取证。任意客户自定义类别和文件命中首先作为候选证据，不借用未满足条件的法规条款作结论。
 
 ## 目录、修订与CMDB
 
-数据库、表、字段以及CMDB的业务/应用均使用 `plume.assets.id`。目录保存来源身份、父引用、系统、数据库/schema/表/字段、当前批次与修订。业务归属、应用、责任团队、组织、地域、共享对象、保留期限、业务说明和CMDB标识可人工确认，完整修订记录最多每次读取50项。
+数据库、表、字段与 CMDB 的业务、应用共用 `plume.assets.id`。目录记录来源引用、父引用、当前批次与修订。业务归属、应用、责任团队、组织和保留规则使用别名。地区可用两位大写代码。共享对象及业务说明原文留在客户侧。历史每次最多读取 50 项。
 
-CMDB标准JSON示例：
+推荐使用[定时 CMDB 接入](automation.md#定时读取-cmdb)。需要单次手工补充时，以下示例仅供客户本地输入，不可原样上传。
 
 ```json
-{"version":1,"source":"enterprise-cmdb","batchId":"20261111-001","records":[{"sourceRef":"order-app","parentRef":"","kind":"application","name":"订单应用","system":"commerce","metadata":{"business":"订单业务","ownerTeam":"研发团队","businessOrganization":"零售事业部","region":"中国","sharingRecipients":"内部财务","retention":"按已确认保留规则执行"}}]}
+{"version":1,"source":"enterprise-cmdb","records":[{"sourceRef":"item-1","kind":"application","metadata":{"ownerTeam":"team-a","region":"CN"}}]}
 ```
 
-同工作区/source/batchId相同内容幂等重放，异内容冲突。`sourceRef`应是源系统稳定标识，不能依靠显示名称去重。为现有采集对象补充业务信息时增加其真实 `assetId`；跨工作区ID拒绝。已人工确认的不同属性进入conflicts，保留人工值。自动采集更新元数据时保留已导入业务属性和人工确认。目录最多展示1,000项并提示截断，支持类型与名称/路径搜索。
+客户侧将版本 1 清单从标准输入传入 `scarlet-collector -provider cmdb -source enterprise-cmdb`，通过 `SCARLET_CATALOG_KEY_HEX` 注入本地目录密钥。只有经过该命令生成的版本 2 结果可由有权限的成员提交到 `POST /api/v1/workspaces/{slug}/catalog/cmdb`。手动导入按工作区、来源引用、批次摘要去重。相同批次不同内容会冲突。`sourceRef` 使用稳定源标识。仅受权人工导入允许用已有 `assetId` 关联同工作区资产。自动任务限于本来源，不接受指定平台资产。已人工确认的不同值会进入冲突列表。
 
 `CurrentCatalogFlowTargets`/事务内 `readCatalogFlowTargets` 只返回同工作区、启用来源、当前配置修订、最新collect成功批次且仍在新鲜度窗口内的真实表。窗口为计划周期3倍且至少60分钟。测试成功批次不替换目录；连接测试失败或失败collect、漏表、来源修订、暂停或超时过期会失去精确匹配。helper在调用方的repeatable-read事务中读取，报告与图可以保持同一数据库快照。
 
 ## 本地合成样本
 
-`docker/compose.discovery-sample.yaml` 是独立Compose项目，在回环13316/13317/13318暴露MySQL/MongoDB/MariaDB。仅载入明确的合成样本，原平台和sample-db不受影响。密码使用被git忽略的env文件。
+MySQL、MariaDB 和 MongoDB 都使用独立项目中的合成数据。下列叠加配置移除原样例文件中的三个回环端口，只在 Docker 网络中提供服务。保留原有具名卷，使用客户自己保管的本地样例配置文件。
 
 ```sh
-docker compose --env-file .env.scarlet-discovery -f docker/compose.discovery-sample.yaml up -d
+docker compose --env-file .env.scarlet-discovery -f docker/compose.discovery-sample.yaml -f docker/compose.discovery-internal.yaml up -d --wait mysql mariadb mongodb
 ```
 
 Go测试使用客户环境变量 `SCARLET_MYSQL_TEST_DSN`、`SCARLET_MARIADB_TEST_DSN`、`SCARLET_MONGO_TEST_DSN`、`SCARLET_DISCOVERY_PG_TEST_DSN`；持久化测试用独立 `PLUME_STORE_TEST_DSN`。运行 `go test -race -p 1 ./internal/collector ./internal/store -run 'TestDiscovery|TestCatalogDiscovery' -count=1 -v`。不得把DSN明文提交到仓库。
@@ -97,6 +109,13 @@ Go测试使用客户环境变量 `SCARLET_MYSQL_TEST_DSN`、`SCARLET_MARIADB_TES
 `compose.discovery-agents.yaml` 可叠加到根项目Compose中。先独立启动 `docker/compose.discovery-sample.yaml` 样例项目，再启动三个侧车：`discovery-mysql-agent`、`discovery-mariadb-agent`、`discovery-mongodb-agent`。它们同时加入根默认网络和既有外部网络 `scarlet-discovery-sample_default`，不新增数据库端口或改动数据库数据。应用镜像须包含 `scarlet-discovery-agent`。
 
 将平台创建的三个任务令牌和客户侧连接字符串写入被忽略、权限受控的env文件，使用以下变量：`SCARLET_DISCOVERY_MYSQL_TOKEN` / `SCARLET_DISCOVERY_MYSQL_DSN`、`SCARLET_DISCOVERY_MARIADB_TOKEN` / `SCARLET_DISCOVERY_MARIADB_DSN`、`SCARLET_DISCOVERY_MONGODB_TOKEN` / `SCARLET_DISCOVERY_MONGODB_DSN`。MySQL/MariaDB的DSN使用 `mysql:3306` / `mariadb:3306` 和 `discovery_sample`；MongoDB使用 `mongodb:27017/discovery_sample`、`authSource=discovery_sample`。凭据不写进Compose文件。
+
+已有三个样例令牌和 DSN 时，运行下列命令补齐独立目录密钥并启动采集。准备命令不替换已有密钥，发现错误格式会停止。请先确认本地镜像包含对应版本的后端程序。
+
+```sh
+node docker/discovery-sample/prepare.mjs
+docker compose --env-file .env.scarlet-local --env-file .env.scarlet-integrations -f compose.local.yaml -f compose.discovery-agents.yaml up -d --no-build --no-deps discovery-mysql-agent discovery-mariadb-agent discovery-mongodb-agent
+```
 
 显式 `-local-docker` 模式仅允许平台 `http://app:8080`、上述三个固定服务及 `sample-db:5432/scarlet_sample` 的PostgreSQL样例；OpenMetadata另仅允许固定 `http://openmetadata:8585[/api]`，绑定PostgreSQL类型、`scarlet_sample`数据库和`inventory`范围。拒绝任意私网、公网地址、其他端口、路径及数据库。该模式可用2秒轮询；生产仍要求验证TLS证书和主机名，原回环开发选项不扩展为任意私网明文。侧车设置 `restart: unless-stopped`，不依赖Mac终端会话持续存在。
 

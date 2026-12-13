@@ -26,18 +26,23 @@ docker compose --env-file .env.scarlet-local --env-file .env.scarlet-openmetadat
 
 目录来源清楚标记 `content=not_collected`、`permissions=unknown`。OpenMetadata的所有者、标签和字段说明不能证明数据库ACL或真实内容，也不能将这些G02检查自动提交为内容分类通过。上游未观测的lineage保持未知。最新失败、配置改变或范围失效时，旧成功记录不作为当前有效采集；历史证据保持不可变。
 
-这里的 `current` 表示赤翎最近一次HTTP目录拉取有效，不证明上游数据库抽取仍最新。上游工作流的成功时间由独立ingestion日志记录；验证更新时应依次核对源PostgreSQL说明、官方ingestion成功、OpenMetadata说明和赤翎新目录版本，不能用重复读取旧目录替代源采集证明。
+样例两个采集容器通过独立的 64 KiB 临时内存卷传递最近一次抽取的 Unix 秒数。成功写入完成时间，失败写入 0，读取方只读。配置 `SCARLET_OM_FRESHNESS_FILE` 后，发现节点在请求前后检查该状态。缺失、失败、非法、未来时间或超过 `SCARLET_OM_MAX_AGE` 时提交 `upstream_stale` 并进入重试。默认有效期 5 分钟，可设 1 分钟到 24 小时。抽取恢复后无需人工重排。
+
+外部 OpenMetadata 如未接入可信状态文件，`current` 仅描述目录拉取的时效。上游状态也不能证明每一张表都已处理，须核对抽取范围和权限。状态文件放在客户侧受控目录，禁止放入工作流日志、原始结果或连接凭据。
 
 ## 读写身份与更新
 
 官方ingestion使用独立 `IngestionBotRole` 令牌。赤翎采集器使用自建 `ScarletMetadataReadRole`，明确拒绝服务连接、用户/角色/策略管理、表修改、样本、查询及数据画像读取。OpenMetadata默认给新bot附加 `DefaultBotRole`，仅声明DataConsumer不足以限制连接秘密读取；脚本会显式移除默认角色，再设置专用策略。部署后应验证表接口允许读取、服务连接读取与服务创建均被拒绝。
 
-两个上游JWT有效期30天，过期时间私存在同一env。更新命令会重新核对角色、生成新JWT，随后重建两个采集侧车以加载新环境：
+本地样例机器人令牌有效期 30 天。`--token-status` 离线报告到期状态。`--renew-expiring` 在距到期不超过 7 天时，使用已有的本地管理凭据核验两个既有机器身份中的待续签对象，仅续签符合原角色的令牌。该维护命令不会创建账号、修改角色或尝试初始密码。重复执行会保留有效令牌。配置文件仅所有者可读写。
 
 ```sh
-node docker/openmetadata/bootstrap.mjs --rotate
-docker compose --env-file .env.scarlet-local --env-file .env.scarlet-openmetadata -f compose.openmetadata.yaml --profile collectors up -d metadata-ingestion metadata-discovery
+node docker/openmetadata/bootstrap.mjs --token-status
+node docker/openmetadata/bootstrap.mjs --renew-expiring
+docker compose --env-file .env.scarlet-local --env-file .env.scarlet-openmetadata -f compose.openmetadata.yaml --profile collectors up -d --no-deps --no-build metadata-ingestion metadata-discovery
 ```
+
+在客户侧的部署维护流程调用续签命令。运行采集的容器不接触管理凭据。首次配置用的 `--init` 及完整初始化流程只适用于独立合成样例。请勿在共享服务中用初始化脚本代替令牌维护。
 
 ## 部署验证
 

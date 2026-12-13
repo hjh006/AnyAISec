@@ -14,6 +14,14 @@ integration; it does not include Bifrost Enterprise guardrails, SSO or clusterin
 
 ## Supported public profile
 
+`GET /v1/models` accepts the same application Bearer credential as chat and
+returns the OpenAI-style model list with Scarlet catalog aliases. The gateway
+checks the published catalog, live application and provider scope, and local
+runtime bindings. Include `X-Scarlet-Task-ID` for a task-scoped list. Applications
+that require a task receive `403` without one. Discovery consumes no execution
+nonce or inference quota. Each chat request still undergoes its own authorization,
+content checks, and routing checks.
+
 `POST /v1/chat/completions` accepts only `model`, `messages`, `stream`,
 `max_tokens`, `temperature`, the restricted `stream_options`, and reviewed
 `modalities`/`audio` settings. Messages contain `role` and string `content`;
@@ -112,7 +120,7 @@ no caller forwarding headers, and refusal of redirects. DNS and provider-side
 routing still belong to the trusted deployment boundary. `-local` allows only a literal loopback public
 listener and test HTTP provider hosts; it is not a production switch.
 
-## Governed cache and cross-provider failover
+## Customer-side processing and cross-provider failover
 
 The managed process receives generated configuration, not arbitrary Bifrost
 resources. Its response cache, prompt plugin and local content logging are disabled;
@@ -123,13 +131,52 @@ headers are never forwarded. The original prompt is checked before Bifrost, and
 the actual completed result is checked before release, including conservative
 trusted document category taint.
 
-Scarlet's optional exact-response cache lives outside Bifrost. It stores normalized,
-checked text only, encrypted with AES-256-GCM and scoped to workspace, application,
-principal, actual route, complete input, document scope, catalog/policy, inspection
-version and key version. TTL, LRU entry/byte limits and owner invalidation apply.
-Every hit consumes a fresh execution nonce, rechecks current authorization and
-output policy, and writes an independent audit event before release. It creates no
-provider reservation. Invalidation or configuration changes prevent stale writeback.
+The gateway has no response cache on the control plane. Former cache read and write
+endpoints return HTTP 410. Nodes negotiate the results-only protocol before
+authorizing requests. Local audit JSONL uses the same versioned result projection
+as the reporting API.
+
+The local replay journal stores one keyed reference per consumed nonce in a
+transactional disk index. Keep the configured `-journal` path, its `.db` index
+and its `.key` on the same persistent, private local volume. Budget disk for
+the lifetime number of distinct nonces. Each reservation commits before execution.
+For a backup, stop the node and copy all three files together. Restoring an
+older index would lose later reservations.
+
+On first open the gateway verifies the old JSONL, imports its v0/v1 keys in
+batches, checks the new index, and atomically replaces the JSONL with a small
+version marker. The marker prevents older binaries from treating an upgraded
+journal as empty. An interrupted migration can resume using the original journal.
+A pre-upgrade process may have left an empty `.lock` file. Confirm that process
+has stopped before removing its stale lock. Current processes use an OS lock
+that releases on exit. An upgraded journal requires an index-aware gateway.
+Private deployments mount a 32-byte random workspace key encoded as 64 hex
+characters at `/config/privacy.key` (owner-readable, mode 0600). Use the same
+customer-held key for every node of that workspace. Preserve it across restarts
+and control-token rotations so idempotency and cross-node bindings remain stable.
+
+**Provider boundary.** A fixed Bifrost destination using a literal loopback IP,
+or a literal private IP with `privateEndpointApproved`, can receive material
+permitted by the customer catalog. Other addresses, including DNS names, use
+the external policy. Each external Bifrost profile must explicitly list its
+approved `externalTextClasses` (`public` and/or `redacted`). The authenticated
+application must send exactly one matching `X-Scarlet-Data-Class` on that call.
+The deployment default is an empty list. `public` is the application's explicit
+classification. `redacted` requires actual node redaction. Both require a
+current zero-retention, training-prohibited handling declaration and a clean
+final text check. Requests carrying sources or media stay on customer-local
+channels. Private routes cannot fail over to an external route. Provider
+retention and training behavior depend on the customer's approved provider
+agreement and deployment. Operators retain responsibility for classifying
+confidential free text outside the detector's coverage.
+
+**Node storage.** Compose uses read-only root filesystems, memory-backed temporary
+directories, disabled core dumps and equal memory/swap resource limits. On a
+native install, disable swap, hibernation, content-bearing crash dumps and HTTP
+request/response logging in the gateway and its surrounding proxies and APM.
+Use the authorized private document resolver for live RAG. Task-bound sources
+need immutable content pins in the approved catalog. The node checks the actual
+document locally and reports its catalog reference.
 
 `fallbackModelIds` are an administrator-approved ordered list of catalog IDs on a
 provider route. Every actual route independently checks identity, region, media/

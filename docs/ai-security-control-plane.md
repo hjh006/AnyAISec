@@ -50,13 +50,13 @@ configuration 的 Config、Application、Principal、Document、Model、Tool、P
 | 决策 | `/decisions?before=...&limit=50&kind=model&outcome=deny`；kind 为 `rag/model/tool/unknown`，outcome 为 `allow/deny/approval_required` | `/decisions/{id}` |
 | 审批 | `/approvals?before=...&limit=50&status=proposed`；status 为 `proposed/approved/rejected/invalidated` | `/approvals/{id}` |
 | 评测 | `/evaluations?before=...&limit=50&status=passed`；status 为 `passed/failed` | `/evaluations/{id}` |
-| 测试包 | `/regression-packs?before=...&limit=50`；无状态过滤 | `/regression-packs/{id}`，返回完整冻结包 |
+| 测试包 | `/regression-packs?before=...&limit=50`；无状态过滤 | `/regression-packs/{id}`，返回可复验的完整结果包 |
 
 空过滤值表示不筛选。到期审批仍保留其已记录的 status，并以 `expiresAt` 判断到期，不把 `expired` 当成可写状态。未知过滤、重复参数、显式空/非法页长及错误游标返回 400；未知或其他工作区的记录返回 404。
 
 各列表返回 `items/limit/hasMore/nextCursor`，测试包列表还保留 `requiredDimensions/latestGate/engineVersion/inspectionVersion` 元数据。按记录 ID 倒序读取，将 `nextCursor` 原样带到下一页 `before`；更换工作区、集合或筛选需清空游标。不要把游标当作身份凭证，也不把不同集合或过滤下的页拼成一个快照。
 
-详情按原始历史修订、摘要、时间和已有引擎/检测/包版本返回，不用当前引擎回填旧值。旧决策和审批没有记录的引擎版本应显示“未记录”。测试包摘要的 `createdAt` 为保存时点，完整包保留其 `version/digest`。读取旧评测不会重算 `gateEligible`，也不会让它重新获得当前发布资格；发布仍检查当前修订、目录摘要、最新包、引擎版本和独立复核。执行有效审批的 1000 条上限继续生效，历史可读数量不扩大运行时授权。
+详情按原始历史修订、摘要、时间和已有引擎/检测/包版本返回，不用当前引擎回填旧值。旧决策和审批没有记录的引擎版本应显示“未记录”。测试包摘要的 `createdAt` 为保存时点，其 `digest` 验证冻结原件，`resultDigest` 验证成员可下载的结果包。读取旧评测不会重算 `gateEligible`，也不会让它重新获得当前发布资格；发布仍检查当前修订、目录摘要、最新包、引擎版本和独立复核。执行有效审批的 1000 条上限继续生效，历史可读数量不扩大运行时授权。
 
 向四个集合追加 `/export` 可下载当前过滤分页，例如：
 
