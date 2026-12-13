@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, describeError, formatDate, request, workspacePath, type Workspace } from './api'
 import Icon from './Icon.vue'
+import SkillBaseline from './SkillBaseline.vue'
+import { skillTargets, targetPath } from './skill-baseline'
 import AIArtifactProvenance from './AIArtifactProvenance.vue'
 import { useScenarioContext, withAIWorkflow } from './scenario-context'
 import './workbench-heading.css'
@@ -27,6 +29,7 @@ interface SkillObservation {
   review?: EndpointReview
 }
 interface EndpointObservation {
+  resultProtocol: number
   sourceId: number
   sourceName: string
   deviceRef: string
@@ -74,7 +77,7 @@ const reviewDraft = ref<{
   markerDigest?: string
   expectedRevision: number
   status: ReviewStatus
-  reason: string
+  confirmed: boolean
   expiry: string
 }>()
 const savingReview = ref(false)
@@ -95,14 +98,27 @@ const managementLabels: Record<Management, string> = {
 const managementStyles: Record<Management, string> = {
   registered: 'status-verified', unmanaged: 'status-needs_work', unverified: 'status-draft',
 }
+const reviewReasons = { approved: '已审核通过', risk: '已标记风险', exception: '已登记限期例外' }
 const reviewLabels: Record<ReviewStatus, string> = { approved: '已批准', risk: '存在风险', exception: '临时例外' }
 const reviewStyles: Record<ReviewStatus, string> = { approved: 'status-verified', risk: 'status-critical', exception: 'status-needs_work' }
 const scanLabels: Record<ScanStatus, string> = { complete: '完成', partial: '部分完成', unavailable: '无法采集' }
 const runtimes: Record<string, string> = {
-  agents: '共享 Skills', codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode',
+  agents: '共享 Skills', codex: 'Codex', claude: 'Claude Code', claude_code: 'Claude Code', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', mcp_local: '本地 MCP',
+}
+function shortRef(value: string) {
+  return value.length > 16 ? value.slice(0, 14) + '…' : value
 }
 const osLabels: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows', other: '其他系统' }
 const items = computed(() => data.value?.items ?? [])
+const baseline = ref<InstanceType<typeof SkillBaseline>>()
+const baselineVersion = ref(0)
+const targets = computed(() => skillTargets(items.value))
+const targetsByKey = computed(() => new Map(targets.value.map(item => [targetPath(item), item])))
+function inspectSkill(item: EndpointObservation, skill: SkillObservation) {
+  const key = [item.sourceId, item.deviceRef, skill.runtime, skill.name].join('/')
+  const target = targetsByKey.value.get(key)
+  if (target) void baseline.value?.inspect(target)
+}
 const current = computed(() => items.value.filter(item => item.sourceActive && item.fresh))
 const considered = computed(() => includeHistory.value ? items.value : current.value)
 const search = computed(() => query.value.trim().toLowerCase())
@@ -200,7 +216,7 @@ async function startReview(item: EndpointObservation, kind: 'tool' | 'skill', ke
   reviewNotice.value = ''
   reviewDraft.value = {
     item, kind, key, label, markerDigest, expectedRevision: review?.revision ?? 0,
-    status: kind === 'skill' && !markerDigest ? 'risk' : 'approved', reason: '', expiry: '',
+    status: kind === 'skill' && !markerDigest ? 'risk' : 'approved', confirmed: false, expiry: '',
   }
   await nextTick()
   reviewForm.value?.scrollIntoView({ block: 'nearest' })
@@ -208,7 +224,7 @@ async function startReview(item: EndpointObservation, kind: 'tool' | 'skill', ke
 }
 async function saveReview() {
   const draft = reviewDraft.value
-  if (!draft || savingReview.value) return
+  if (!draft?.confirmed || savingReview.value) return
   savingReview.value = true
   reviewError.value = ''
   try {
@@ -218,7 +234,7 @@ async function saveReview() {
       body: JSON.stringify({
         sourceId: draft.item.sourceId, deviceRef: draft.item.deviceRef, observedAt: draft.item.observedAt,
         kind: draft.kind, itemKey: draft.key, markerDigest: draft.markerDigest, expectedRevision: draft.expectedRevision,
-        status: draft.status, reason: draft.reason,
+        status: draft.status, reason: reviewReasons[draft.status],
         exceptionUntil: draft.status === 'exception' ? new Date(draft.expiry).toISOString() : undefined,
       }),
     })
@@ -250,14 +266,28 @@ watch(() => props.view, () => {
   skillLimit.value = skillPageSize
 })
 
-onMounted(() => {
-  void load()
-  for (const [artifact, available] of [['zip', macApp], ['pkg', macInstaller]] as const) {
-    void fetch('/downloads/scarlet-macos-discovery.' + artifact, { method: 'HEAD', signal: controller.signal })
-      .then(response => { available.value = response.ok && !response.headers.get('Content-Type')?.includes('text/html') })
-      .catch(() => { available.value = false })
-  }
-})
+onMounted(() => { void load() })
+const checkingMac = ref(false)
+const checkedMac = ref(false)
+const downloadError = ref(false)
+async function checkMacPackages() {
+  if (checkingMac.value) return
+  checkingMac.value = true
+  downloadError.value = false
+  const checks = [['zip', macApp], ['pkg', macInstaller]] as const
+  await Promise.all(checks.map(async ([artifact, available]) => {
+    available.value = false
+    try {
+      const response = await fetch('/downloads/scarlet-macos-discovery.' + artifact, {
+        method: 'HEAD', signal: controller.signal, redirect: 'error', cache: 'no-store',
+      })
+      available.value = response.ok && !response.headers.get('Content-Type')?.includes('text/html')
+      if (!available.value && response.status !== 404) downloadError.value = true
+    } catch { downloadError.value = true }
+  }))
+  checkingMac.value = false
+  checkedMac.value = true
+}
 onBeforeUnmount(() => controller.abort())
 </script>
 
@@ -271,7 +301,7 @@ onBeforeUnmount(() => controller.abort())
       <button type="button" class="button button-secondary" :disabled="loading || savingReview" @click="load">刷新扫描</button>
     </header>
 
-    <nav class="inventory-tabs endpoint-views" aria-label="端侧发现视图">
+    <nav class="workspace-tabs inventory-tabs endpoint-views" aria-label="端侧发现视图">
       <a :href="toolsHref" :aria-current="!isSkills ? 'page' : undefined">影子 AI 识别</a>
       <a :href="skillsHref" :aria-current="isSkills ? 'page' : undefined">Skills 自动发现</a>
     </nav>
@@ -288,6 +318,11 @@ onBeforeUnmount(() => controller.abort())
           </div>
         </dl>
         <div class="endpoint-setup-links">
+          <button type="button" class="button button-secondary" :disabled="checkingMac" @click="checkMacPackages">
+            {{ checkingMac ? '核对中…' : '检查 Mac 员工端安装包' }}
+          </button>
+          <span v-if="checkedMac && !checkingMac && downloadError" role="status">有安装包状态未能确认，请稍后重试。</span>
+          <span v-else-if="checkedMac && !checkingMac && !macApp && !macInstaller" role="status">当前环境仅提供上方的 macOS 命令行采集器。</span>
           <a v-if="macApp" class="table-link" href="/downloads/scarlet-macos-discovery.zip" download>下载 Mac 员工端</a>
           <a v-if="macInstaller" class="table-link" href="/downloads/scarlet-macos-discovery.pkg" download>下载 Mac 部署包（PKG）</a>
           <a class="table-link" href="/downloads/scarlet-windows-ai-discovery.zip" download>下载 Windows 员工端与 AD 部署包</a>
@@ -299,6 +334,8 @@ onBeforeUnmount(() => controller.abort())
     </details>
     <p v-if="loading" class="message" role="status">{{ isSkills ? '正在读取 Skills 扫描…' : '正在读取 AI 进程扫描…' }}</p>
     <p v-if="error" class="message message-error" role="alert">{{ error }}<span v-if="data"> 下方保留上次读取结果。</span></p>
+    <SkillBaseline v-if="isSkills && data && workspace.role === 'owner'" ref="baseline" :targets="targets"
+      :path="inventoryPath" :published="data.publishedCatalog" @session-expired="emit('sessionExpired')" @saved="baselineVersion++" />
     <section v-if="data" class="panel endpoint-inventory" :aria-busy="loading" aria-labelledby="endpoint-inventory-title">
       <div class="panel-heading">
         <div>
@@ -326,18 +363,18 @@ onBeforeUnmount(() => controller.abort())
           <button class="button button-secondary" type="button" @click="focusSkillChanges">查看待复核变更</button>
         </div>
         <dl v-if="isSkills" class="endpoint-metrics" aria-label="近期 Skills 发现统计">
-          <div><dt>已识别 Skills</dt><dd>{{ uniqueSkillCount }}</dd></div>
-          <div><dt>识别运行环境</dt><dd>{{ recognizedRuntimes }}</dd></div>
-          <div><dt>近期目录扫描</dt><dd>{{ skillScanCount }}</dd></div>
+          <div class="glass-spotlight"><dt>已识别 Skills</dt><dd>{{ uniqueSkillCount.toLocaleString('zh-CN') }}</dd></div>
+          <div class="glass-spotlight"><dt>识别运行环境</dt><dd>{{ recognizedRuntimes.toLocaleString('zh-CN') }}</dd></div>
+          <div class="glass-spotlight"><dt>近期目录扫描</dt><dd>{{ skillScanCount.toLocaleString('zh-CN') }}</dd></div>
         </dl>
         <dl v-else class="endpoint-metrics" aria-label="近期影子 AI 识别统计">
-          <div><dt>AI 工具观测</dt><dd>{{ toolCount }}</dd></div>
-          <div><dt>未纳管线索</dt><dd>{{ clueCount }}</dd></div>
-          <div><dt>近期进程扫描</dt><dd>{{ processScanCount }}</dd></div>
+          <div class="glass-spotlight"><dt>AI 工具观测</dt><dd>{{ toolCount.toLocaleString('zh-CN') }}</dd></div>
+          <div class="glass-spotlight"><dt>未纳管线索</dt><dd>{{ clueCount.toLocaleString('zh-CN') }}</dd></div>
+          <div class="glass-spotlight"><dt>近期进程扫描</dt><dd>{{ processScanCount.toLocaleString('zh-CN') }}</dd></div>
         </dl>
-        <div class="endpoint-controls">
+        <div class="filter-bar endpoint-controls">
           <label class="field endpoint-search">{{ isSkills ? '搜索 Skills' : '搜索 AI 工具' }}
-            <input v-model="query" type="search" :placeholder="isSkills ? '名称、运行环境、来源或设备' : '工具名称、标识、来源或设备'" @input="skillLimit = skillPageSize">
+            <input v-model="query" type="search" autocomplete="off" :placeholder="isSkills ? '名称、运行环境、来源或设备' : '工具名称、标识、来源或设备'" @input="skillLimit = skillPageSize">
           </label>
           <label v-if="isSkills" class="field">运行环境
             <select v-model="runtime" @change="skillLimit = skillPageSize">
@@ -357,7 +394,8 @@ onBeforeUnmount(() => controller.abort())
               <option v-for="(label, state) in reviewLabels" :key="state" :value="state">{{ label }}</option>
             </select>
           </label>
-          <label class="endpoint-history"><input v-model="includeHistory" type="checkbox" @change="changeSkillScope">包含历史和失效来源</label>
+          <label class="filter-check endpoint-history"><input v-model="includeHistory" type="checkbox" @change="changeSkillScope">包含历史和失效来源</label>
+          <button v-if="hasFilter" type="button" class="button button-secondary" @click="query = ''; runtime = ''; management = ''; reviewFilter = ''; skillLimit = skillPageSize">重置筛选</button>
         </div>
         <p class="endpoint-note">
           {{ isSkills ? '结果来自已扫描目录中的 Skill 标记。统计按近期有效来源中的名称与运行环境去重。' : '同一工具出现在不同来源或设备时分别计入观测。未纳管线索供人工核对。' }}
@@ -368,23 +406,24 @@ onBeforeUnmount(() => controller.abort())
           <div class="endpoint-review-meta"><strong>复核 {{ reviewDraft.label }}</strong><span>{{ reviewDraft.item.sourceName }} · 当前办理人负责</span></div>
           <fieldset :disabled="savingReview">
             <label class="field">复核决定
-              <select v-model="reviewDraft.status">
+              <select v-model="reviewDraft.status" @change="reviewDraft.confirmed = false">
                 <option v-for="(label, status) in reviewLabels" :key="status" :value="status"
                   :disabled="reviewDraft.kind === 'skill' && !reviewDraft.markerDigest && status !== 'risk'">{{ label }}</option>
               </select>
             </label>
             <label v-if="reviewDraft.status === 'exception'" class="field">例外截止时间
-              <input v-model="reviewDraft.expiry" type="datetime-local" required>
+              <input v-model="reviewDraft.expiry" type="datetime-local" required @input="reviewDraft.confirmed = false">
             </label>
-            <label class="field endpoint-review-reason">复核依据
-              <input v-model="reviewDraft.reason" type="text" required minlength="3" maxlength="300" autocomplete="off">
+            <label class="filter-check endpoint-review-reason">
+              <input v-model="reviewDraft.confirmed" type="checkbox" required>
+              已核对本次观测，确认记录为「{{ reviewLabels[reviewDraft.status] }}」
             </label>
           </fieldset>
           <p v-if="reviewDraft.kind === 'skill' && !reviewDraft.markerDigest" class="table-secondary">此观测没有标记指纹。请重新采集指纹后批准或设置例外。</p>
           <p v-else-if="reviewDraft.status === 'exception'" class="table-secondary">临时例外最长 90 天，仅记录该次观测的复核决定。</p>
           <div class="endpoint-review-actions">
             <button type="button" class="button button-secondary" :disabled="savingReview" @click="reviewDraft = undefined">取消</button>
-            <button type="submit" class="button button-primary" :disabled="savingReview">{{ savingReview ? '正在保存…' : '保存复核' }}</button>
+            <button type="submit" class="button button-primary" :disabled="savingReview || !reviewDraft.confirmed">{{ savingReview ? '正在保存…' : '保存复核' }}</button>
           </div>
         </form>
 
@@ -394,14 +433,13 @@ onBeforeUnmount(() => controller.abort())
               <details>
                 <summary>
                   <span class="skill-symbol"><Icon name="ai" /></span>
-                  <span class="skill-card-name"><strong>{{ row.name }}</strong><small>{{ row.observations.length }} 条来源观测 · {{ formatDate(row.observations[0]!.item.observedAt) }}{{ row.observations.some(({ skill }) => skill.change) ? ' · 标记有变化' : '' }}</small></span>
+                  <span class="skill-card-name"><strong>{{ row.name }}</strong><small>{{ row.observations.length.toLocaleString('zh-CN') }} 条来源观测 · {{ formatDate(row.observations[0]!.item.observedAt) }}{{ row.observations.some(({ skill }) => skill.change) ? ' · 标记有变化' : '' }}</small></span>
                   <span class="badge status-draft">{{ runtimes[row.runtime] || row.runtime }}</span>
-                  <Icon class="skill-chevron" name="chevron" />
                 </summary>
                 <ul class="endpoint-scan-list skill-observations">
                   <li v-for="{ item, skill } in row.observations" :key="reportKey(item)">
                     <strong>{{ item.sourceName }} <span class="table-secondary">#{{ item.sourceId }}</span></strong>
-                    <span>{{ osLabels[item.os] || item.os }} · <code :title="item.deviceRef">{{ item.deviceRef.slice(0, 12) }}</code></span>
+                    <span>{{ osLabels[item.os] || item.os }} · <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code></span>
                     <span class="table-secondary">{{ sourceStatus(item) }} · {{ formatDate(item.observedAt) }}</span>
                     <div class="endpoint-coverage-tags">
                       <span class="badge" :class="reviewClass(skill.review)">{{ reviewLabel(skill.review) }}</span>
@@ -410,13 +448,14 @@ onBeforeUnmount(() => controller.abort())
                     </div>
                     <span v-if="skill.change" class="table-secondary">上次标记 <code :title="skill.change.previousDigest">{{ skill.change.previousDigest.slice(0, 12) }}</code> · 观测到变化 {{ formatDate(skill.change.changedAt) }}</span>
                     <span v-if="skill.review" class="endpoint-review-fact table-secondary">{{ skill.review.owner || '原办理账号' }} · {{ skill.review.reason }}<template v-if="skill.review.exceptionUntil"> · 截止 {{ formatDate(skill.review.exceptionUntil) }}</template></span>
+                    <button v-if="workspace.role === 'owner' && item.resultProtocol === 1" type="button" class="button button-secondary" @click="inspectSkill(item, skill)">版本基线</button>
                     <button v-if="data.canReview && isCurrent(item)" type="button" class="button button-secondary" @click="startReview(item, 'skill', row.key, row.name, skill.review, skill.markerDigest)">复核观测</button>
                   </li>
                 </ul>
               </details>
             </li>
           </ul>
-          <button v-if="skillRows.length > skillLimit" class="button button-secondary endpoint-more" type="button" @click="skillLimit += skillPageSize">显示更多 Skills（已显示 {{ skillLimit }} / {{ skillRows.length }}）</button>
+          <button v-if="skillRows.length > skillLimit" class="button button-secondary endpoint-more" type="button" @click="skillLimit += skillPageSize">显示更多 Skills（已显示 {{ skillLimit.toLocaleString('zh-CN') }} / {{ skillRows.length.toLocaleString('zh-CN') }}）</button>
           <p v-if="!skillRows.length" class="empty-state">
             <template v-if="hasFilter">没有符合当前筛选条件的 Skills。</template>
             <template v-else-if="!considered.length">没有近期有效的 Skills 扫描。可勾选历史和失效来源查看已留存的记录。</template>
@@ -428,7 +467,7 @@ onBeforeUnmount(() => controller.abort())
             <summary>Skills 扫描覆盖</summary>
             <ul class="endpoint-scan-list">
               <li v-for="{item, scans} in skillCoverage" :key="reportKey(item)">
-                <strong>{{ item.sourceName }} · <code :title="item.deviceRef">{{ item.deviceRef.slice(0, 12) }}</code></strong>
+                <strong>{{ item.sourceName }} · <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code></strong>
                 <span class="table-secondary">{{ sourceStatus(item) }} · 上报 {{ formatDate(item.receivedAt) }}</span>
                 <div class="endpoint-coverage-tags"><span v-for="scan in scans" :key="scan.runtime" class="badge status-draft">{{ runtimes[scan.runtime] || scan.runtime }} · {{ scanLabels[scan.status] }}</span></div>
               </li>
@@ -441,12 +480,12 @@ onBeforeUnmount(() => controller.abort())
               <header class="endpoint-device-heading">
                 <strong>{{ item.sourceName }} <span class="table-secondary">#{{ item.sourceId }}</span></strong>
                 <span class="badge" :class="isCurrent(item) ? 'status-verified' : 'status-draft'">{{ sourceStatus(item) }}</span>
-                <p>{{ osLabels[item.os] || item.os }} · 设备 <code :title="item.deviceRef">{{ item.deviceRef.slice(0, 12) }}</code> · {{ formatDate(item.observedAt) }}</p>
+                <p>{{ osLabels[item.os] || item.os }} · 设备 <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code> · {{ formatDate(item.observedAt) }}</p>
               </header>
               <ul class="endpoint-findings">
                 <li v-for="tool in tools" :key="tool.id">
                   <span><strong>{{ tool.name || tool.id }}</strong><code v-if="tool.name && tool.name !== tool.id">{{ tool.id }}</code></span>
-                  <span class="badge" :class="managementStyles[tool.management]">{{ managementLabels[tool.management] }}</span>
+                  <span class="badge" :class="managementStyles[tool.management]">{{ managementLabels[tool.management] || tool.management || '待核对' }}</span>
                   <span class="badge" :class="reviewClass(tool.review)">{{ reviewLabel(tool.review) }}</span>
                   <button v-if="data.canReview && isCurrent(item)" type="button" class="button button-secondary" @click="startReview(item, 'tool', tool.id, tool.name || tool.id, tool.review)">复核观测</button>
                   <span v-if="tool.review" class="endpoint-review-fact table-secondary">{{ tool.review.owner || '原办理账号' }} · {{ tool.review.reason }}<template v-if="tool.review.exceptionUntil"> · 截止 {{ formatDate(tool.review.exceptionUntil) }}</template></span>
@@ -463,7 +502,7 @@ onBeforeUnmount(() => controller.abort())
             <summary>进程扫描覆盖</summary>
             <ul class="endpoint-scan-list">
               <li v-for="item in considered" :key="reportKey(item)">
-                <strong>{{ item.sourceName }} · {{ osLabels[item.os] || item.os }} · <code :title="item.deviceRef">{{ item.deviceRef.slice(0, 12) }}</code></strong>
+                <strong>{{ item.sourceName }} · {{ osLabels[item.os] || item.os }} · <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code></strong>
                 <span class="table-secondary">{{ sourceStatus(item) }} · 上报 {{ formatDate(item.receivedAt) }}</span>
                 <span class="badge status-draft">进程扫描 · {{ scanLabels[item.processScan] }}</span>
               </li>
@@ -473,91 +512,156 @@ onBeforeUnmount(() => controller.abort())
         <p v-if="data.hasMore" class="endpoint-note">当前读取最近 {{ data.limit }} 条设备扫描。统计和搜索范围以这些记录为准。</p>
       </template>
     </section>
-    <AIArtifactProvenance v-if="isSkills" :workspace="workspace" kind="skill" @session-expired="emit('sessionExpired')" />
+    <AIArtifactProvenance v-if="isSkills" :key="baselineVersion" :workspace="workspace" kind="skill" @session-expired="emit('sessionExpired')" />
   </div>
 </template>
 
 <style scoped>
 .endpoint-discovery { min-width: 0; }
+.endpoint-discovery .baseline, .endpoint-discovery[data-view='skills'] .endpoint-inventory { margin-block-end: var(--section-gap); }
 .endpoint-inventory { min-width: 0; overflow-wrap: anywhere; }
-.endpoint-views { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-block-end: var(--section-gap); }
-.endpoint-views a { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 12px; text-decoration: none; }
-.endpoint-views a[aria-current="page"] { color: var(--accent); font-weight: 650; }
+.endpoint-views { margin-block-end: var(--section-gap); }
 .endpoint-setup { margin-block-end: var(--section-gap); }
-.endpoint-setup summary { padding: 12px 16px; min-height: 44px; cursor: pointer; font-weight: 650; }
-.endpoint-setup-content { padding: 0 16px 12px; }
+.endpoint-setup summary { padding: 14px 18px; min-height: 46px; cursor: pointer; font-weight: 640; transition: color 150ms var(--ease-apple); }
+.endpoint-setup summary:hover { color: var(--accent); }
+.endpoint-setup[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.endpoint-setup-content { padding: 0 18px 16px; }
 .endpoint-setup-content p { color: var(--secondary); margin: 0; }
-.endpoint-downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px),1fr)); gap: 8px; margin-block: 12px; }
-.endpoint-downloads > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-inline: 12px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--control-radius); }
+.endpoint-downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px),1fr)); gap: 10px; margin-block: 14px; }
+.endpoint-downloads > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 70%, transparent);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  transition: border-color 180ms var(--ease-apple), transform 180ms var(--ease-apple);
+}
+.endpoint-downloads > div:hover {
+  transform: translateY(-1px);
+  border-color: var(--spot-border);
+}
 .endpoint-downloads dt { margin-inline-end: auto; font-weight: 650; }
 .endpoint-downloads dd { margin: 0; }
 .endpoint-setup-links { display: flex; flex-wrap: wrap; column-gap: 16px; }
-.endpoint-setup-content a { display: inline-flex; align-items: center; min-height: 44px; }
-.endpoint-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: clamp(16px, 3vw, 28px); }
+.endpoint-setup-content a { display: inline-flex; align-items: center; min-height: 40px; }
+.endpoint-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px; padding: clamp(18px, 3vw, 30px); }
 .endpoint-empty-icon, .skill-symbol {
   display: inline-grid;
   flex: none;
   place-items: center;
-  background: var(--accent-soft);
+  background: linear-gradient(145deg, var(--surface-elevated), var(--accent-soft));
   color: var(--accent);
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 11px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-.endpoint-empty-icon { width: 42px; height: 42px; }
-.endpoint-empty-icon > .icon { width: 23px; height: 23px; }
+.endpoint-empty-icon { width: 46px; height: 46px; }
+.endpoint-empty-icon > .icon { width: 24px; height: 24px; }
 .endpoint-empty > div { flex: 1 1 240px; }
 .endpoint-empty p { margin: 5px 0 0; color: var(--secondary); }
 .endpoint-empty a { min-height: 40px; display: inline-flex; align-items: center; }
-.endpoint-note { margin: 0; padding: 12px 16px; }
+.endpoint-note { margin: 0; padding: 12px 18px; max-width: 65ch; }
 .endpoint-note, .endpoint-device-heading p, .endpoint-metrics dt, .skill-card-name small { color: var(--secondary); font-size: var(--type-meta); }
-.endpoint-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 0; padding: 16px; }
-.endpoint-metrics > div { display: flex; flex-direction: column; padding: 12px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--control-radius); }
-.endpoint-metrics dd { margin: auto 0 0; padding-block-start: 4px; font-size: var(--type-metric); font-weight: 650; }
-.endpoint-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 0 16px; }
-.endpoint-controls .field { margin: 0; min-width: 0; }
-.endpoint-search { flex: 1 1 230px; }
-.endpoint-history { display: inline-flex; align-items: center; min-height: 44px; gap: 8px; }
-.endpoint-results, .endpoint-findings, .endpoint-scan-list { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
-.endpoint-results { padding: 0 16px 16px; }
-.endpoint-device-observations, .skill-card { border: 1px solid var(--line); border-radius: var(--control-radius); min-width: 0; }
-.endpoint-device-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 12px; background: var(--surface-subtle); border-bottom: 1px solid var(--line); border-radius: var(--control-radius) var(--control-radius) 0 0; }
+.endpoint-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 0; padding: 16px 18px; }
+.endpoint-metrics > div {
+  --metric-accent: var(--accent);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 15px 18px;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--metric-accent) 78%, transparent), transparent 76%) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    radial-gradient(ellipse 80% 70% at 0% 0%, color-mix(in srgb, var(--metric-accent) 13%, transparent), transparent 65%),
+    color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular);
+  transition: transform 200ms var(--ease-apple), border-color 200ms var(--ease-apple);
+}
+.endpoint-metrics > div:nth-child(2) { --metric-accent: var(--violet); }
+.endpoint-metrics > div:nth-child(3) { --metric-accent: var(--teal); }
+.endpoint-metrics > div:hover {
+  transform: translateY(-2px);
+  border-color: var(--spot-border);
+}
+.endpoint-metrics dd { margin: auto 0 0; padding-block-start: 6px; font-size: clamp(24px, 2vw, 30px); font-weight: 700; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; }
+.endpoint-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.endpoint-controls .field { flex: 1 1 11rem; margin: 0; min-width: 0; }
+.endpoint-controls .endpoint-history { min-height: var(--control-height, 38px); align-items: center; }
+.endpoint-search { flex: 1.4 1 230px; }
+.endpoint-results, .endpoint-findings, .endpoint-scan-list { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.endpoint-results { padding: 0 18px 18px; }
+.endpoint-device-observations, .skill-card {
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 36%, transparent);
+  min-width: 0;
+  transition: border-color 180ms var(--ease-apple), transform 180ms var(--ease-apple);
+}
+.skill-card:hover {
+  border-color: var(--spot-border);
+  transform: translateY(-1px);
+}
+.endpoint-device-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 13px 15px; background: color-mix(in srgb, var(--surface-subtle) 70%, transparent); border-bottom: 1px solid var(--line); border-radius: 13px 13px 0 0; }
 .endpoint-device-heading p { flex-basis: 100%; margin: 0; }
 .endpoint-findings { gap: 0; }
 .endpoint-findings > li { min-width: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 11px 12px; }
 .endpoint-findings > li + li { border-top: 1px solid var(--line); }
 .endpoint-findings li code { display: block; margin-top: 3px; color: var(--secondary); }
-.skill-results { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); align-items: start; }
-.skill-card summary { display: grid; grid-template-columns: 32px minmax(0,1fr) max-content 12px; gap: 10px; align-items: center; padding: 11px 12px; min-height: 64px; cursor: pointer; }
+.skill-results { grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; }
+.skill-card summary { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 24px; gap: 10px; align-items: center; padding: 12px 14px; min-height: 64px; cursor: pointer; }
+.skill-card summary > .badge { white-space: nowrap; flex-shrink: 0; overflow-wrap: normal; }
 .skill-card summary::-webkit-details-marker { display: none; }
-.skill-chevron { flex: none; width: 12px; height: 12px; }
-.skill-card details[open] .skill-chevron { transform: rotate(90deg); }
 .skill-symbol { width: 32px; height: 32px; }
 .skill-card-name { display: grid; gap: 2px; min-width: 0; }
 .skill-card-name strong { overflow-wrap: anywhere; }
 .skill-observations { padding: 0 12px 8px; }
 .endpoint-more { margin: 0 16px 16px; }
-.endpoint-coverage { margin: 0 16px 16px; border: 1px solid var(--line); padding: 0 12px; border-radius: var(--control-radius); }
-.endpoint-coverage summary { padding: 12px 0; min-height: 44px; cursor: pointer; }
-.endpoint-scan-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.endpoint-coverage {
+  margin: 0 18px 18px;
+  border: 1px solid var(--card-border);
+  padding: 0 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 56%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+}
+.endpoint-coverage summary { padding: 12px 0; min-height: 44px; cursor: pointer; font-weight: 620; color: var(--accent); transition: color 150ms var(--ease-apple); }
+.endpoint-coverage summary:hover { color: var(--primary); }
+.endpoint-coverage[open] > summary { border-bottom: 1px solid var(--line); }
+.endpoint-scan-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--line) 74%, transparent); }
 .endpoint-coverage-tags { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
-.endpoint-review-message, .endpoint-review-form { margin: 0 16px 16px; }
-.endpoint-review-form { display: grid; gap: 12px; padding: 14px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--control-radius); }
+.endpoint-review-message, .endpoint-review-form { margin: 0 18px 18px; }
+.endpoint-review-form {
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 66%, var(--surface-solid));
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular);
+}
 .endpoint-review-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
 .endpoint-review-meta > span { color: var(--secondary); font-size: var(--type-meta); }
-.endpoint-review-form fieldset { display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.endpoint-review-form fieldset { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
 .endpoint-review-form .field, .endpoint-review-form p { margin: 0; }
-.endpoint-review-reason { flex: 1 1 220px; }
+.endpoint-review-form .field { flex: 0 1 196px; min-width: min(100%, 168px); }
+.endpoint-review-reason { flex: 1 1 264px; min-height: 40px; }
 .endpoint-review-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .endpoint-review-fact { flex-basis: 100%; }
 @media (max-width: 560px) {
   .endpoint-controls .field { flex: 1 1 100%; }
-  .endpoint-metrics { gap: 6px; }
-  .endpoint-metrics > div { padding: 8px; }
+  .endpoint-metrics { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .endpoint-metrics > div { padding: 12px 14px; }
 }
 @media (max-width: 360px) {
-  .skill-card summary { grid-template-columns: 32px minmax(0,1fr) 12px; row-gap: 4px; }
+  .skill-card summary { grid-template-columns: 32px minmax(0, 1fr) 24px; row-gap: 4px; }
   .skill-symbol { grid-area: 1 / 1 / span 2 / 2; }
   .skill-card summary > .badge { grid-area: 2 / 2; justify-self: start; }
-  .skill-chevron { grid-area: 1 / 3 / span 2 / 4; }
 }
 </style>

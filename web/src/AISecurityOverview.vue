@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ApiError, describeError, formatDate, request, workspacePath } from './api'
+import MetricSparkline from './MetricSparkline.vue'
 import OverviewTrend from './OverviewTrend.vue'
+import RadialGauge from './RadialGauge.vue'
+import { useAnimatedNumber } from './useVisualEffects'
 
-interface SecuritySnapshot {
+export interface SecuritySnapshot {
   generatedAt: string
   windowDays: number
   timezone: string
@@ -40,7 +43,7 @@ interface SecuritySnapshot {
 }
 
 const props = defineProps<{ workspaceSlug: string }>()
-const emit = defineEmits<{ sessionExpired: [] }>()
+const emit = defineEmits<{ sessionExpired: []; snapshot: [SecuritySnapshot | undefined] }>()
 const periods = [7, 30] as const
 const days = ref<(typeof periods)[number]>(7)
 const result = ref<SecuritySnapshot>()
@@ -51,8 +54,15 @@ let controller: AbortController | undefined
 const counts = computed(() => result.value?.counts)
 const coverage = computed(() => result.value?.aiCoverage)
 const totalDecisions = computed(() => counts.value ? counts.value.allowed + counts.value.denied + counts.value.otherDecisions : 0)
+const animatedDecisions = useAnimatedNumber(totalDecisions)
+const animatedDenied = useAnimatedNumber(computed(() => counts.value?.denied ?? 0))
+const animatedEvents = useAnimatedNumber(computed(() => counts.value?.events ?? 0))
+const animatedApps = useAnimatedNumber(computed(() => counts.value?.aiApplications ?? 0))
 const runtimeTrend = computed(() => result.value?.trend.map(({ day, allowed, denied, otherDecisions }) => ({ day, primary: allowed, secondary: denied, remaining: otherDecisions })) ?? [])
 const eventTrend = computed(() => result.value?.trend.map(({ day, events }) => ({ day, primary: events })) ?? [])
+const decisionsSeries = computed(() => result.value?.trend.map(row => row.allowed + row.denied + row.otherDecisions) ?? [])
+const deniedSeries = computed(() => result.value?.trend.map(row => row.denied) ?? [])
+const eventsSeries = computed(() => result.value?.trend.map(row => row.events) ?? [])
 const rangeLabel = computed(() => {
   const first = result.value?.trend[0]?.day
   const last = result.value?.trend.at(-1)?.day
@@ -77,10 +87,10 @@ const assets = [
 const evidence = 'ai-security?tab=evidence&evidenceScope=workspace'
 const events = 'operations?tab=events'
 const coverageMetrics = [
-  { field: 'authorizedApps', label: '已有授权来源', path: 'ai-security?tab=deploy' },
-  { field: 'reportingApps', label: '收到近期上报', path: 'ai-security/inventory' },
-  { field: 'executionApps', label: '有执行结果回执', path: evidence },
-  { field: 'outputHeldApps', label: '有输出拦截回执', path: evidence },
+  { field: 'authorizedApps', label: '已有授权来源', path: 'ai-security?tab=deploy', tone: 'blue' },
+  { field: 'reportingApps', label: '收到近期上报', path: 'ai-security/inventory', tone: 'teal' },
+  { field: 'executionApps', label: '有执行结果回执', path: evidence, tone: 'good' },
+  { field: 'outputHeldApps', label: '有输出拦截回执', path: evidence, tone: 'violet' },
 ] as const
 function workspaceHref(page: string) {
   const [path, query] = page.split('?')
@@ -112,6 +122,7 @@ async function load() {
   }
 }
 
+watch(result, value => emit('snapshot', value), { immediate: true })
 watch(days, load, { immediate: true })
 onBeforeUnmount(() => controller?.abort())
 </script>
@@ -119,9 +130,15 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <section class="security-posture" aria-labelledby="security-posture-title">
     <header class="posture-heading">
-      <div>
-        <h2 id="security-posture-title">安全现状</h2>
-        <p>当前工作区 · 已上报的运行与事件，以及当前治理记录</p>
+      <div class="posture-heading-copy">
+        <div class="posture-title-line">
+          <h2 id="security-posture-title">安全现状</h2>
+          <span v-if="pending" class="posture-status-chip" role="status">正在读取安全统计…</span>
+          <span v-else-if="result" class="posture-status-chip" role="status">
+            <span>{{ rangeLabel }}</span>
+            <span class="posture-updated-stamp">{{ error ? '上次成功更新' : '更新于' }} <time :datetime="result.generatedAt">{{ formatDate(result.generatedAt, true) }}</time></span>
+          </span>
+        </div>
       </div>
       <div class="posture-actions">
         <div role="group" aria-label="统计周期" class="posture-period">
@@ -131,36 +148,55 @@ onBeforeUnmount(() => controller?.abort())
       </div>
     </header>
 
-    <div class="posture-meta" role="status">
-      <span v-if="pending">正在读取安全统计…</span>
-      <template v-else-if="result">
-        <span>{{ rangeLabel }}</span>
-        <span>{{ error ? '上次成功更新' : '数据更新于' }} <time :datetime="result.generatedAt">{{ formatDate(result.generatedAt, true) }}</time></span>
-      </template>
-    </div>
     <p v-if="error" class="message message-error posture-error" role="alert">安全统计加载失败。{{ error }}</p>
+
+    <div v-if="pending && !result" class="posture-skeleton" aria-hidden="true">
+      <div class="posture-kpis">
+        <div v-for="n in 4" :key="n" class="skeleton-card skeleton-kpi">
+          <span class="skeleton-bar skeleton-sm"></span>
+          <span class="skeleton-bar skeleton-lg"></span>
+          <span class="skeleton-bar skeleton-wave"></span>
+        </div>
+      </div>
+      <div class="posture-trends">
+        <div class="skeleton-card skeleton-chart"></div>
+        <div class="skeleton-card skeleton-chart"></div>
+      </div>
+    </div>
 
     <template v-if="counts && result">
       <div class="posture-kpis">
-        <a class="posture-kpi" :href="workspaceHref(evidence)">
-          <span>AI 运行决策</span>
-          <strong>{{ formatNumber.format(totalDecisions) }}</strong>
-          <small>统计期内 · 去重</small>
+        <a class="posture-kpi glass-spotlight" :href="workspaceHref(evidence)">
+          <span class="kpi-label"><i class="kpi-dot" aria-hidden="true"></i>AI 运行决策<em class="kpi-jump" aria-hidden="true">↗</em></span>
+          <div class="kpi-value-row">
+            <strong>{{ formatNumber.format(animatedDecisions) }}</strong>
+            <span v-if="decisionsSeries.some(Boolean)" class="kpi-spark"><MetricSparkline :values="decisionsSeries" tone="blue" /></span>
+          </div>
+          <small>同一次请求仅计一次</small>
         </a>
-        <a class="posture-kpi posture-kpi-denied" :href="workspaceHref(evidence)">
-          <span>拒绝决策</span>
-          <strong>{{ formatNumber.format(counts.denied) }}</strong>
-          <small>统计期内 · 去重</small>
+        <a class="posture-kpi posture-kpi-denied glass-spotlight" :href="workspaceHref(evidence)">
+          <span class="kpi-label"><i class="kpi-dot" aria-hidden="true"></i>拒绝决策<em class="kpi-jump" aria-hidden="true">↗</em></span>
+          <div class="kpi-value-row">
+            <strong>{{ formatNumber.format(animatedDenied) }}</strong>
+            <span v-if="deniedSeries.some(Boolean)" class="kpi-spark"><MetricSparkline :values="deniedSeries" tone="coral" /></span>
+          </div>
+          <small>按被拦截的请求计数</small>
         </a>
-        <a class="posture-kpi posture-kpi-event" :href="workspaceHref(events)">
-          <span>安全事件</span>
-          <strong>{{ formatNumber.format(counts.events) }}</strong>
-          <small>统计期内 · 已上报</small>
+        <a class="posture-kpi posture-kpi-event glass-spotlight" :href="workspaceHref(events)">
+          <span class="kpi-label"><i class="kpi-dot" aria-hidden="true"></i>安全事件<em class="kpi-jump" aria-hidden="true">↗</em></span>
+          <div class="kpi-value-row">
+            <strong>{{ formatNumber.format(animatedEvents) }}</strong>
+            <span v-if="eventsSeries.some(Boolean)" class="kpi-spark"><MetricSparkline :values="eventsSeries" tone="teal" /></span>
+          </div>
+          <small>来自已接入的事件源</small>
         </a>
-        <a class="posture-kpi posture-kpi-assets" :href="workspaceHref('ai-security/inventory')">
-          <span>已登记 AI 应用</span>
-          <strong>{{ formatNumber.format(counts.aiApplications) }}</strong>
-          <small>当前 · AI 安全目录</small>
+        <a class="posture-kpi posture-kpi-assets glass-spotlight" :href="workspaceHref('ai-security/inventory')">
+          <span class="kpi-label"><i class="kpi-dot" aria-hidden="true"></i>已登记 AI 应用<em class="kpi-jump" aria-hidden="true">↗</em></span>
+          <div class="kpi-value-row">
+            <strong>{{ formatNumber.format(animatedApps) }}</strong>
+            <RadialGauge v-if="coverage && counts.aiApplications > 0" :value="coverage.publishedApps" :total="counts.aiApplications" :size="44" :stroke="4" tone="violet" />
+          </div>
+          <small>{{ coverage ? `已发布并启用 ${formatNumber.format(coverage.publishedApps)} 个` : '来自 AI 安全目录' }}</small>
         </a>
       </div>
 
@@ -175,10 +211,12 @@ onBeforeUnmount(() => controller?.abort())
         </header>
         <ul v-if="coverage.publishedApps" class="coverage-metrics">
           <li v-for="metric in coverageMetrics" :key="metric.field">
-            <a :href="workspaceHref(metric.path)">
-              <span>{{ metric.label }}</span>
-              <strong>{{ formatNumber.format(coverage[metric.field]) }} / {{ formatNumber.format(coverage.publishedApps) }}</strong>
-              <span class="coverage-track" aria-hidden="true"><i :style="{ width: `${coverage[metric.field] / coverage.publishedApps * 100}%` }"></i></span>
+            <a class="glass-spotlight" :href="workspaceHref(metric.path)">
+              <RadialGauge :value="coverage[metric.field]" :total="coverage.publishedApps" :size="48" :stroke="4.5" :tone="metric.tone" />
+              <div class="coverage-copy">
+                <span>{{ metric.label }}</span>
+                <strong>{{ formatNumber.format(coverage[metric.field]) }} <em>/ {{ formatNumber.format(coverage.publishedApps) }}</em></strong>
+              </div>
             </a>
           </li>
         </ul>
@@ -220,11 +258,11 @@ onBeforeUnmount(() => controller?.abort())
       <details class="posture-daily">
         <summary>查看每日统计</summary>
         <div class="table-scroll" role="region" aria-label="每日安全统计表" tabindex="0">
-          <table :aria-label="`每日安全统计 · ${rangeLabel}`">
-          <thead><tr><th scope="col">日期</th><th scope="col" class="table-number">放行</th><th scope="col" class="table-number">拒绝</th><th scope="col" class="table-number">其他</th><th scope="col" class="table-number">事件</th></tr></thead>
+          <table class="data-table posture-daily-table" :aria-label="`每日安全统计 · ${rangeLabel}`">
+          <thead><tr><th scope="col" class="table-date">日期</th><th scope="col" class="table-number">放行</th><th scope="col" class="table-number">拒绝</th><th scope="col" class="table-number">其他</th><th scope="col" class="table-number">事件</th></tr></thead>
           <tbody>
             <tr v-for="row in result.trend" :key="row.day">
-              <th scope="row"><time :datetime="row.day">{{ row.day }}</time></th>
+              <th scope="row" class="table-date"><time :datetime="row.day">{{ row.day }}</time></th>
               <td class="table-number">{{ formatNumber.format(row.allowed) }}</td>
               <td class="table-number">{{ formatNumber.format(row.denied) }}</td>
               <td class="table-number">{{ formatNumber.format(row.otherDecisions) }}</td>
@@ -239,8 +277,8 @@ onBeforeUnmount(() => controller?.abort())
         <section class="posture-panel" aria-labelledby="posture-work-title">
           <header class="panel-heading">
             <div>
-              <h3 id="posture-work-title">当前待处理</h3>
-              <p>当前存量 · 各项独立统计</p>
+              <h3 id="posture-work-title" tabindex="-1">治理待办</h3>
+              <p>按类型分别统计，选择一项查看明细。</p>
             </div>
           </header>
           <ul class="posture-worklist">
@@ -285,13 +323,13 @@ onBeforeUnmount(() => controller?.abort())
 
 <style scoped>
 .security-posture {
-  --posture-allow: var(--nav-marker);
+  --posture-allow: var(--primary);
   --posture-deny: var(--coral);
-  --posture-deny-pattern: color-mix(in srgb, var(--coral) 72%, var(--surface));
+  --posture-deny-pattern: color-mix(in srgb, var(--coral) 68%, var(--surface-solid));
   --posture-events: var(--teal);
   --posture-other: var(--violet);
   display: grid;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
 }
 .posture-heading, .panel-heading {
@@ -301,158 +339,366 @@ onBeforeUnmount(() => controller?.abort())
   gap: 10px 16px;
 }
 .posture-heading { align-items: center; flex-wrap: wrap; }
+.posture-heading-copy { min-width: 0; }
+.posture-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.posture-status-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 4px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-subtle) 72%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  color: var(--secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.posture-updated-stamp { white-space: nowrap; }
+@container (min-width: 581px) {
+  .posture-updated-stamp::before { content: "·"; margin-inline-end: 8px; }
+}
 .posture-heading h2, .panel-heading h3, .posture-heading p, .panel-heading p { margin: 0; }
-.posture-heading h2 { font-size: var(--type-section-title); line-height: 1.3; }
-.posture-heading p, .panel-heading p { color: var(--secondary); font-size: var(--type-meta); margin-top: 3px; }
-.posture-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#posture-work-title { scroll-margin-block: 120px; }
+.posture-heading h2 { font-size: 20px; font-weight: 680; letter-spacing: -0.02em; line-height: 1.3; }
+.posture-heading p, .panel-heading p { color: var(--secondary); font-size: var(--type-meta); margin-top: 4px; }
+.posture-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .posture-period {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
+  display: inline-flex;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-subtle) 80%, var(--surface));
+  backdrop-filter: blur(14px);
 }
 .posture-period button {
   border: 0;
-  border-radius: 5px;
-  min-height: 36px;
-  padding: 5px 9px;
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 4px 14px;
   color: var(--secondary);
   background: transparent;
   font: inherit;
   font-size: var(--type-meta);
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 180ms var(--ease-apple), color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
 }
-.posture-period button:hover, .posture-period [aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--accent-soft);
+.posture-period button:hover {
+  color: var(--ink);
 }
-.posture-period [aria-pressed="true"] { box-shadow: inset 0 -2px var(--posture-allow); }
-.posture-refresh { min-height: 44px; padding-inline: 13px; font-size: var(--type-meta); }
-.posture-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 3px 14px;
-  color: var(--secondary);
-  font-size: var(--type-caption);
+.posture-period [aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface-elevated);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-.posture-meta:empty { display: none; }
+.posture-refresh { min-height: 38px; padding-inline: 16px; border-radius: 999px; font-size: var(--type-meta); }
 .posture-error { margin: 0; }
 .posture-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
 .posture-kpi {
   --metric-accent: var(--posture-allow);
+  position: relative;
+  overflow: hidden;
   display: grid;
   align-content: start;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
-  padding: 12px var(--card-inline);
-  border: 1px solid var(--line);
+  padding: 18px 20px;
+  border: 1px solid var(--card-border);
   border-radius: var(--radius);
-  border-block-start: 2px solid var(--metric-accent);
   color: var(--ink);
-  background: linear-gradient(155deg, color-mix(in srgb, var(--metric-accent) 8%, var(--surface)), var(--surface) 72%);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--metric-accent) 82%, transparent), transparent 78%) top 0 left 18px / calc(100% - 36px) 2px no-repeat,
+    radial-gradient(ellipse 85% 75% at 0% 0%, color-mix(in srgb, var(--metric-accent) 16%, transparent), transparent 68%),
+    var(--surface-solid);
   text-decoration: none;
-  line-height: 1.45;
-  box-shadow: var(--card-shadow);
-  transition: border-color 140ms;
+  line-height: 1.4;
+  box-shadow: var(--card-specular), var(--card-shadow);
+  transition: transform 220ms var(--ease-apple), border-color 220ms var(--ease-apple), box-shadow 220ms var(--ease-apple);
 }
-.posture-kpi:hover { border-color: var(--metric-accent); }
+.posture-kpi:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--metric-accent) 52%, var(--line));
+  box-shadow: var(--card-specular), var(--card-shadow-hover);
+}
 .posture-kpi-denied { --metric-accent: var(--posture-deny); }
 .posture-kpi-event { --metric-accent: var(--posture-events); }
 .posture-kpi-assets { --metric-accent: var(--violet); }
-.posture-kpi span { font-size: var(--type-meta); font-weight: 650; }
-.posture-kpi strong {
-  font-size: var(--type-metric);
-  line-height: 1.2;
-  letter-spacing: -.02em;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--secondary);
+  font-size: var(--type-meta);
+  font-weight: 600;
 }
-.posture-kpi small { color: var(--secondary); font-size: var(--type-caption); }
-.posture-trends, .posture-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.kpi-jump {
+  margin-inline-start: auto;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--secondary);
+  opacity: 0.45;
+  transition: transform 180ms var(--ease-apple), opacity 180ms var(--ease-apple), color 180ms var(--ease-apple);
+}
+.posture-kpi:hover .kpi-jump {
+  opacity: 1;
+  color: var(--metric-accent);
+  transform: translate(2px, -2px);
+}
+.kpi-dot {
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  background: var(--metric-accent);
+  box-shadow: 0 0 10px var(--metric-accent);
+}
+.kpi-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+}
+.kpi-spark {
+  flex: 0 1 92px;
+  min-width: 56px;
+}
+.posture-kpi strong {
+  flex: none;
+  font-size: clamp(22px, 1.85vw, 29px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.posture-kpi small { color: var(--secondary); font-size: 13px; line-height: 1.5; }
+
+/* Bento Metallic Shimmer Skeleton Loader */
+@keyframes apple-shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+.posture-skeleton {
+  display: grid;
+  gap: 16px;
+}
+.skeleton-card {
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  background: var(--surface-solid);
+  padding: 18px 20px;
+  box-shadow: var(--card-specular);
+}
+.skeleton-kpi {
+  display: grid;
+  gap: 12px;
+  min-height: 124px;
+}
+.skeleton-chart {
+  min-height: 228px;
+  background: linear-gradient(105deg, var(--surface-solid) 32%, color-mix(in srgb, var(--surface-subtle) 92%, var(--accent-soft)) 50%, var(--surface-solid) 68%);
+  background-size: 220% 100%;
+  animation: apple-shimmer 1.6s ease-in-out infinite;
+}
+.skeleton-bar {
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(105deg, color-mix(in srgb, var(--surface-subtle) 84%, transparent) 28%, color-mix(in srgb, var(--accent-soft) 90%, var(--surface-elevated)) 50%, color-mix(in srgb, var(--surface-subtle) 84%, transparent) 72%);
+  background-size: 220% 100%;
+  animation: apple-shimmer 1.6s ease-in-out infinite;
+}
+.skeleton-sm { width: 48%; height: 12px; }
+.skeleton-lg { width: 38%; height: 28px; border-radius: 8px; }
+.skeleton-wave { width: 100%; height: 20px; border-radius: 8px; opacity: 0.7; }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-chart, .skeleton-bar { animation: none; }
+}
+.posture-trends, .posture-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .posture-trends { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
-.posture-panel { min-width: 0; padding: var(--card-block) var(--card-inline); border: 1px solid var(--card-border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--card-shadow); }
-.security-posture .posture-panel > .panel-heading { min-height: 0; padding: 0 0 10px; }
-.panel-heading h3 { color: var(--ink); font-size: var(--type-card-title); }
-.panel-heading a { flex: 0 0 auto; color: var(--accent); font-size: var(--type-caption); text-underline-offset: 3px; }
+.posture-panel {
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  background: var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+}
+.security-posture .posture-panel > .panel-heading { min-height: 0; padding: 0 0 12px; }
+.panel-heading h3 { color: var(--ink); font-size: var(--type-card-title); font-weight: 650; letter-spacing: -0.015em; }
+.panel-heading a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  flex: 0 0 auto;
+  padding: 4px 11px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: var(--type-caption);
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 160ms var(--ease-apple), transform 160ms var(--ease-apple);
+}
+.panel-heading a:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  transform: translateY(-1px);
+}
 .coverage-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .coverage-metrics a {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 5px 9px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 13px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
   color: var(--secondary);
-  background: var(--surface-subtle);
+  background: color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
+  box-shadow: var(--card-specular);
   font-size: var(--type-caption);
   text-decoration: none;
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), background-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
 }
-.coverage-metrics a:hover { border-color: var(--control-hover); color: var(--accent); }
-.coverage-metrics strong { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.coverage-track { grid-column: 1 / -1; background: var(--line); height: 4px; border-radius: 4px; overflow: hidden; }
-.coverage-track i { display: block; height: 100%; background: var(--posture-allow); }
-.coverage-note { margin: 8px 0 0; color: var(--secondary); font-size: var(--type-caption); }
-.plot-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; padding-top: 11px; color: var(--secondary); font-size: var(--type-caption); }
-.plot-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.plot-legend i { width: 9px; height: 9px; border-radius: 2px; }
-.plot-legend b { color: var(--ink); font-variant-numeric: tabular-nums; }
-.allow-swatch { background: var(--posture-allow); }
-.deny-swatch { background: repeating-linear-gradient(-45deg, var(--posture-deny), var(--posture-deny) 3px, var(--posture-deny-pattern) 3px, var(--posture-deny-pattern) 5px); }
-.event-swatch { background: var(--posture-events); }
-.other-swatch { background: var(--posture-other); }
-.posture-daily { min-width: 0; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.posture-daily summary { min-height: 40px; padding: 8px 0; color: var(--accent); cursor: pointer; font-weight: 650; }
-.posture-daily table { width: 100%; min-width: 340px; margin: 0 0 8px; border-collapse: collapse; font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
-.posture-daily :is(th, td) { padding: 5px 6px; text-align: start; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.posture-daily tbody th { font-weight: normal; }
+.coverage-metrics a:hover {
+  transform: translateY(-2px);
+  border-color: var(--spot-border);
+  background: color-mix(in srgb, var(--accent-soft) 64%, var(--surface-solid));
+  box-shadow: var(--card-specular), var(--card-shadow);
+  color: var(--ink);
+}
+.coverage-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.coverage-copy span {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--secondary);
+}
+.coverage-metrics strong {
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-weight: 700;
+}
+.coverage-metrics strong em {
+  font-style: normal;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.coverage-note { margin: 10px 0 0; color: var(--secondary); font-size: var(--type-caption); }
+.plot-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-top: 8px; color: var(--secondary); font-size: var(--type-caption); }
+.plot-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.plot-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.plot-legend b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 650; }
+.allow-swatch { background: linear-gradient(180deg, var(--teal), var(--primary)); }
+.deny-swatch { background: linear-gradient(180deg, #ff8a80, var(--posture-deny)); }
+.event-swatch { background: linear-gradient(180deg, #7ee8fa, var(--posture-events)); }
+.other-swatch { background: linear-gradient(180deg, #d8c8ff, var(--posture-other)); }
+.posture-daily {
+  min-width: 0;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  background: var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  overflow: hidden;
+}
+.posture-daily summary { display: flex; align-items: center; min-height: 44px; padding: 10px var(--card-inline, 18px); color: var(--accent); cursor: pointer; font-weight: 600; transition: color 160ms var(--ease-apple), background-color 160ms var(--ease-apple); }
+.posture-daily summary:hover { color: var(--ink); background: color-mix(in srgb, var(--surface-subtle) 55%, transparent); }
+.posture-daily[open] > summary { border-bottom: 1px solid var(--line); }
+.posture-daily table { width: 100%; min-width: 420px; table-layout: fixed; margin: 0; font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
+.posture-daily-table th:first-child { width: 28%; }
+.posture-daily-table th:not(:first-child) { width: 18%; }
+.posture-daily tbody th { font-weight: 560; }
 .posture-daily time { white-space: nowrap; }
-.posture-worklist, .posture-assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; list-style: none; padding: 0; margin: 11px 0; }
+.posture-worklist, .posture-assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; list-style: none; padding: 0; margin: 12px 0; }
 .posture-worklist a, .posture-assets a, .coverage-links a, .check-progress { min-width: 0; color: var(--ink); text-decoration: none; }
 .posture-worklist a, .posture-assets a {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 5px;
-  min-height: 39px;
-  padding: 7px 8px;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 12px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 11px;
   color: var(--secondary);
-  background: color-mix(in srgb, var(--surface-subtle) 62%, var(--surface));
+  background: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
   font-size: var(--type-caption);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), background-color 180ms var(--ease-apple), color 180ms var(--ease-apple);
 }
-.posture-worklist strong, .posture-assets strong, .coverage-links strong, .check-progress strong { color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.posture-worklist strong.work-attention { color: var(--warning); }
-.posture-worklist a:hover, .posture-assets a:hover { border-color: var(--masthead-edge); color: var(--accent); }
+.posture-worklist strong, .posture-assets strong, .coverage-links strong, .check-progress strong { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 680; overflow-wrap: anywhere; }
+.posture-worklist strong.work-attention {
+  color: var(--warning);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--warning-soft);
+}
+.posture-worklist a:hover, .posture-assets a:hover {
+  transform: translateY(-1px);
+  border-color: var(--spot-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
 .coverage-links a:hover, .check-progress:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.coverage-links { display: flex; flex-wrap: wrap; gap: 5px 15px; padding-top: 8px; border-top: 1px solid var(--line); }
-.coverage-links a { display: inline-flex; align-items: center; min-height: 31px; gap: 5px; font-size: var(--type-caption); color: var(--secondary); }
-.check-progress + .coverage-links { margin-top: 8px; }
-.check-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; min-height: 40px; font-size: var(--type-caption); color: var(--secondary); }
-.check-track { display: block; grid-column: 1 / -1; height: 5px; overflow: hidden; border-radius: 5px; background: var(--surface-subtle); }
-.check-track i { display: block; height: 100%; border-radius: inherit; background: var(--posture-allow); }
-@container (max-width: 650px) {
+.coverage-links { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.coverage-links a { display: inline-flex; align-items: center; min-height: 32px; gap: 6px; font-size: var(--type-caption); color: var(--secondary); }
+.check-progress + .coverage-links { margin-top: 10px; }
+.check-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; min-height: 42px; font-size: var(--type-caption); color: var(--secondary); }
+.check-track { display: block; grid-column: 1 / -1; height: 6px; overflow: hidden; border-radius: 999px; background: var(--line); }
+.check-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), var(--teal));
+  transition: width 600ms var(--ease-apple);
+}
+@container (max-width: 960px) {
   .posture-kpis, .coverage-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 720px) {
   .posture-trends, .posture-summary { grid-template-columns: minmax(0, 1fr); }
 }
-@container (max-width: 300px) {
+@container (max-width: 580px) {
+  .posture-title-line { display: grid; gap: 5px; }
+  .posture-status-chip { font-size: 12px; }
+  .posture-updated-stamp { display: block; }
+  .posture-kpis { gap: 10px; }
+  .posture-kpi { padding: 14px; gap: 6px; }
+  .kpi-label { gap: 5px; font-size: 13px; }
+  .kpi-jump { display: none; }
+  .posture-kpi small { font-size: 12px; }
+  .kpi-spark { min-width: 0; max-width: 65%; }
+  .posture-actions { width: 100%; justify-content: space-between; }
+}
+@container (max-width: 360px) {
   .posture-worklist, .coverage-metrics { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+
+<style>
+:root[data-theme="light"] .security-posture .posture-period [aria-pressed="true"] {
+  color: var(--accent);
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
 }
 </style>

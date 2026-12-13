@@ -14,7 +14,7 @@ button, a.button { transition: background-color 160ms, border-color 160ms, color
   background: var(--nav-surface);
 }
 .brand { gap: .6rem; color: var(--ink); font-size: 1.45rem; line-height: 1.12; }
-.brand small { margin-top: .28rem; color: var(--secondary); font-size: .64rem; letter-spacing: .035em; text-transform: uppercase; }
+.brand small { margin-top: .28rem; color: var(--secondary); font-size: .75rem; letter-spacing: .035em; text-transform: uppercase; }
 .brand .brand-mark { inline-size: 2.8rem; block-size: 2.8rem; color: var(--coral); background: transparent; }
 .brand .brand-mark .icon { inline-size: 2.8rem; block-size: 2.8rem; }
 .app-shell .sidebar .brand { margin: .05rem .4rem 1.65rem; }
@@ -46,7 +46,7 @@ button, a.button { transition: background-color 160ms, border-color 160ms, color
 .app-shell .page-header { margin-bottom: 1.2rem; gap: 1rem; }
 .app-shell .page-header h1 { margin-bottom: .2rem; text-wrap: balance; }
 .app-shell .page-header p { max-width: 66ch; font-size: .85rem; }
-.app-shell .eyebrow { margin-bottom: .25rem; font-size: .72rem; letter-spacing: .025em; color: var(--secondary); }
+.app-shell .eyebrow { margin-bottom: .25rem; font-size: .75rem; letter-spacing: .025em; color: var(--secondary); }
 .app-shell .data-table { font-size: .83rem; }
 .app-shell .data-table th, .app-shell .data-table td { padding: .73rem .9rem; }
 .app-shell .data-table thead th { color: var(--secondary); background: var(--surface-subtle); font-size: .78rem; }
@@ -63,7 +63,7 @@ button, a.button { transition: background-color 160ms, border-color 160ms, color
 .app-shell :is(.discovery-form, .metadata-form, .catalog-filters) label { min-width: 0; max-width: 100%; }
 .app-shell :is(.discovery-page, .catalog-page) > .table-scroll { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .app-shell :is(.discovery-page, .catalog-page) table { min-width: 48rem; font-size: .83rem; }
-.app-shell :is(.discovery-page, .catalog-page) th { color: var(--secondary); background: var(--surface-subtle); font-size: .78rem; }
+.app-shell :is(.discovery-page, .catalog-page) thead th { color: var(--secondary); background: var(--surface-subtle); font-size: .78rem; }
 .app-shell :is(.discovery-page, .catalog-page) :is(th, td) { border-color: var(--line); }
 .app-shell :is(.discovery-page, .catalog-page) :is(.error-message, .message-error) { color: var(--danger); }
 .app-shell .assessments-page { min-width: 0; }
@@ -78,14 +78,20 @@ button, a.button { transition: background-color 160ms, border-color 160ms, color
 @media (max-width: 69.99rem) {
   .app-shell .sidebar-nav a { gap: .6rem; font-size: .85rem; }
   .app-shell .topbar, .app-shell .main-content { padding-inline: 1rem; }
-  .workspace-switcher { display: none; }
+  .workspace-switcher,
+  .workspace-switcher + .breadcrumb-divider { display: none; }
+}
+@media (max-width: 60rem) {
+  .workspace-name .workspace-crumb,
+  .workspace-name .page-crumb,
+  .workspace-name .breadcrumb-divider { display: none; }
 }
 @media (max-width: 43.99rem) {
   .app-shell .sidebar { height: auto; overflow: visible; padding: .5rem .75rem; gap: .45rem; }
   .app-shell .sidebar .brand { margin: 0; }
   .brand { font-size: 1.16rem; }
   .brand .brand-mark, .brand .brand-mark .icon { inline-size: 2.15rem; block-size: 2.15rem; }
-  .brand small { font-size: .56rem; margin-top: .15rem; }
+  .brand small { font-size: .75rem; margin-top: .15rem; }
   .mobile-menu { display: inline-flex; }
   .app-shell .sidebar-nav { display: none; }
   .app-shell .sidebar-open .sidebar-nav { display: flex; padding: .15rem 0 .35rem; }
@@ -100,7 +106,7 @@ button, a.button { transition: background-color 160ms, border-color 160ms, color
   .app-shell .topbar { min-height: 3.1rem; padding: .1rem .85rem; gap: .35rem; }
   .workspace-name { gap: .35rem; font-size: .78rem; }
   .workspace-crumb { max-width: min(48vw, 15rem); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .page-crumb { font-size: .72rem; }
+  .page-crumb { font-size: .75rem; }
   .topbar-account { gap: .15rem; }
   .account-name { display: none; }
   .app-shell .main-content { padding: 1rem .75rem 2rem; }

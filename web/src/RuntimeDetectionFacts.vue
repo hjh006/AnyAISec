@@ -25,17 +25,75 @@ const gapLabels: Record<string, string> = {
       <div><dt>实际统计来源</dt><dd>{{ detection.source }} · #{{ detection.sourceId }}</dd></div>
       <div><dt>命中时策略</dt><dd>{{ detection.policy.revision ? `v${detection.policy.revision} · #${detection.policy.id}` : '系统默认' }} · {{ detection.policy.windowMinutes }} 分钟 · 命中阈值 {{ detection.policy.threshold }} · 最少请求 {{ detection.policy.minRequests }}</dd></div>
       <div><dt>统计窗口</dt><dd>{{ formatDate(detection.windowStart) }} 至 {{ formatDate(detection.windowEnd) }}</dd></div>
-      <div><dt>请求与信号</dt><dd>{{ detection.requests }} 次请求；信号命中 {{ detection.matched }} / 可观察分母 {{ detection.observed }}。字段统计可能包含同一响应多个字段，不是唯一记录数。</dd></div>
+      <div><dt>请求与信号</dt><dd>{{ detection.requests.toLocaleString('zh-CN') }} 次请求；信号命中 {{ detection.matched.toLocaleString('zh-CN') }} / 可观察分母 {{ detection.observed.toLocaleString('zh-CN') }}。字段统计可能包含同一响应多个字段，不是唯一记录数。</dd></div>
       <div v-if="detection.policy.rule === 'error_spike'"><dt>错误比例阈值</dt><dd>{{ detection.policy.errorPercent }}%</dd></div>
       <div v-if="detection.policy.rule === 'off_hours'"><dt>监测时段</dt><dd>{{ detection.policy.startHour }} 时至 {{ detection.policy.endHour }} 时，UTC 偏移 {{ detection.policy.timezoneOffsetMinutes }} 分钟</dd></div>
-      <div v-if="detection.subjectRef"><dt>去标识主体</dt><dd><code>{{ detection.subjectRef.slice(0, 12) }}…</code>（来源内标识）</dd></div>
-      <div v-if="detection.categories.length"><dt>类别信号</dt><dd>{{ detection.categories.map(category => lifecycleCategoryLabels[category] || category).join('、') }}</dd></div>
+      <div v-if="detection.subjectRef"><dt>去标识主体</dt><dd><code class="mono">{{ detection.subjectRef.slice(0, 12) }}…</code>（来源内标识）</dd></div>
+      <div v-if="detection.categories?.length"><dt>类别信号</dt><dd>{{ detection.categories.map(category => lifecycleCategoryLabels[category] || category).join('、') }}</dd></div>
     </dl>
-    <ul v-if="detection.warnings.length"><li v-for="warning in detection.warnings" :key="warning">{{ gapLabels[warning] || warning }}</li></ul>
+    <ul v-if="detection.warnings?.length"><li v-for="warning in detection.warnings" :key="warning">{{ gapLabels[warning] || warning }}</li></ul>
   </details>
 </template>
 
 <style scoped>
-.detection-facts{margin-top:.65rem;max-width:62ch;font-size:.875rem;line-height:1.65}.detection-facts summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--primary);font-weight:600}.detection-facts dl{margin:.25rem 0}.detection-facts dl>div{margin:.6rem 0}.detection-facts dt{font-weight:600}.detection-facts dd{margin:0;overflow-wrap:anywhere}.detection-facts ul{padding-left:1.2rem;margin:.65rem 0}
-.detection-facts{max-width:none;margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:12px}.detection-facts summary{min-height:36px;font-size:12px;color:var(--accent);font-weight:600}.detection-facts dl{margin:12px 0;display:grid;gap:14px}.detection-facts dl>div{margin:0}.detection-facts dt{font-size:12px;color:var(--secondary);font-weight:400;margin-bottom:5px}.detection-facts dd{font-size:12px;line-height:1.7}.detection-facts ul{padding:12px 12px 12px 28px;background:var(--warning-soft);border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--warning)}.detection-facts li+li{margin-top:6px}
+.detection-facts {
+  max-width: none;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 45%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  font-size: var(--type-caption);
+  line-height: 1.7;
+}
+.detection-facts summary {
+  cursor: pointer;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  font-size: var(--type-caption);
+  color: var(--accent);
+  font-weight: 640;
+  transition: color 160ms var(--ease-apple);
+}
+.detection-facts summary:hover { color: var(--ink); }
+.detection-facts[open] > summary { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.detection-facts dl {
+  margin: 12px 0;
+  display: grid;
+  gap: 10px;
+}
+.detection-facts dl > div {
+  margin: 0;
+  padding: 10px 13px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-subtle) 65%, var(--surface-solid));
+}
+.detection-facts dt {
+  font-size: 12px;
+  color: var(--secondary);
+  font-weight: 560;
+  margin-bottom: 4px;
+}
+.detection-facts dd {
+  margin: 0;
+  font-size: var(--type-caption);
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.detection-facts ul {
+  margin: 10px 0 0;
+  padding: 12px 14px 12px 28px;
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
+  border-radius: 12px;
+  font-size: var(--type-caption);
+  color: var(--warning);
+}
+.detection-facts li + li {
+  margin-top: 6px;
+}
 </style>

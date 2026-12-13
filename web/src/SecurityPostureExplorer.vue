@@ -53,7 +53,7 @@ onBeforeUnmount(() => { sequence++; controller.abort() })
   <section class="panel posture-explorer" :aria-busy="loading">
     <div class="ai-security-heading"><div><h2>逐页核对全部资产的数据风险</h2><p>按资产范围读取当前分类与权限依据，可继续检查概览前 250 项以外的资产。</p></div><a class="button button-secondary" :href="home+'/classification'">核对分类依据</a></div>
     <form class="filter-bar posture-filters" @submit.prevent="load('',{...filters})">
-      <label class="field">资产、系统或责任团队<input v-model.trim="filters.q" maxlength="120" placeholder="搜索资产范围"></label>
+      <label class="field">资产、系统或责任团队<input v-model.trim="filters.q" maxlength="120" autocomplete="off" placeholder="搜索资产范围"></label>
       <label class="field">风险等级<select v-model="filters.severity"><option value="">全部等级</option><option value="high">高</option><option value="medium">中</option></select></label>
       <label class="field">风险类型<select v-model="filters.code"><option value="">全部类型</option><option v-for="(label,code) in codes" :key="code" :value="code">{{ label }}</option></select></label>
       <button type="submit" class="button button-primary" :disabled="loading">{{ loading?'正在核对…':'查询并重置范围' }}</button>
@@ -61,10 +61,10 @@ onBeforeUnmount(() => { sequence++; controller.abort() })
     <div v-if="error" class="message message-error" role="alert"><p>{{ error }}{{ data?' 下方保留上次成功读取的结果。':'' }}</p><button type="button" class="button button-secondary" :disabled="loading" @click="load(cursor,{...applied},[...previous])">重试当前页</button></div>
     <p v-if="loading && !data" class="empty-state" role="status">正在核对资产与来源证据…</p>
     <template v-if="data">
-      <div class="scope-strip" role="status"><span>所选范围 {{ data.matchingAssets.toLocaleString() }} 项资产</span><span>本页核对 {{ data.assets.length }} 项</span><span>本页匹配 {{ data.items.length }} 条风险</span><span>读取于 {{ formatDate(data.generatedAt) }}</span></div>
-      <div v-if="data.items.length" class="table-scroll" tabindex="0" role="region" aria-label="本页数据风险与来源证据"><table class="data-table"><thead><tr><th scope="col">等级</th><th scope="col">资产与来源</th><th scope="col">发现与依据</th><th scope="col">证据状态</th></tr></thead><tbody><tr v-for="item in data.items" :key="item.key"><td><span class="badge" :class="item.severity==='high'?'status-critical':'status-needs_work'">{{ item.severity==='high'?'高':'中' }}</span></td><th scope="row"><a :href="home+'/assets/'+item.assetId">{{ item.assetName }}</a><span class="table-secondary">{{ item.sourceRef || '缺少来源引用' }}</span></th><td><strong>{{ item.title }}</strong><span class="table-secondary">{{ item.detail }}</span><span class="table-secondary">{{ codes[item.code] || item.code }}</span></td><td>{{ evidence[item.evidenceState] || item.evidenceState }}<span class="table-secondary">{{ item.observedAt?formatDate(item.observedAt):'未提供观察时点' }}</span></td></tr></tbody></table></div>
+      <div class="scope-strip" role="status"><span>所选范围 {{ data.matchingAssets.toLocaleString('zh-CN') }} 项资产</span><span>本页核对 {{ data.assets.length.toLocaleString('zh-CN') }} 项</span><span>本页匹配 {{ data.items.length.toLocaleString('zh-CN') }} 条风险</span><span>读取于 {{ formatDate(data.generatedAt) }}</span></div>
+      <div v-if="data.items.length" class="table-scroll" tabindex="0" role="region" aria-label="本页数据风险与来源证据"><table class="data-table posture-table"><thead><tr><th scope="col" class="table-center">等级</th><th scope="col">资产与来源</th><th scope="col">发现与依据</th><th scope="col">证据状态</th></tr></thead><tbody><tr v-for="item in data.items" :key="item.key"><td class="table-center"><span class="badge" :class="item.severity==='high'?'status-critical':'status-needs_work'">{{ item.severity==='high'?'高':'中' }}</span></td><th scope="row"><a :href="home+'/assets/'+item.assetId">{{ item.assetName }}</a><span class="table-secondary" :class="{ mono: Boolean(item.sourceRef) }">{{ item.sourceRef || '缺少来源引用' }}</span></th><td><strong>{{ item.title }}</strong><span class="table-secondary">{{ item.detail }}</span><span class="table-secondary">{{ codes[item.code] || item.code }}</span></td><td><span class="badge" :class="item.evidenceState==='observed'?'status-verified':item.evidenceState==='registered'?'status-in_review':item.evidenceState==='needs_verification'||item.evidenceState==='historical'?'status-needs_work':'status-draft'">{{ evidence[item.evidenceState] || item.evidenceState }}</span><span class="table-secondary">{{ item.observedAt?formatDate(item.observedAt):'未提供观察时点' }}</span></td></tr></tbody></table></div>
       <div v-else class="empty-state"><h3>{{ data.assets.length?'本页没有匹配筛选条件的风险':'此范围暂无资产' }}</h3><p>{{ data.hasMore?'仍有后续资产待核对，请继续下一页。':'未列示发现不能证明所有来源已接入或数据安全。' }}</p><a v-if="!data.assets.length" :href="home+'/discovery'">接入数据来源</a></div>
-      <details v-if="data.assets.length" class="posture-assets"><summary>本页实际核对的 {{ data.assets.length }} 项资产</summary><ul><li v-for="asset in data.assets" :key="asset.id"><a :href="home+'/assets/'+asset.id">{{ asset.name }}</a><span> · 全部已列示风险 {{ asset.findingCount }} 条（筛选前）</span></li></ul></details>
+      <details v-if="data.assets.length" class="posture-assets"><summary>本页实际核对的 {{ data.assets.length.toLocaleString('zh-CN') }} 项资产</summary><ul><li v-for="asset in data.assets" :key="asset.id"><a :href="home+'/assets/'+asset.id">{{ asset.name }}</a><span> · 全部已列示风险 {{ asset.findingCount.toLocaleString('zh-CN') }} 条（筛选前）</span></li></ul></details>
       <PaginationBar label="数据风险分页" :previous-disabled="loading || !previous.length"
         :next-disabled="loading || !data.hasMore || !data.nextCursor"
         @previous="load(previous[previous.length-1]||'',{...applied},previous.slice(0,-1))"
@@ -78,15 +78,73 @@ onBeforeUnmount(() => { sequence++; controller.abort() })
 </template>
 
 <style scoped>
-.posture-explorer { min-width:0; overflow:hidden; }
-.posture-filters { align-items:end; }
-.posture-filters .field { margin:0; flex:1 1 180px; min-width:0; }
-.posture-filters input,.posture-filters select { width:100%; }
-.posture-explorer>.message { margin:16px 18px; }
-.posture-explorer .data-table { min-width:680px; }
-.posture-explorer :is(td,th) { vertical-align:top; overflow-wrap:anywhere; }
-.posture-explorer th:nth-child(2) { min-width:160px; width:24%; }
-.posture-assets { padding:16px 18px; border-top:1px solid var(--line); font-size:14px; }
-.posture-assets summary { min-height:30px; cursor:pointer; color:var(--accent); }
-.posture-assets ul { display:grid; gap:8px; padding:12px 0 0 20px; overflow-wrap:anywhere; }
+.posture-explorer { min-width: 0; overflow: hidden; }
+.posture-filters { align-items: end; }
+.posture-filters .field { margin: 0; flex: 1 1 180px; min-width: 0; }
+.posture-filters input, .posture-filters select { width: 100%; }
+.posture-filters .button { min-height: var(--control-height, 38px); }
+.posture-explorer > .message { margin: 16px 18px; }
+.posture-explorer .scope-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+}
+.posture-explorer .scope-strip > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.posture-explorer .posture-table { min-width: 680px; table-layout: fixed; }
+.posture-explorer :is(td, th) { vertical-align: top; overflow-wrap: anywhere; }
+.posture-explorer .posture-table thead th:nth-child(1) { width: 10%; }
+.posture-explorer .posture-table thead th:nth-child(2) { width: 25%; }
+.posture-explorer .posture-table thead th:nth-child(3) { width: 43%; }
+.posture-explorer .posture-table thead th:nth-child(4) { width: 22%; }
+.posture-assets {
+  padding: 16px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+  font-size: 13.5px;
+}
+.posture-assets summary {
+  min-height: 32px;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 620;
+  transition: color 150ms var(--ease-apple);
+}
+.posture-assets summary:hover { color: var(--accent-hover); }
+.posture-assets[open] > summary { padding-bottom: 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 68%, transparent); }
+.posture-assets ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  padding: 12px 0 0;
+  margin: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.posture-assets li {
+  padding: 10px 13px;
+  border: 1px solid var(--card-border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  font-size: 12.5px;
+  line-height: 1.55;
+  transition: border-color 160ms var(--ease-apple), transform 160ms var(--ease-apple);
+}
+.posture-assets li:hover {
+  transform: translateY(-1px);
+  border-color: var(--spot-border);
+}
+.posture-assets li a { font-weight: 640; color: var(--accent); }
+.posture-assets li span { color: var(--secondary); font-variant-numeric: tabular-nums; }
 </style>

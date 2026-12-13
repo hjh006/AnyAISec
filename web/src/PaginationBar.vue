@@ -36,31 +36,56 @@ defineEmits<{ previous: []; next: [] }>()
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 14px;
-  padding: 12px 18px;
-  border-block-start: 1px solid var(--line);
-  border-radius: 0 0 var(--radius) var(--radius);
-  background: color-mix(in srgb, var(--surface-subtle) 68%, var(--surface));
+  gap: 10px 16px;
+  padding: 12px var(--card-inline, 20px);
+  border-block-start: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  background: color-mix(in srgb, var(--surface-subtle) 54%, transparent);
+}
+.pagination:last-child,.pagination-more:last-child {
+  border-radius: 0 0 calc(var(--radius, 16px) - 1px) calc(var(--radius, 16px) - 1px);
 }
 .pagination-summary {
   flex: 1 1 15rem;
   min-width: 0;
   margin: 0;
   color: var(--secondary);
-  font-size: var(--type-meta);
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.55;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.pagination-summary strong { color: var(--ink); font-weight: 700; }
+.pagination-summary strong { color: var(--ink); font-weight: 650; }
 .pagination-actions,.pagination-size label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pagination-size label { color: var(--secondary); font-size: var(--type-meta); }
-.pagination-size select { padding: 7px var(--control-padding); }
+.pagination-size label { color: var(--secondary); font-size: 12.5px; font-weight: 560; }
+.pagination-size select { min-height: 36px; padding: 4px 36px 4px 12px; font-size: 12.5px; }
 .pagination-actions { max-width: 100%; }
+.pagination-actions .button {
+  min-height: 36px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+.pagination-actions .button .icon {
+  transition: transform 160ms var(--ease-apple, ease);
+}
+.pagination-actions .button:hover:not(:disabled) .icon:not(.pagination-previous) {
+  transform: translateX(2px);
+}
+.pagination-actions .button:hover:not(:disabled) .pagination-previous {
+  transform: translateX(-2px);
+}
 .pagination-previous { rotate: 180deg; }
-.pagination-actions .button:disabled .icon { opacity: .62; }
+.pagination-actions .button:disabled .icon { opacity: .48; }
 @media (max-width: 600px) {
-  .pagination,.pagination-more { padding: 12px; gap: 8px 12px; }
+  .pagination,.pagination-more { padding: 12px 14px; gap: 8px 12px; }
   .pagination-summary { flex-basis: 100%; }
+  .pagination-actions .button,
+  .pagination-size select { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pagination-actions .button:hover:not(:disabled) .icon:not(.pagination-previous),
+  .pagination-actions .button:hover:not(:disabled) .pagination-previous {
+    transform: none;
+  }
 }
 </style>

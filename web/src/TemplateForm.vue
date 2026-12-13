@@ -180,8 +180,8 @@ onBeforeUnmount(() => active.abort())
         </div>
         <div class="field">
           <label for="template-key">模板标识</label>
-          <input id="template-key" v-model="templateKey" pattern="[a-z0-9][a-z0-9_\-]{0,59}" maxlength="60" spellcheck="false"
-                :readonly="revise" required aria-describedby="template-key-hint">
+          <input id="template-key" v-model="templateKey" class="mono" pattern="[a-z0-9][a-z0-9_\-]{0,59}" maxlength="60" spellcheck="false" autocomplete="off"
+                :readonly="revise" required placeholder="例如：ai-data-guard-v1" aria-describedby="template-key-hint">
           <p id="template-key-hint" class="field-hint">{{ revise ? '沿用原版本的模板标识。' : '使用小写字母、数字、连字符或下划线，最多 60 个字符。' }}</p>
         </div>
       </div>
@@ -190,13 +190,13 @@ onBeforeUnmount(() => active.abort())
       <legend>检查项 {{ index + 1 }}</legend>
       <div class="field">
         <label :for="'item-title-' + item.rowId">检查项名称</label>
-        <input :id="'item-title-' + item.rowId" v-model="item.title" maxlength="100" required>
+        <input :id="'item-title-' + item.rowId" v-model="item.title" maxlength="100" required autocomplete="off" placeholder="例如：核对外部模型输出拦截策略">
       </div>
       <div class="template-field-pair">
         <div class="field">
           <label :for="'item-key-' + item.rowId">检查项标识</label>
-          <input :id="'item-key-' + item.rowId" v-model="item.key" pattern="[a-z0-9][a-z0-9_\-]{0,59}"
-                 maxlength="60" spellcheck="false" required>
+          <input :id="'item-key-' + item.rowId" v-model="item.key" class="mono" pattern="[a-z0-9][a-z0-9_\-]{0,59}"
+                 maxlength="60" spellcheck="false" autocomplete="off" required>
         </div>
         <div class="field">
           <label :for="'item-rule-' + item.rowId">关联监管要求</label>
@@ -234,74 +234,150 @@ onBeforeUnmount(() => active.abort())
       <button class="button button-primary" type="submit" :disabled="saving">{{ saving ? '正在发布…' : '发布模板版本' }}</button>
       <a class="button button-secondary" :href="backUrl">取消</a>
     </div>
-  </form><aside class="template-preview"><section class="panel"><p class="eyebrow">发布范围</p><h2>{{ title || '未命名模板' }}</h2><dl><div><dt>活动场景</dt><dd>{{ activityKindLabels[kind] }}</dd></div><div><dt>模板标识</dt><dd>{{ templateKey || '待填写' }}</dd></div><div><dt>版本依据</dt><dd>{{ source ? source.title + ' · v' + source.version : '新建模板' }}</dd></div></dl><p>发布后保留版本内容，既有检查继续采用原版本。</p></section><section v-if="selectedItem" class="panel"><p class="eyebrow">当前检查项预览</p><h2>{{ selectedItem.title || '待填写名称' }}</h2><span class="badge">{{ selectedItem.requirementCode || '待关联要求' }}</span><TemplateCriteria :item="selectedItem" /></section></aside></div>
+  </form><aside class="template-preview"><section class="panel"><p class="eyebrow">发布范围</p><h2>{{ title || '未命名模板' }}</h2><dl><div><dt>活动场景</dt><dd>{{ activityKindLabels[kind] }}</dd></div><div><dt>模板标识</dt><dd :class="{ mono: Boolean(templateKey) }">{{ templateKey || '待填写' }}</dd></div><div><dt>版本依据</dt><dd>{{ source ? source.title + ' · v' + source.version : '新建模板' }}</dd></div></dl><p>发布后保留版本内容，既有检查继续采用原版本。</p></section><section v-if="selectedItem" class="panel"><p class="eyebrow">当前检查项预览</p><h2>{{ selectedItem.title || '待填写名称' }}</h2><span class="badge status-in_review">{{ selectedItem.requirementCode || '待关联要求' }}</span><TemplateCriteria :item="selectedItem" /></section></aside></div>
 </template>
 
 <style scoped>
 .template-form-workbench {
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr) 280px;
-  gap: 16px;
+  grid-template-columns: 184px minmax(0, 1fr) 292px;
+  gap: 18px;
   align-items: start;
 }
 .template-form { max-width: none; padding: 24px; min-width: 0; }
-.template-form-outline { padding: 18px 10px; position: sticky; top: 84px; }
-.template-form-outline h2, .template-form-outline p { margin: 0 8px 14px; }
-.template-form-outline h2 { font-size: var(--type-card-title); }
-.template-form-outline p { font-size: 12px; color: var(--secondary); }
+.template-form-outline {
+  padding: 16px 10px;
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 24px);
+  overflow-y: auto;
+}
+.template-form-outline h2, .template-form-outline p { margin: 0 8px 10px; }
+.template-form-outline h2 { font-size: var(--type-card-title); letter-spacing: -0.015em; }
+.template-form-outline p { font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; margin-bottom: 12px; }
 .template-form-outline button {
   display: flex;
   align-items: start;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
-  padding: 12px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
+  min-height: 40px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
   color: var(--secondary);
   cursor: pointer;
   font: inherit;
   font-size: 13px;
-  line-height: 1.6;
+  font-weight: 540;
+  line-height: 1.5;
   text-align: left;
   overflow-wrap: anywhere;
+  transition: background-color 160ms var(--ease-apple), border-color 160ms var(--ease-apple), color 160ms var(--ease-apple), box-shadow 160ms var(--ease-apple);
 }
-.template-form-outline button span { color: var(--accent); font-size: 12px; }
-.template-form-outline button:hover, .template-form-outline button[aria-pressed="true"] {
-  background: var(--accent-soft);
+.template-form-outline button span {
   color: var(--accent);
+  font-family: var(--font-apple-mono);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.template-form-outline button:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.template-form-outline button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent);
+  font-weight: 650;
 }
 .template-metadata { display: grid; gap: 14px; }
-.template-metadata h2 { padding-bottom: 10px; border-bottom: 1px solid var(--line); font-size: var(--type-section-title); }
+.template-metadata h2 {
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+  font-size: var(--type-section-title);
+  letter-spacing: -0.015em;
+}
 .template-fieldset {
-  padding: 18px;
+  padding: 18px 20px;
   margin: 20px 0;
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-subtle);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
+  box-shadow: var(--card-specular);
   scroll-margin-top: 90px;
+  transition: border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
 }
-.template-fieldset legend { font-size: 13px; color: var(--accent); padding: 0 8px; }
+.template-fieldset:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--card-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--card-specular);
+}
+.template-fieldset legend {
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--accent);
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
 .template-fieldset .template-field-pair { margin-top: 1rem; }
 .template-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .template-field-pair .field { margin: 0; }
 .template-field-pair + .field { margin-top: 1rem; }
-.template-preview { display: grid; gap: 16px; position: sticky; top: 84px; }
-.template-preview > .panel { padding: 20px; }
-.template-preview h2 { font-size: var(--type-card-title); margin: 0 0 15px; overflow-wrap: anywhere; }
-.template-preview p { font-size: 12px; color: var(--secondary); line-height: 1.8; }
-.template-preview dl { display: grid; gap: 14px; }
-.template-preview dl > div { font-size: 12px; display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; }
-.template-preview dt { color: var(--secondary); }
-.template-preview dd { margin: 0; overflow-wrap: anywhere; }
-.form-actions { border-top: 1px solid var(--line); padding-top: 18px; margin-top: 20px; }
+.template-preview {
+  display: grid;
+  gap: 16px;
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 24px);
+  overflow-y: auto;
+}
+.template-preview > .panel {
+  padding: 20px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+}
+.template-preview h2 { font-size: var(--type-card-title); letter-spacing: -0.015em; margin: 0 0 14px; overflow-wrap: anywhere; }
+.template-preview p { font-size: 12.5px; color: var(--secondary); line-height: 1.72; }
+.template-preview dl { display: grid; gap: 10px; margin: 12px 0; }
+.template-preview dl > div {
+  font-size: 12.5px;
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+}
+.template-preview dl > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.template-preview dt { color: var(--secondary); font-weight: 560; }
+.template-preview dd { margin: 0; overflow-wrap: anywhere; font-weight: 520; }
+.form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  padding: 16px 0 4px;
+  margin-top: 20px;
+  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
 @media (max-width: 1400px) {
-  .template-form-workbench { grid-template-columns: 145px minmax(0,1fr) 250px; gap: 12px; }
-  .template-form { padding: 18px; }
+  .template-form-workbench { grid-template-columns: 160px minmax(0, 1fr) 260px; gap: 14px; }
+  .template-form { padding: 20px; }
+}
+@media (max-width: 1099px) {
+  .template-form-workbench { grid-template-columns: minmax(0, 1fr); }
+  .template-form-outline,
+  .template-preview { position: static; max-height: none; overflow: visible; }
 }
 @media (max-width: 700px) {
   .template-field-pair { grid-template-columns: minmax(0, 1fr); }
+  .form-actions { position: static; }
 }
 </style>

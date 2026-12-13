@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import TeamReference from './TeamReference.vue'
+import { isTeamReference } from './team-reference'
+import { isSource } from './catalog-results'
+import { randomReference } from './result-fields'
 import { ApiError, describeError, mutationNeedsReadback, request, workspacePath } from './api'
 
 const props = defineProps<{ workspaceSlug: string }>()
@@ -23,7 +27,12 @@ interface Profile {
 }
 
 const openPanel = ref<HTMLDetailsElement>()
+const quantity = ref<number|''>(1)
 const deviceNames = ref('')
+function generate() {
+  if (busy.value || !quantity.value || !Number.isInteger(quantity.value) || quantity.value > 20 || quantity.value < 1) return
+  deviceNames.value = Array.from({length: quantity.value}, () => 'source-' + randomReference()).join('\n')
+}
 const ownerTeam = ref('')
 const profiles = ref<Profile[]>([])
 const downloaded = ref(new Set<number>())
@@ -37,7 +46,7 @@ const supportedOrigin = location.protocol === 'https:' || (
   location.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
 )
 const ready = computed(() => supportedOrigin && names.value.length > 0 && names.value.length <= 20 &&
-  names.value.every(name => [...name].length <= 80) && ownerTeam.value.trim().length > 0)
+  names.value.every(isSource) && isTeamReference(ownerTeam.value))
 
 function randomHex(size: number) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)), byte => byte.toString(16).padStart(2,'0')).join('')
@@ -130,15 +139,22 @@ onBeforeUnmount(() => { pending?.abort(); clearProfiles() })
         <a class="table-link" href="/downloads/windows-discovery-deployment.md" download>AD 部署说明</a>
       </div>
       <form v-if="!profiles.length" class="endpoint-bulk-form" @submit.prevent="issue">
-        <label class="field" for="endpoint-bulk-team">归属团队
-          <input id="endpoint-bulk-team" v-model="ownerTeam" required maxlength="80" :disabled="busy" placeholder="例如研发团队">
+        <TeamReference v-model="ownerTeam" id="endpoint-bulk-team" label="归属团队" :disabled="busy" />
+        <div class="endpoint-bulk-actions bulk-generate">
+          <label class="field">设备数量
+            <input v-model.number="quantity" type="number" min="1" max="20" step="1" :disabled="busy" @keydown.enter.prevent="generate">
+          </label>
+          <button type="button" class="button button-secondary"
+            :disabled="busy || !quantity || !Number.isInteger(quantity) || quantity > 20 || quantity < 1" @click="generate">
+            {{ names.length ? '重新生成代号' : '生成代号' }}
+          </button>
+        </div>
+        <label class="field" for="endpoint-bulk-names">设备来源代号
+          <textarea id="endpoint-bulk-names" v-model="deviceNames" required rows="4" maxlength="5200" :disabled="busy" spellcheck="false"
+                    aria-describedby="endpoint-bulk-name-help" placeholder="按数量生成，或粘贴 source- 开头的客户侧代号"></textarea>
         </label>
-        <label class="field" for="endpoint-bulk-names">设备名称
-          <textarea id="endpoint-bulk-names" v-model="deviceNames" required rows="4" maxlength="5200" :disabled="busy"
-                    aria-describedby="endpoint-bulk-name-help" placeholder="研发电脑-01&#10;研发电脑-02"></textarea>
-        </label>
-        <small id="endpoint-bulk-name-help">每行一台，也可用逗号分隔。重复名称合并，单批最多 20 台。当前 {{ names.length }} 台</small>
-        <p v-if="names.length > 20 || names.some(name => [...name].length > 80)" class="message message-error" role="alert">每批最多 20 台，单个设备名称不超过 80 字。</p>
+        <small id="endpoint-bulk-name-help">设备与代号的对应关系请在本地保存。每行一台，重复代号合并，单批最多 20 台。当前 {{ names.length.toLocaleString('zh-CN') }} 台</small>
+        <p v-if="names.length > 20 || names.some(name => !isSource(name))" class="message message-error" role="alert">每批最多 20 台。请使用 source- 加 32 位小写十六进制字符，不能填写原设备名。</p>
         <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
         <div class="endpoint-bulk-actions">
           <button type="submit" class="button button-primary" :disabled="busy || !ready">{{ busy ? '正在登记…' : '生成设备配置' }}</button>
@@ -149,7 +165,7 @@ onBeforeUnmount(() => { pending?.abort(); clearProfiles() })
         <p>配置含独立凭证，仅在本次页面打开期间可下载。请将每份配置分别交付给对应用户，公共软件共享目录只存安装文件。</p>
         <ul>
           <li v-for="profile in profiles" :key="profile.sourceId">
-            <span><strong>{{ profile.sourceName }}</strong><small>来源 #{{ profile.sourceId }}{{ downloaded.has(profile.sourceId) ? ' · 已导出' : '' }}</small></span>
+            <span><strong>{{ profile.sourceName }}</strong><small class="endpoint-bulk-meta">来源 <span class="mono">#{{ profile.sourceId }}</span> <span v-if="downloaded.has(profile.sourceId)" class="badge status-verified">已导出</span></small></span>
             <button type="button" class="button button-secondary" :aria-label="'下载 ' + profile.sourceName + ' 的配置'" @click="download(profile)">下载配置</button>
           </li>
         </ul>
@@ -161,17 +177,40 @@ onBeforeUnmount(() => { pending?.abort(); clearProfiles() })
 
 <style scoped>
 .endpoint-bulk-deployment { min-width: 0; }
-.endpoint-bulk-deployment summary { cursor: pointer; padding: 13px 16px; min-height: 44px; font-weight: 700; }
+.endpoint-bulk-deployment summary { cursor: pointer; padding: 13px 16px; min-height: 44px; font-weight: 700; transition: background-color 160ms var(--ease-apple), color 160ms var(--ease-apple); }
+.endpoint-bulk-deployment summary:hover { background: color-mix(in srgb, var(--surface-subtle) 52%, transparent); color: var(--accent); }
+.endpoint-bulk-deployment[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .endpoint-bulk-body { padding: 0 16px 16px; display: grid; gap: 12px; }
 .endpoint-bulk-body p { color: var(--secondary); margin: 0; overflow-wrap: anywhere; }
 .endpoint-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.endpoint-bulk-form .bulk-generate { align-items: flex-end; }
+.bulk-generate .field { max-width: 116px; }
 .endpoint-bulk-form, .endpoint-bulk-results { display: grid; gap: 10px; min-width: 0; }
 .endpoint-bulk-form .field { display: grid; gap: 6px; margin: 0; }
 .endpoint-bulk-form :is(input,textarea) { width: 100%; }
-.endpoint-bulk-body small { color: var(--secondary); }
+.endpoint-bulk-body small { color: var(--secondary); font-variant-numeric: tabular-nums; }
+.endpoint-bulk-meta { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 3px; }
 .endpoint-bulk-results h3 { margin: 0; font-size: var(--type-card-title); }
-.endpoint-bulk-results ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--control-radius); }
-.endpoint-bulk-results li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 10px; min-width: 0; }
+.endpoint-bulk-results ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-subtle) 65%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  overflow: hidden;
+}
+.endpoint-bulk-results li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  min-width: 0;
+  transition: background-color 150ms var(--ease-apple);
+}
+.endpoint-bulk-results li:hover { background: var(--accent-soft); }
 .endpoint-bulk-results li + li { border-top: 1px solid var(--line); }
 .endpoint-bulk-results li span { display: grid; overflow-wrap: anywhere; min-width: 0; }
 .endpoint-bulk-results .button { flex: none; }

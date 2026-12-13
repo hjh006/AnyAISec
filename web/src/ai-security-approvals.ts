@@ -1,10 +1,10 @@
 import { validateAIAuthorizationExpiry, type AIRecord } from './ai-security-editor.ts'
 
 export type AIApprovalDecision = 'approved' | 'rejected'
-export interface AIApprovalReviewIntent { id: string; decision: AIApprovalDecision; note: string }
+export interface AIApprovalReviewIntent { id: string; decision: AIApprovalDecision; note: string; selection?: AIRecord }
 export interface AIApprovalReviewPlan extends AIApprovalReviewIntent { record: AIRecord }
 const digest = /^[a-f0-9]{64}$/
-const bindingFields = ['id','configurationRevision','catalogDigest','requestDigest','requestId','issuedAt','expiresAt','applicationId','principalId','toolId','action','target','taskId','leaseChainDigest','leaseProtocolVersion'] as const
+const bindingFields = ['id','configurationRevision','catalogDigest','requestDigest','requestId','issuedAt','expiresAt','applicationId','principalId','toolId','action','target','targetRef','taskId','leaseChainDigest','leaseProtocolVersion'] as const
 
 export function aiApprovalId(value: unknown): string {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
@@ -28,7 +28,8 @@ function argumentsObject(value: unknown): Record<string,string> {
 export function sameAIApprovalBinding(before: AIRecord, after: AIRecord): boolean {
   try {
     const args = (value: unknown) => Object.entries(argumentsObject(value)).sort(([a],[b]) => a.localeCompare(b))
-    return bindingFields.every(key => before[key] === after[key]) && JSON.stringify(args(before.arguments)) === JSON.stringify(args(after.arguments))
+    const refs = (record: AIRecord) => JSON.stringify(record.argumentRefs ?? [])
+    return refs(before) === refs(after) && bindingFields.every(key => before[key] === after[key]) && JSON.stringify(args(before.arguments)) === JSON.stringify(args(after.arguments))
   } catch { return false }
 }
 

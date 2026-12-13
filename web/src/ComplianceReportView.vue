@@ -190,11 +190,11 @@ onBeforeUnmount(() => {
     <p v-else-if="loading" class="empty-state" role="status">正在汇总检查结果…</p>
     <template v-else-if="report">
       <dl class="report-counts">
-        <div v-for="entry in counts" :key="entry.key"><dt>{{ entry.label }}</dt><dd>{{ report.counts[entry.key] }}</dd></div>
+        <div v-for="entry in counts" :key="entry.key" class="glass-spotlight" :data-count-key="entry.key"><dt>{{ entry.label }}</dt><dd>{{ (report.counts?.[entry.key] ?? 0).toLocaleString('zh-CN') }}</dd></div>
       </dl>
       <p class="report-timestamp">
-        {{ report.counts.templated }} 项关联模板 · {{ report.counts.evidence }} 条证据 · {{ report.counts.remediations }} 条整改 ·
-        {{ report.counts.retests }} 条复测 · {{ report.counts.reviews }} 次复核
+        {{ (report.counts?.templated ?? 0).toLocaleString('zh-CN') }} 项关联模板 · {{ (report.counts?.evidence ?? 0).toLocaleString('zh-CN') }} 条证据 · {{ (report.counts?.remediations ?? 0).toLocaleString('zh-CN') }} 条整改 ·
+        {{ (report.counts?.retests ?? 0).toLocaleString('zh-CN') }} 条复测 · {{ (report.counts?.reviews ?? 0).toLocaleString('zh-CN') }} 次复核
       </p>
       <p class="report-timestamp">
         生成于 <time :datetime="report.generatedAt">{{ formatDate(report.generatedAt) }}</time>。
@@ -236,7 +236,7 @@ onBeforeUnmount(() => {
   <section v-if="report?.operations" class="panel report-results" aria-labelledby="report-operations-title" :class="{'report-chapter-active':activeSection==='report-operations-title'}">
     <div class="panel-heading"><div><h2 id="report-operations-title">关联安全运营与处置回执</h2><p>{{report.operations.scope}}</p></div><span>{{formatDate(report.operations.capturedAt)}}</span></div>
     <article v-for="action in report.operations.controls" :key="action.id"><h3><a class="table-link" :href="relatedHref('operations/'+action.id, report.scope.activityId, report.scope.activity?.assetId)">处置 #{{action.id}}</a> · {{controlKindLabels[action.kind]}} · {{controlStatusLabels[action.status]||action.status}}</h3><p>检查 #{{action.checkId}} · 修订 v{{action.revision}} · 申请人 {{action.actor}} · 审批人 {{action.approvedBy||'尚未审批'}} · 到期 {{formatDate(action.expiresAt)}}</p><p>{{action.spec.service}} {{action.spec.method}} {{action.spec.route}}<span v-if="action.spec.database">{{action.spec.database}} / {{action.spec.schema}} / {{action.spec.table}} / {{action.spec.role}}</span></p><p>{{action.reason}}</p><p v-if="action.result">执行回执：{{controlResultLabel(action.result.code)}} · {{action.result.success?'来源报告成功':'来源报告失败'}} · {{formatDate(action.result.observedAt)}}</p><ul v-if="action.events?.length"><li v-for="(event,index) in action.events" :key="index">{{controlEventLabels[event.action]||event.action}} · {{event.actor}} · {{formatDate(event.createdAt)}} · {{event.note}}</li></ul></article>
-    <div v-if="report.operations.securityEvents.length" class="table-scroll" role="region" tabindex="0" aria-label="报告采用的安全事件"><table class="data-table"><thead><tr><th scope="col">关联检查 / 来源</th><th scope="col">类别 / 规则</th><th scope="col">来源结果</th><th scope="col">来源窗口统计</th></tr></thead><tbody><tr v-for="event in report.operations.securityEvents" :key="event.id"><td><a class="table-link" :href="relatedHref('checks/'+event.checkId, report.scope.activityId, report.scope.activity?.assetId)">检查 #{{event.checkId}}</a> · {{event.source}}</td><td>{{securityEventCategoryLabels[event.category]||event.category}} · {{securityEventRuleLabel(event.rule)}} · {{operationsSeverityLabels[event.severity]||event.severity}}</td><td>{{securityEventOutcomeLabels[event.outcome]||event.outcome}} · {{formatDate(event.observedAt)}}</td><td>{{event.count}} 次 / {{event.windowSeconds}} 秒（来源统计口径）</td></tr></tbody></table></div>
+    <div v-if="report.operations.securityEvents.length" class="table-scroll" role="region" tabindex="0" aria-label="报告采用的安全事件"><table class="data-table report-events-table"><thead><tr><th scope="col">关联检查 / 来源</th><th scope="col">类别 / 规则</th><th scope="col">来源结果</th><th scope="col" class="table-number">来源窗口统计</th></tr></thead><tbody><tr v-for="event in report.operations.securityEvents" :key="event.id"><th scope="row"><a class="table-link" :href="relatedHref('checks/'+event.checkId, report.scope.activityId, report.scope.activity?.assetId)">检查 #{{event.checkId}}</a> · {{event.source}}</th><td>{{securityEventCategoryLabels[event.category]||event.category}} · {{securityEventRuleLabel(event.rule)}} · {{operationsSeverityLabels[event.severity]||event.severity}}</td><td>{{securityEventOutcomeLabels[event.outcome]||event.outcome}} · {{formatDate(event.observedAt)}}</td><td class="table-number">{{event.count.toLocaleString('zh-CN')}} 次 / {{event.windowSeconds.toLocaleString('zh-CN')}} 秒（来源统计口径）</td></tr></tbody></table></div>
   </section>
 
   <section v-if="reportChecks.some(entry=>entry.runtimeFinding?.detection)" class="panel report-results" aria-labelledby="report-runtime-facts-title" :class="{'report-chapter-active':activeSection==='report-runtime-facts-title'}">
@@ -248,20 +248,20 @@ onBeforeUnmount(() => {
     <div class="panel-heading">
       <div><h2 id="report-results-title">检查明细</h2><p>打开检查查看实际证据、整改和复测记录。</p></div>
     </div>
-    <div v-if="report.checks.length" class="table-scroll" role="region" tabindex="0" aria-labelledby="report-results-title">
+    <div v-if="report.checks.length" class="table-scroll" role="region" tabindex="0" aria-label="报告结果明细表">
       <table class="data-table check-table report-table">
         <thead>
-          <tr><th scope="col">检查与资产</th><th scope="col">状态</th><th scope="col">证据数</th><th scope="col">最近复核</th></tr>
+          <tr><th scope="col">检查与资产</th><th scope="col">状态</th><th scope="col" class="table-number">证据数</th><th scope="col">最近复核</th></tr>
         </thead>
         <tbody>
           <tr v-for="entry in reportChecks" :key="entry.check.id">
             <th scope="row">
-              <a class="table-link" :href="relatedHref('checks/' + entry.check.id, report.scope.activityId, report.scope.activity?.assetId)">{{ entry.check.template?.item.title || entry.check.requirement.title }}</a>
-              <span class="table-secondary">{{ entry.check.requirement.code }} · {{ entry.check.assetName }}</span>
+              <a class="table-link" :href="relatedHref('checks/' + entry.check.id, report.scope.activityId, report.scope.activity?.assetId)">{{ entry.check.template?.item?.title || entry.check.requirement?.title || '安全检查 #' + entry.check.id }}</a>
+              <span class="table-secondary">{{ entry.check.requirement?.code || '—' }} · {{ entry.check.assetName }}</span>
               <span v-if="entry.check.template" class="table-secondary">{{ entry.check.template.title }} · 版本 {{ entry.check.template.version }}</span>
             </th>
             <td>
-              <span class="badge status" :class="'status-' + entry.check.status">{{ checkStatusLabels[entry.check.status] }}</span>
+              <span class="badge status" :class="'status-' + entry.check.status">{{ checkStatusLabels[entry.check.status] || entry.check.status || '待核验' }}</span>
               <template v-if="entry.evaluation?.assessment">
                 <span class="table-secondary">自动检查 · {{ postgresAssessmentLabels[entry.evaluation.assessment] }}</span>
                 <span v-if="entry.evaluation.assessmentReasons?.length" class="table-secondary">
@@ -269,11 +269,11 @@ onBeforeUnmount(() => {
                 </span>
               </template>
             </td>
-            <td>
-              {{ entry.evidence.length }}
+            <td class="table-number">
+              {{ entry.evidence.length.toLocaleString('zh-CN') }}
               <template v-if="entry.postgresEvidence">
                 <span class="table-secondary">PostgreSQL 自动采集</span>
-                <span class="table-secondary">{{ entry.postgresEvidence.columnCount }} 个字段 · {{ entry.postgresEvidence.sensitiveCandidateCount }} 个疑似敏感</span>
+                <span class="table-secondary">{{ entry.postgresEvidence.columnCount.toLocaleString('zh-CN') }} 个字段 · {{ entry.postgresEvidence.sensitiveCandidateCount.toLocaleString('zh-CN') }} 个疑似敏感</span>
                 <span class="table-secondary">{{ postgresPublicSelect(entry.postgresEvidence.publicSelect, entry.postgresEvidence.publicSelectColumnCount) }}</span>
               </template>
               <span v-if="entry.classification?.revision" class="table-secondary">
@@ -304,8 +304,8 @@ onBeforeUnmount(() => {
         <dl class="report-context">
           <div><dt>工作区</dt><dd>{{ workspace.name }}</dd></div>
           <div><dt>处理活动</dt><dd>{{ report ? report.scope.activityName || '活动 #'+report.scope.activityId : loading ? '正在读取' : '未取得记录' }}</dd></div>
-          <div v-if="report"><dt>活动编号</dt><dd>#{{ report.scope.activityId }}</dd></div>
-          <div v-if="report?.scope.activity?.assetId"><dt>关联资产</dt><dd>#{{ report.scope.activity.assetId }}</dd></div>
+          <div v-if="report"><dt>活动编号</dt><dd class="mono">#{{ report.scope.activityId }}</dd></div>
+          <div v-if="report?.scope.activity?.assetId"><dt>关联资产</dt><dd class="mono">#{{ report.scope.activity.assetId }}</dd></div>
           <div v-if="report"><dt>生成时间</dt><dd>{{ formatDate(report.generatedAt) }}</dd></div>
         </dl>
       </section>
@@ -321,31 +321,130 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .report-classification-snapshot { min-width: 0; }
-.report-classification-snapshot > summary { min-height: 2.5rem; padding-block: .5rem; cursor: pointer; }
+.report-classification-snapshot > summary { cursor: pointer; }
 .report-classification-snapshot[open] { min-width: min(37rem, 100%); }
 .report-closure-links { display: grid; gap: 6px; margin-block: 10px 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
 .report-closure-links a { color: var(--accent); }
 
-.report-workbench{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:16px;align-items:start}.report-contents{display:grid;padding:16px 0;position:sticky;top:16px;gap:4px}.report-contents>strong{padding:0 16px 12px;font-size:13px}.report-contents button{border:0;background:none;color:var(--accent);padding:12px 16px;text-align:left;font-size:12px;border-left:2px solid transparent}.report-contents button:hover,.report-contents button:focus-visible{background:var(--accent-soft);border-left-color:var(--accent)}.report-document{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:26px}.report-document-header{padding-bottom:20px;border-bottom:1px solid var(--line);margin-bottom:12px}.report-document-header h2{font-size:22px}.report-document-header p{font-size:12px;color:var(--secondary);margin-top:10px}.report-document>.panel{border:0;border-radius:0;margin:0 0 20px!important;box-shadow:none;background:transparent;overflow:visible}.report-document .panel-heading{padding:18px 0 12px!important;min-height:0;border-bottom:1px solid var(--line)}.report-document .panel-heading h2{font-size:16px}.report-document .panel-heading p{font-size:12px}.report-document .report-results article{border:1px solid var(--line);border-radius:8px;padding:14px;margin:13px 0;font-size:12px}.report-document .report-results article h3{font-size:12px}.report-document .report-results>p,.report-document .report-results>ul{font-size:12px;padding:10px 0}.report-document .table-scroll{max-width:100%;min-width:0}.report-document .data-table{min-width:0!important;font-size:12px!important}.report-document .data-table :is(th,td){padding:11px 10px!important;overflow-wrap:anywhere}.report-document .report-counts{gap:12px;padding:14px 0}.report-document .report-counts dd{font-size:22px}.report-document .filter-bar{padding:12px 0!important;border-bottom:1px solid var(--line);background:transparent;flex-wrap:wrap}.report-document .filter-bar select{max-width:100%;min-width:0}.report-context{margin:0;padding:8px 18px;font-size:12px}.report-context>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--line);padding:11px 0}.report-context dt{color:var(--secondary)}.report-context dd{margin:0;overflow-wrap:anywhere}.report-actions-rail{position:sticky;top:16px;display:grid;gap:16px}.report-export-actions{padding:18px;display:grid;gap:12px}.report-export-actions .button{width:100%}.report-scope-note{font-size:12px;color:var(--secondary);background:var(--surface-subtle);border:1px solid var(--line);border-radius:6px;padding:12px;margin:15px}.report-print-brand,.report-print-footer{display:none}.report-document [id]{scroll-margin-top:20px}@media(max-width:1320px){.report-workbench{grid-template-columns:145px minmax(0,1fr) 225px;gap:14px}.report-document{padding:20px}.report-contents button{padding:11px 12px}}
-@media print{@page{size:A4;margin:19mm 12mm 18mm}.report-contents,.report-actions-rail,.page-header,.back-link,.report-document .filter-bar,.report-workbench .button{display:none!important}:global(.app-shell){display:block!important}:global(.app-shell .sidebar),:global(.topbar),:global(.skip-link){display:none!important}:global(.main-content){padding:0!important;width:auto!important;max-width:none!important}:global(body){background:white!important;color:#15233d!important}.report-workbench{display:block}.report-document{border:0;padding:0;border-radius:0}.report-document .table-scroll{overflow:visible}.report-document .data-table{font-size:9pt!important}.report-document .data-table :is(td,th){padding:7px 6px!important}.report-document .panel,.report-document article{break-inside:auto}.report-document article,.report-document tr{break-inside:avoid}.report-print-brand{display:block;margin-bottom:24px}.report-print-brand :deep(.brand){color:#15233d!important}.report-print-brand :deep(.brand small){color:#15233d!important}.report-print-footer{display:block;border-top:1px solid #dce5f0;padding-top:12px;font-size:9px;color:#64748d}.report-document .report-classification-snapshot[open]{min-width:0}.report-document .report-counts{display:flex;flex-wrap:wrap}.report-document .report-counts>div{flex:1;min-width:70px}thead{display:table-header-group}}
-</style>
-
-<style scoped>.report-workbench{grid-template-columns:215px minmax(0,1fr) 290px;gap:16px}.report-contents{padding:16px 10px;gap:7px}.report-contents>strong{display:flex;align-items:center;gap:10px;padding:0 6px 15px;font-size:17px;border-bottom:1px solid var(--line)}.report-contents button{display:flex;align-items:flex-start;gap:10px;border:1px solid transparent;border-bottom-color:var(--line);border-radius:5px;padding:14px 8px;color:var(--ink);font-size:13px;line-height:1.7}.report-contents button.active{background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:700}.report-contents button.active .icon{color:currentColor}.report-contents .icon{flex:none;color:var(--accent);width:20px;height:20px}.report-document{padding:22px;border-radius:4px;box-shadow:0 8px 22px rgb(0 0 0 / 12%);min-height:560px}.report-document-header{margin-bottom:10px;padding-bottom:18px}.report-document-header h2{font-size:24px;line-height:1.5}.report-document-header .report-print-brand{display:block;margin-bottom:14px}.report-document-header .report-print-brand :deep(.brand){color:var(--ink)}.report-document-header .report-print-brand :deep(.brand small){color:var(--secondary)}.report-document-header .report-print-brand :deep(.brand img){width:32px;height:32px}.report-document>.panel:not(.report-chapter-active){display:none}.report-document>.report-chapter-active{display:block;min-height:330px}.report-document .report-counts{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;padding:0;margin:18px 0}.report-document .report-counts>div{flex:1;min-width:95px;padding:12px 10px;background:var(--surface-subtle);border-right:1px solid var(--line)}.report-document .report-counts dt{font-size:12px}.report-document .report-counts dd{font-size:23px;margin-top:7px}.report-adoption-inspector .panel-heading h2{display:flex;align-items:center;gap:10px;font-size:18px}.report-adoption-kind{display:flex;border-radius:6px;overflow:hidden;margin:16px 15px 5px;background:var(--surface-subtle);font-size:12px;text-align:center}.report-adoption-kind>*{flex:1;padding:9px 5px}.report-adoption-kind strong{background:var(--accent-soft);color:var(--accent)}.report-adoption-inspector .report-context{font-size:13px;padding:4px 16px}.report-adoption-inspector .report-context>div{grid-template-columns:75px minmax(0,1fr);gap:10px}.report-actions-rail{position:static}.report-export-actions{gap:9px;padding:16px}.report-document .panel-heading h2{font-size:19px}@media(max-width:1350px){.report-workbench{grid-template-columns:175px minmax(0,1fr) 250px;gap:13px}.report-document{padding:18px}.report-document-header h2{font-size:21px}}@media(max-width:1050px){.report-workbench{grid-template-columns:175px minmax(0,1fr)}.report-actions-rail{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));display:grid}.report-adoption-inspector{grid-row:span 2}}@media(max-width:720px){.report-workbench{grid-template-columns:1fr}.report-contents{position:static;display:flex;flex-wrap:wrap}.report-contents>strong{display:none}.report-contents button{flex:1 1 145px;min-width:0;min-height:44px;align-items:center}.report-actions-rail{grid-template-columns:1fr}.report-adoption-inspector{grid-row:auto}}@media print{.report-document>.panel:not(.report-chapter-active){display:block!important}.report-document>.report-chapter-active{min-height:0}.report-document{min-height:0;box-shadow:none}}
-</style>
-
-<style scoped>
-@media screen {
-  .report-document .report-document-header h2,
-  .report-document .panel-heading h2 { font-size: var(--type-section-title); }
-  .report-document .panel-heading p { font-size: var(--type-meta); }
-  .report-document .report-results article h3 { font-size: var(--type-card-title); }
+.report-workbench { display: grid; grid-template-columns: 215px minmax(0, 1fr) 285px; gap: 16px; align-items: start; }
+.report-workbench > * { min-width: 0; }
+.report-contents { display: grid; padding: 16px 10px; gap: 6px; position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; border-radius: var(--radius); }
+.report-contents > strong { display: flex; align-items: center; gap: 10px; padding: 0 8px 14px; font-size: 16px; border-bottom: 1px solid var(--line); }
+.report-contents button { display: flex; align-items: flex-start; gap: 10px; border: 1px solid transparent; border-radius: 10px; background: none; padding: 10px 12px; text-align: left; color: var(--ink); font-size: 13px; line-height: 1.5; cursor: pointer; transition: background-color 160ms var(--ease-apple), color 160ms var(--ease-apple), border-color 160ms var(--ease-apple); }
+.report-contents button:hover, .report-contents button:focus-visible { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.report-contents button.active { background: linear-gradient(180deg, color-mix(in srgb, var(--primary) 88%, #ffffff), var(--primary)); border-color: color-mix(in srgb, var(--primary) 75%, #ffffff); color: var(--primary-ink); font-weight: 700; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 14px -4px color-mix(in srgb, var(--primary) 55%, transparent); }
+.report-contents button.active .icon { color: currentColor; }
+.report-contents .icon { flex: none; color: var(--accent); width: 20px; height: 20px; }
+.report-document { min-width: 0; padding: 26px 28px; border: 1px solid var(--card-border); border-radius: var(--radius-lg); background: var(--surface-solid); box-shadow: var(--card-specular), var(--card-shadow); min-height: 540px; }
+.report-document [id] { scroll-margin-top: 20px; }
+.report-document-header { margin-bottom: 10px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.report-document-header h2 { font-size: var(--type-section-title); line-height: 1.4; }
+.report-document-header p { font-size: var(--type-meta); color: var(--secondary); margin-top: 8px; max-width: 65ch; }
+.report-document-header .report-print-brand { display: block; margin-bottom: 14px; }
+.report-document-header .report-print-brand :deep(.brand) { color: var(--ink); }
+.report-document-header .report-print-brand :deep(.brand small) { color: var(--secondary); }
+.report-document-header .report-print-brand :deep(.brand img) { width: 32px; height: 32px; }
+.report-document > .panel { border: 0; border-radius: 0; margin: 0 0 20px; box-shadow: none; background: transparent; overflow: visible; }
+.report-document > .panel:not(.report-chapter-active) { display: none; }
+.report-document > .report-chapter-active { display: block; min-height: 320px; }
+.report-document .panel-heading { padding: 16px 0 12px; min-height: 0; border-bottom: 1px solid var(--line); }
+.report-document .panel-heading h2 { font-size: var(--type-section-title); }
+.report-document .panel-heading p { font-size: var(--type-meta); }
+.report-document .report-results article {
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-subtle) 42%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  padding: 15px 16px;
+  margin: 13px 0;
+  font-size: var(--type-meta);
+  transition: border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
 }
+.report-document .report-results article:hover {
+  border-color: var(--spot-border);
+  box-shadow: var(--card-specular), var(--card-shadow);
+}
+.report-document .report-results article h3 { font-size: var(--type-card-title); }
+.report-document .report-results > p, .report-document .report-results > ul { font-size: var(--type-meta); padding: 10px 0; max-width: 65ch; }
+.report-document .table-scroll { max-width: 100%; min-width: 0; }
+.report-document .data-table :is(th, td) { overflow-wrap: anywhere; }
+.report-events-table { min-width: 620px; table-layout: fixed; }
+.report-events-table thead th:nth-child(1) { width: 24%; }
+.report-events-table thead th:nth-child(2) { width: 28%; }
+.report-events-table thead th:nth-child(3) { width: 26%; }
+.report-events-table thead th:nth-child(4) { width: 22%; }
+.report-table { min-width: 620px; table-layout: fixed; }
+.report-table thead th:nth-child(1) { width: 38%; }
+.report-table thead th:nth-child(2) { width: 20%; }
+.report-table thead th:nth-child(3) { width: 22%; }
+.report-table thead th:nth-child(4) { width: 20%; }
+.report-document .report-counts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; border: 0; background: transparent; padding: 0; margin: 18px 0; }
+.report-document .report-counts > div {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+}
+.report-document .report-counts > div[data-count-key="inReview"] { background: linear-gradient(90deg, var(--violet), color-mix(in srgb, var(--violet) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid)); }
+.report-document .report-counts > div[data-count-key="needsWork"] { background: linear-gradient(90deg, var(--warning), color-mix(in srgb, var(--warning) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid)); }
+.report-document .report-counts > div[data-count-key="verified"] { background: linear-gradient(90deg, var(--teal), color-mix(in srgb, var(--teal) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid)); }
+.report-document .report-counts > div[data-count-key="verified"] dd { color: var(--teal); }
+.report-document .report-counts > div[data-count-key="needsWork"] dd { color: var(--warning); }
+.report-document .report-counts dt { font-size: var(--type-caption); }
+.report-document .report-counts dd { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 6px; }
+.report-document .filter-bar { padding: 12px 0; border-bottom: 1px solid var(--line); background: transparent; flex-wrap: wrap; }
+.report-document .filter-bar select { max-width: 100%; min-width: 0; }
+.report-adoption-inspector .panel-heading h2 { display: flex; align-items: center; gap: 10px; font-size: var(--type-card-title); }
+.report-context { margin: 0; padding: 6px 16px; font-size: 13px; }
+.report-context > div { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 10px; border-bottom: 1px solid var(--line); padding: 10px 0; }
+.report-context dt { color: var(--secondary); }
+.report-context dd { margin: 0; overflow-wrap: anywhere; }
+.report-actions-rail { position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; display: grid; gap: 16px; }
+.report-export-actions { padding: 16px; display: grid; gap: 10px; }
+.report-export-actions .button { width: 100%; }
+.report-scope-note { font-size: var(--type-caption); color: var(--secondary); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 15px; }
+.report-print-brand, .report-print-footer { display: none; }
+
+@media (max-width: 1360px) {
+  .report-workbench { grid-template-columns: 185px minmax(0, 1fr); }
+  .report-actions-rail { grid-column: 2; position: static; max-height: none; overflow: visible; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-document .report-counts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .report-workbench { grid-template-columns: minmax(0, 1fr); }
+  .report-contents { position: static; max-height: none; overflow: visible; display: flex; flex-wrap: wrap; }
+  .report-contents > strong { display: none; }
+  .report-contents button { flex: 1 1 145px; min-width: 0; min-height: 44px; align-items: center; }
+  .report-actions-rail { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
+  .report-document { padding: 18px; }
+}
+@media (max-width: 640px) {
+  .report-document .report-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media print {
+  @page { size: A4; margin: 19mm 12mm 18mm; }
+  .report-contents, .report-actions-rail, .page-header, .back-link, .report-document .filter-bar, .report-workbench .button { display: none !important; }
+  :global(.app-shell) { display: block !important; }
+  :global(.app-shell .sidebar), :global(.topbar), :global(.skip-link) { display: none !important; }
+  :global(.main-content) { padding: 0 !important; width: auto !important; max-width: none !important; }
+  :global(body) { background: white !important; color: #15233d !important; }
   .report-workbench {
+    display: block;
     color-scheme: light;
     --paper: #fff;
     --surface: #fff;
+    --surface-solid: #fff;
     --surface-subtle: #f3f6fa;
+    --card-border: #cdd7e3;
+    --card-specular: none;
+    --card-shadow: none;
     --ink: #15233d;
     --secondary: #43566e;
     --muted: #43566e;
@@ -370,5 +469,22 @@ onBeforeUnmount(() => {
     color: var(--ink);
     background: var(--paper);
   }
+  .report-document { border: 0; padding: 0; border-radius: 0; min-height: 0; background: #fff !important; box-shadow: none !important; }
+  .report-document .report-results article,
+  .report-document .report-counts > div { background: #fff !important; box-shadow: none !important; }
+  .report-document > .panel:not(.report-chapter-active) { display: block !important; }
+  .report-document > .report-chapter-active { min-height: 0; }
+  .report-document .table-scroll { overflow: visible; }
+  .report-document .data-table { min-width: 0 !important; font-size: 9pt !important; }
+  .report-document .data-table :is(td, th) { padding: 7px 6px !important; }
+  .report-document .panel, .report-document article { break-inside: auto; }
+  .report-document article, .report-document tr { break-inside: avoid; }
+  .report-print-brand { display: block; margin-bottom: 24px; }
+  .report-print-brand :deep(.brand), .report-print-brand :deep(.brand small) { color: #15233d !important; }
+  .report-print-footer { display: block; border-top: 1px solid #dce5f0; padding-top: 12px; font-size: 10pt; color: #64748d; }
+  .report-document .report-classification-snapshot[open] { min-width: 0; }
+  .report-document .report-counts { display: flex; flex-wrap: wrap; }
+  .report-document .report-counts > div { flex: 1; min-width: 70px; }
+  thead { display: table-header-group; }
 }
 </style>

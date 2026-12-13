@@ -266,22 +266,43 @@ onBeforeUnmount(() => {
         :previous-disabled="disabled || loading || Boolean(saving) || Boolean(needsReadback) || !previousCursors.length"
         :next-disabled="disabled || loading || Boolean(saving) || Boolean(needsReadback) || !page.hasMore"
         @previous="previousPage" @next="nextPage">
-        <strong>第 {{ previousCursors.length+1 }} 页</strong> · 本页 {{ page.events.length }} 条回执
+        <strong>第 {{ previousCursors.length+1 }} 页</strong> · 本页 {{ page.events.length.toLocaleString('zh-CN') }} 条回执
       </PaginationBar>
     </div>
   </details>
 </template>
 
 <style scoped>
-.runtime-check-evidence { border-block: 1px solid var(--line); }
-.runtime-check-evidence summary { min-height: 44px; padding: 12px 0; font-weight: 600; cursor: pointer; }
-.runtime-check-body { display: grid; gap: 8px; padding-bottom: 12px; overflow-wrap: anywhere; }
+.runtime-check-evidence {
+  margin: 12px 0;
+  padding: 0 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 45%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+}
+.runtime-check-evidence summary { min-height: 44px; padding: 12px 0; font-weight: 600; color: var(--accent); cursor: pointer; transition: color 160ms var(--ease-apple); }
+.runtime-check-evidence summary:hover { color: var(--ink); }
+.runtime-check-evidence[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.runtime-check-body { display: grid; gap: 8px; padding-bottom: 14px; overflow-wrap: anywhere; }
 .runtime-check-body p, .runtime-check-list { margin: 0; }
 .runtime-check-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.runtime-check-list { list-style: none; padding: 0; }
-.runtime-check-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.runtime-check-list { list-style: none; padding: 0; display: grid; gap: 10px; }
+.runtime-check-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-subtle) 62%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  transition: border-color 160ms var(--ease-apple), box-shadow 160ms var(--ease-apple);
+}
+.runtime-check-list li:hover { border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow); }
 .runtime-check-facts { min-width: 0; overflow-wrap: anywhere; }
-.runtime-check-body .button { min-height: 44px; }
+.runtime-check-body .button { min-height: var(--control-height, 38px); }
 @media (max-width: 600px) {
   .runtime-check-list li { grid-template-columns: minmax(0, 1fr); }
   .runtime-check-list .button { justify-self: start; }

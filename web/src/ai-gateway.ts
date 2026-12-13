@@ -7,7 +7,7 @@ export interface GatewayGroupRole {externalId:string;role:GatewayRole}
 export type GatewayIdentityDraft=Omit<GatewayIdentity,'hasScimToken'|'updatedAt'|'groupRoles'>
 export const gatewayRoleLabels:Record<GatewayRole,string>={viewer:'查看人',operator:'经办人',reviewer:'复核人'}
 export function gatewayIdentityDraft(value:GatewayIdentity):GatewayIdentityDraft {
-  return {revision:value.revision,enabled:value.enabled,issuer:value.issuer,clientId:value.clientId,clientSecretRef:value.clientSecretRef,scimEnabled:value.scimEnabled,defaultRole:value.defaultRole}
+  return {revision:value.revision,enabled:value.enabled,issuer:value.issuer,clientId:value.clientId,clientSecretRef:value.clientSecretRef,scimEnabled:value.scimEnabled,defaultRole:value.defaultRole || 'viewer'}
 }
 export function gatewayIdentityPayload(draft:GatewayIdentityDraft,groups:GatewayGroupRole[]) {
   const roles=Object.keys(gatewayRoleLabels)
@@ -35,7 +35,8 @@ export function gatewayPublicURLs(origin:string,slug:string) {
   return {login:`${prefix}/api/v1/identity/${encodeURIComponent(slug)}/oidc/start`,callback:`${prefix}/api/v1/identity/${encodeURIComponent(slug)}/oidc/callback`,scim:`${prefix}/scim/v2/${encodeURIComponent(slug)}`}
 }
 export interface GatewayCachePolicy {enabled:boolean;ttlSeconds:number;maxEntries:number;maxBytes:number;keyRef:string;keyVersion:string}
-export interface GatewayApplication {id:string;name:string;enabled:boolean;allowRag:boolean;requireTask?:boolean;principalId:string;modelIds:string[];toolIds:string[];budgetMicros:number;requestsPerMinute:number;tokensPerMinute:number;cachePolicy?:GatewayCachePolicy}
+export type GatewayQuotaMode = 'rate_only' | 'budget_and_rate'
+export interface GatewayApplication {id:string;name:string;enabled:boolean;allowRag:boolean;requireTask?:boolean;principalId:string;modelIds:string[];toolIds:string[];quotaMode?:GatewayQuotaMode;budgetMicros:number;requestsPerMinute:number;tokensPerMinute:number;cachePolicy?:GatewayCachePolicy}
 export interface GatewayProvider {id:string;name:string;provider:string;modelId:string;upstreamModel:string;region:string;responseFormat:string;endpointRef:string;secretRef:string;enabled:boolean;inputMicrosPerMillion:number;outputMicrosPerMillion:number;fallbackModelIds?:string[]}
 export interface GatewayConfiguration {revision:number;enabled:boolean;catalogDigest:string;applications:GatewayApplication[];providers:GatewayProvider[]}
 export interface GatewayCredential {id:number;applicationId:string;name:string;prefix:string;enabled:boolean;createdAt:string;expiresAt?:string;workloadBindingId?:number;workloadBindingRevision?:number;revokedAt?:string;revocationReason?:string}
@@ -56,7 +57,7 @@ export const gatewayCapabilities=[
   {id:'streaming_strict_hold',label:'流式安全缓冲',boundary:'strict_hold：完整接收、检查及重新授权后回放；不承诺首令牌低延迟。'},
   {id:'multimodal_projection',label:'多模态媒体检查',boundary:'仅支持已配置的 PNG/JPEG 与受限 WAV；实际 OCR/ASR 成功且策略通过后才外发。'},
   {id:'encrypted_exact_cache',label:'应用隔离加密缓存',boundary:'仅按明确应用策略缓存精确请求；命中仍需检查授权与策略。'},
-  {id:'governed_fallback',label:'逐目的端受控回退',boundary:'按已保存顺序尝试；每个目的端独立核对可信目录、授权、地域与预算。'},
+  {id:'governed_fallback',label:'逐目的端受控回退',boundary:'按已保存顺序尝试，每个目的端独立核对可信目录、授权、地域和适用额度。'},
   {id:'task_scope_and_kill',label:'任务范围与中止约束',boundary:'任务、精确工具动作/目标、祖先中止与跨节点步数/预算均需真实请求验证。节点上报不代表执行效果已验收。'},
   {id:'source_document_binding',label:'实际资料来源绑定',boundary:'只代表节点配置了资料来源；源 ACL、正文摘要、租约与撤权需在各实际链路核对。'},
 ]
@@ -92,7 +93,7 @@ function gatewayCachePayload(value?:GatewayCachePolicy):GatewayCachePolicy {
   return policy
 }
 export function gatewayApplicationDraft(value:GatewayApplication):GatewayApplicationDraft {
-  return {id:value.id,name:value.name,enabled:value.enabled,allowRag:value.allowRag,requireTask:value.requireTask ?? false,principalId:value.principalId,modelIdsText:(value.modelIds || []).join(', '),toolIdsText:(value.toolIds || []).join(', '),budgetUSD:gatewayDollars(value.budgetMicros),requestsPerMinute:value.requestsPerMinute,tokensPerMinute:value.tokensPerMinute,cachePolicy:gatewayCachePolicy(value.cachePolicy)}
+  return {id:value.id,name:value.name,enabled:value.enabled,allowRag:value.allowRag,requireTask:value.requireTask ?? false,principalId:value.principalId,modelIdsText:(value.modelIds || []).join(', '),toolIdsText:(value.toolIds || []).join(', '),quotaMode:value.quotaMode,budgetUSD:gatewayDollars(value.budgetMicros),requestsPerMinute:value.requestsPerMinute,tokensPerMinute:value.tokensPerMinute,cachePolicy:gatewayCachePolicy(value.cachePolicy)}
 }
 export function gatewayProviderDraft(value:GatewayProvider):GatewayProviderDraft {
   return {id:value.id,name:value.name,provider:value.provider,modelId:value.modelId,upstreamModel:value.upstreamModel,region:value.region,responseFormat:value.responseFormat,endpointRef:value.endpointRef,secretRef:value.secretRef,enabled:value.enabled,inputUSDPerMillion:gatewayDollars(value.inputMicrosPerMillion),outputUSDPerMillion:gatewayDollars(value.outputMicrosPerMillion),fallbackModelIds:[...(value.fallbackModelIds || [])]}
@@ -111,18 +112,19 @@ export function gatewayConfigurationPayload(expectedRevision:number,enabled:bool
     if(!gatewayRuntimeID.test(app.id) || !gatewayRuntimeID.test(app.principalId) || !app.name.trim() || Array.from(app.name.trim()).length>128 || /\p{Cc}/u.test(app.name) || seenApplications.has(app.id))throw new Error('应用及主体需要有效标识，应用名称为 1—128 字，应用标识不能重复。')
     seenApplications.add(app.id)
     if(!Number.isSafeInteger(app.requestsPerMinute) || app.requestsPerMinute<0 || app.requestsPerMinute>1000000 || !Number.isSafeInteger(app.tokensPerMinute) || app.tokensPerMinute<0 || app.tokensPerMinute>1000000000)throw new Error('RPM 应为 0—1000000、TPM 为 0—1000000000 的整数；0 表示拒绝调用。')
-    const budgetMicros=gatewayMicros(app.budgetUSD)
+    if(app.quotaMode!==undefined && app.quotaMode!=='rate_only' && app.quotaMode!=='budget_and_rate')throw new Error('应用额度模式无效。')
+    const budgetMicros=gatewayMicros(app.quotaMode==='rate_only' ? app.budgetUSD.trim() || '0' : app.budgetUSD)
     if(app.requireTask!==undefined && typeof app.requireTask!=='boolean')throw new Error('应用强制任务约束应为布尔值。')
     if(budgetMicros>9000000000000000)throw new Error('应用累计额度超过服务端允许范围。')
-    return {id:app.id,name:app.name.trim(),enabled:app.enabled,allowRag:app.allowRag,requireTask:app.requireTask ?? false,principalId:app.principalId,modelIds:gatewayIDs(app.modelIdsText),toolIds:gatewayIDs(app.toolIdsText),budgetMicros,requestsPerMinute:app.requestsPerMinute,tokensPerMinute:app.tokensPerMinute,cachePolicy:gatewayCachePayload(app.cachePolicy)}
+    return {id:app.id,name:app.name.trim(),enabled:app.enabled,allowRag:app.allowRag,requireTask:app.requireTask ?? false,principalId:app.principalId,modelIds:gatewayIDs(app.modelIdsText),toolIds:gatewayIDs(app.toolIdsText),quotaMode:app.quotaMode,budgetMicros,requestsPerMinute:app.requestsPerMinute,tokensPerMinute:app.tokensPerMinute,cachePolicy:gatewayCachePayload(app.cachePolicy)}
   })
   const providerValues=providers.map(provider=>{
     if(!gatewayProviderID.test(provider.id) || !gatewayRuntimeID.test(provider.modelId) || !gatewayRuntimeID.test(provider.provider) || !provider.name.trim() || Array.from(provider.name.trim()).length>128 || /\p{Cc}/u.test(provider.name) || !provider.upstreamModel.trim() || seenProviders.has(provider.id))throw new Error('提供方、逻辑模型及上游映射需要明确标识，名称为 1—128 字，提供方标识不能重复。')
     seenProviders.add(provider.id)
     if(!gatewayRuntimeID.test(provider.region) || provider.responseFormat!=='openai_chat')throw new Error('模型提供方需要明确地域，并采用严格 openai_chat 纯文本响应格式。')
     if(!gatewayReference.test(provider.endpointRef) || !gatewayReference.test(provider.secretRef))throw new Error('端点和密钥仅支持 env:SCARLET_GATEWAY_* 环境引用，不能填写 URL 或密钥正文。')
-    const inputMicrosPerMillion=gatewayMicros(provider.inputUSDPerMillion),outputMicrosPerMillion=gatewayMicros(provider.outputUSDPerMillion)
-    if(inputMicrosPerMillion>1000000000000 || outputMicrosPerMillion>1000000000000)throw new Error('提供方每百万令牌报价超过服务端允许范围。')
+    const inputMicrosPerMillion=gatewayMicros(provider.inputUSDPerMillion.trim() || '0'),outputMicrosPerMillion=gatewayMicros(provider.outputUSDPerMillion.trim() || '0')
+    if(inputMicrosPerMillion>1000000000000 || outputMicrosPerMillion>1000000000000)throw new Error('提供方每百万令牌预算参考费率超过服务端允许范围。')
     const fallbackModelIds=[...(provider.fallbackModelIds || [])]
     if(fallbackModelIds.length>3 || new Set(fallbackModelIds).size!==fallbackModelIds.length || fallbackModelIds.some(id=>!gatewayRuntimeID.test(id) || id===provider.modelId))throw new Error('回退列表最多 3 个唯一明确模型 ID，不能包含自身或通配符。')
     return {id:provider.id,name:provider.name.trim(),provider:provider.provider.trim(),modelId:provider.modelId,upstreamModel:provider.upstreamModel.trim(),region:provider.region,responseFormat:provider.responseFormat,endpointRef:provider.endpointRef,secretRef:provider.secretRef,enabled:provider.enabled,inputMicrosPerMillion,outputMicrosPerMillion,fallbackModelIds}

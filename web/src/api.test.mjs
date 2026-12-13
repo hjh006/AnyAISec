@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { ApiError, describeError, request, retryAfterSeconds } from './api.ts'
+import { ApiError, InputError, describeError, request, retryAfterSeconds } from './api.ts'
 
 test('rate limits retain bounded Retry-After and safe actionable text', () => {
   const now = Date.parse('2026-11-16T00:00:00Z')
@@ -41,4 +41,12 @@ test('write recovery distinguishes a lost result from a definite rejection and o
  assert.equal(mutationNeedsReadback(new Error('connection lost')),true)
  assert.equal(mutationNeedsReadback(new ApiError(409,'')),false)
  assert.equal(mutationNeedsReadback(new ApiError(409,''),true),true)
+})
+
+test('validation errors are actionable without exposing JSON input or internal exceptions', () => {
+  const text = '请选择经过核验的结果文件。'
+  assert.equal(describeError(new InputError(text)),text)
+  for (const error of [new Error('fixture-body'),new SyntaxError('fixture-body'),new TypeError('fixture-body')]) {
+    assert.doesNotMatch(describeError(error),/fixture-body/)
+  }
 })

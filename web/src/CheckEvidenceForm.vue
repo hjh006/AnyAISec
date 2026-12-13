@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ApiError, describeError, request } from './api'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { ApiError, describeError, mutationNeedsReadback, request } from './api'
+import { parseResultJSON, readFeishuManifest } from './result-fields'
 import { evidenceKindLabels } from './workflow'
 
 const props = defineProps<{
   apiUrl: string
   retest: boolean
+  disabled?: boolean
   automaticRetest?: boolean
   targetDigest?: string
 }>()
-const emit = defineEmits<{ saved: [message: string]; sessionExpired: [] }>()
+const emit = defineEmits<{ saved: [message: string]; pending: [value: boolean]; uncertain: [cause: unknown]; sessionExpired: [] }>()
+const active = new AbortController()
+onBeforeUnmount(() => active.abort())
 const selected = ref<'manual' | 'feishu'>('manual')
 const kind = ref<keyof typeof evidenceKindLabels>(
   props.retest ? (props.targetDigest || props.automaticRetest ? 'remediation' : 'retest') : 'observation',
@@ -17,30 +21,14 @@ const kind = ref<keyof typeof evidenceKindLabels>(
 const evidenceOptions = computed(() => props.automaticRetest
   ? { observation: evidenceKindLabels.observation, remediation: evidenceKindLabels.remediation }
   : evidenceKindLabels)
-const sourceSystem = ref('')
-const sourceRecord = ref('')
-const summary = ref('')
+const ticketRef = ref('')
+const ticketPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 const observedAt = ref(new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 19))
 const file = ref<File | null>(null)
 const errorMessage = ref('')
 const saving = ref(false)
+const locked = computed(() => saving.value || props.disabled)
 const maxFileBytes = 8 * 1024
-
-function readFeishuManifest(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const fields = ['version', 'targetDigest', 'observedAt', 'present', 'permission']
-  const entry = value as Record<string, unknown>
-  if (Object.keys(entry).some(key => !fields.includes(key)) || entry.version !== 1
-      || typeof entry.targetDigest !== 'string' || !/^[a-f0-9]{64}$/.test(entry.targetDigest)
-      || typeof entry.observedAt !== 'string' || !Number.isFinite(Date.parse(entry.observedAt))
-      || typeof entry.present !== 'boolean') return undefined
-  const allowedPermission = entry.permission === 'view' || entry.permission === 'edit' || entry.permission === 'full_access'
-  if (entry.present ? !allowedPermission : entry.permission !== undefined) return undefined
-  return {
-    version: 1, targetDigest: entry.targetDigest, observedAt: entry.observedAt,
-    present: entry.present, permission: entry.permission,
-  }
-}
 
 function changeMode() {
   errorMessage.value = ''
@@ -53,8 +41,9 @@ function selectFile(event: Event) {
 }
 
 async function save() {
-  if (saving.value) return
+  if (locked.value) return
   saving.value = true
+  emit('pending', true)
   errorMessage.value = ''
   let payload: unknown
   try {
@@ -65,7 +54,7 @@ async function save() {
       }
       let raw: unknown
       try {
-        raw = JSON.parse(await file.value.text())
+        raw = parseResultJSON(await file.value.text())
       } catch {
         errorMessage.value = '无法读取清单，请选择采集器生成的 JSON 文件。'
         return
@@ -90,21 +79,26 @@ async function save() {
         errorMessage.value = '请输入有效的北京时间。'
         return
       }
-      payload = {
-        kind: kind.value, sourceSystem: sourceSystem.value.trim(), sourceRecord: sourceRecord.value.trim(),
-        summary: summary.value.trim(), observedAt: time.toISOString(),
+      if (ticketRef.value && !(new RegExp('^' + ticketPattern + '$')).test(ticketRef.value)) {
+        errorMessage.value = '请填写客户工单系统生成的随机 UUID v4，或将该项留空。'
+        return
       }
+      payload = { kind: kind.value, observedAt: time.toISOString(), ticketRef: ticketRef.value || undefined }
     }
-    await request(props.apiUrl + (selected.value === 'feishu' ? '/feishu' : '/evidence'), {
-      method: 'POST',
+    if (active.signal.aborted) return
+    await request(props.apiUrl + (selected.value === 'feishu' ? '/feishu' : '/evidence/results'), {
+      method: 'POST', signal: active.signal,
       body: JSON.stringify(payload),
     })
     emit('saved', selected.value === 'feishu' ? '已登记飞书权限采集清单。' : '已登记证据。')
   } catch (error) {
+    if (active.signal.aborted) return
     if (error instanceof ApiError && error.status === 401) emit('sessionExpired')
+    else if (mutationNeedsReadback(error, true)) emit('uncertain', error)
     else errorMessage.value = describeError(error)
   } finally {
     saving.value = false
+    emit('pending', false)
   }
 }
 </script>
@@ -115,32 +109,27 @@ async function save() {
     <form class="evidence-form source-evidence-editor" @submit.prevent="save">
       <div v-if="targetDigest" class="field">
         <label for="check-evidence-method">证据来源</label>
-        <select id="check-evidence-method" v-model="selected" :disabled="saving" @change="changeMode">
+        <select id="check-evidence-method" v-model="selected" :disabled="locked" @change="changeMode">
           <option value="manual">手工登记</option>
           <option value="feishu">飞书权限清单</option>
         </select>
       </div>
-      <p class="evidence-editor-intro">仅记录来源引用、观测时间和脱敏摘要。原始观察、整改与新复测分别保留。</p>
+      <p class="evidence-editor-intro">登记证据类型和观测时间。检查、整改与复测分别留痕。</p>
       <template v-if="selected === 'manual'">
         <div class="field">
           <label for="check-evidence-kind">证据类型</label>
-          <select id="check-evidence-kind" v-model="kind" required>
+          <select id="check-evidence-kind" v-model="kind" :disabled="locked" required>
             <option v-for="(label, value) in evidenceOptions" :key="value" :value="value">{{ label }}</option>
           </select>
         </div>
-        <div class="field"><label for="check-evidence-system">证据来源系统</label><input id="check-evidence-system" v-model="sourceSystem" maxlength="100" required></div>
         <div class="field">
-          <label for="check-evidence-ref">原始记录引用</label>
-          <input id="check-evidence-ref" v-model="sourceRecord" maxlength="160" aria-describedby="evidence-ref-hint" required>
-          <p id="evidence-ref-hint" class="field-hint">填写源系统的记录编号。凭据、链接签名和业务原文留在源系统。</p>
-        </div>
-        <div class="field">
-          <label for="check-evidence-summary">脱敏证据摘要</label>
-          <textarea id="check-evidence-summary" v-model="summary" maxlength="600" required></textarea>
+          <label for="check-evidence-ref">工单代号（可选）</label>
+          <input id="check-evidence-ref" v-model.trim="ticketRef" :disabled="locked" :pattern="ticketPattern" spellcheck="false" autocomplete="off" placeholder="小写 UUID v4" aria-describedby="evidence-ref-hint">
+          <p id="evidence-ref-hint" class="field-hint">仅填写客户系统生成的随机工单代号。证据原文留在客户侧。</p>
         </div>
         <div class="field">
           <label for="check-evidence-time">证据发生时间（北京时间）</label>
-          <input id="check-evidence-time" v-model="observedAt" type="datetime-local" step="1" required>
+          <input id="check-evidence-time" v-model="observedAt" :disabled="locked" type="datetime-local" step="1" required>
           <p v-if="targetDigest && kind === 'remediation'" class="field-hint">填写实际撤权时间。保存整改记录后，再重新采集飞书权限清单。</p>
           <p v-else-if="automaticRetest && kind === 'remediation'" class="field-hint">填写实际整改生效时间。保存后再使用原观测来源复测。</p>
         </div>
@@ -148,13 +137,13 @@ async function save() {
       <template v-else>
         <div class="field">
           <label for="check-feishu-file">客户侧采集清单</label>
-          <input id="check-feishu-file" type="file" accept=".json,application/json" aria-describedby="feishu-file-hint" :disabled="saving" required @change="selectFile">
+          <input id="check-feishu-file" type="file" accept=".json,application/json" aria-describedby="feishu-file-hint" :disabled="locked" required @change="selectFile">
           <p id="feishu-file-hint" class="field-hint">采集范围为指定协作者的文档直接授权。链接、继承和群组授权等访问路径需单独核验。</p>
         </div>
       </template>
       <p v-if="errorMessage" class="message message-error form-feedback" role="alert">{{ errorMessage }}</p>
       <div class="form-actions">
-        <button type="submit" class="button button-primary" :disabled="saving || (selected === 'feishu' && (!file || file.size > maxFileBytes))">
+        <button type="submit" class="button button-primary" :disabled="locked || (selected === 'feishu' && (!file || file.size > maxFileBytes))">
           {{ saving ? '正在保存…' : selected === 'feishu' ? '导入飞书权限清单' : '保存证据' }}
         </button>
       </div>
@@ -163,5 +152,49 @@ async function save() {
 </template>
 
 <style scoped>
-.evidence-forms{margin:16px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle)}.evidence-forms>summary{padding:14px 16px;color:var(--accent);font-size:12px;font-weight:700;cursor:pointer}.source-evidence-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:16px!important;border-top:1px solid var(--line);background:var(--surface);border-radius:0 0 8px 8px}.source-evidence-editor .field{margin:0;min-width:0}.source-evidence-editor .field:has(textarea),.source-evidence-editor .form-actions,.source-evidence-editor .form-feedback,.evidence-editor-intro{grid-column:1/-1}.evidence-editor-intro{font-size:12px;color:var(--secondary);margin:0}.source-evidence-editor .form-actions{justify-content:flex-end}.source-evidence-editor textarea{min-height:100px}.source-evidence-editor input{max-width:100%;min-width:0}
+.evidence-forms {
+  margin: 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-subtle) 68%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  overflow: hidden;
+  transition: border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.evidence-forms[open] {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--card-border));
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 68%, var(--surface-solid));
+}
+.evidence-forms > summary {
+  padding: 14px 18px;
+  color: var(--accent);
+  font-size: var(--type-meta);
+  font-weight: 660;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-apple);
+}
+.evidence-forms > summary:hover {
+  background: color-mix(in srgb, var(--accent-soft) 52%, transparent);
+}
+.source-evidence-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 18px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+  background: var(--surface-solid);
+  border-radius: 0 0 13px 13px;
+}
+.source-evidence-editor .field { margin: 0; min-width: 0; }
+.source-evidence-editor .field:has(textarea), .source-evidence-editor .form-actions, .source-evidence-editor .form-feedback, .evidence-editor-intro { grid-column: 1 / -1; }
+.evidence-editor-intro { font-size: var(--type-caption); color: var(--secondary); margin: 0; max-width: 65ch; line-height: 1.65; }
+.source-evidence-editor .form-actions { justify-content: flex-end; }
+.source-evidence-editor textarea { min-height: 100px; }
+.source-evidence-editor input { max-width: 100%; min-width: 0; }
+
+@media (max-width: 640px) {
+  .source-evidence-editor { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

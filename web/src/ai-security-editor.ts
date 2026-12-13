@@ -1,3 +1,6 @@
+import { parseResultJSON, validTimestamp } from './result-fields.ts'
+export { randomReference as newAIRequestId } from './result-fields.ts'
+
 export type AIRecord = Record<string, unknown>
 export interface AIEditorField {
   key: string
@@ -35,7 +38,7 @@ export function aiFieldValue(field:AIEditorField,value:string|boolean):unknown {
   }
   if (field.type === 'json') {
     if(field.optional && !String(value).trim())return null
-    const parsed:unknown = JSON.parse(String(value) || '{}')
+    const parsed:unknown = parseResultJSON(String(value) || '{}')
     if(field.optional && parsed===null)return null
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('请填写 JSON 对象。')
     return parsed
@@ -82,10 +85,6 @@ export interface AIRequestDraft {
   issuedAt:string
   expiresAt:string
 }
-export function newAIRequestId():string {
-  if(typeof globalThis.crypto.randomUUID==='function') return globalThis.crypto.randomUUID()
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('')
-}
 export function buildAIRequest(draft:AIRequestDraft):AIRecord {
   const base:AIRecord={requestId:draft.requestId,kind:draft.kind,applicationId:draft.applicationId,principalId:draft.principalId,issuedAt:draft.issuedAt,expiresAt:draft.expiresAt}
   if(draft.taskId?.trim()) {
@@ -94,7 +93,7 @@ export function buildAIRequest(draft:AIRequestDraft):AIRecord {
   }
   if(draft.kind==='rag') return {...base,documentIds:[...draft.documentIds]}
   if(draft.kind==='model') return {...base,modelId:draft.modelId,documentIds:[...draft.documentIds],input:draft.input,output:draft.output}
-  const args:unknown=JSON.parse(draft.argumentsJSON || '{}')
+  const args:unknown=parseResultJSON(draft.argumentsJSON || '{}')
   if(!args || typeof args!=='object' || Array.isArray(args) || Object.values(args).some(value=>typeof value!=='string')) throw new Error('工具参数应是所有值均为字符串的 JSON 对象。')
   return {...base,toolId:draft.toolId,action:draft.action,target:draft.target,arguments:args,approvalId:draft.approvalId}
 }
@@ -123,12 +122,7 @@ export function validateAIToolProtocol(tool:AIRecord):void {
 }
 export function validateAIAuthorizationExpiry(value:unknown):void {
   if(value===undefined || value===null) return
-  const parts=typeof value==='string'?/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/.exec(value):null
-  if(!parts) throw new Error('授权租约应填写带时区的 RFC3339 时间，如 2026-11-30T23:59:59+08:00；不设置时请清空。')
-  const year=Number(parts[1]),month=Number(parts[2]),day=Number(parts[3])
-  const days=[31,year%4===0 && (year%100!==0 || year%400===0)?29:28,31,30,31,30,31,31,30,31,30,31]
-  const time=Date.parse(String(value))
-  if(month<1 || month>12 || day<1 || day>days[month-1]! || Number(parts[4])>23 || Number(parts[5])>59 || Number(parts[6])>59 || Number(parts[9] || 0)>23 || Number(parts[10] || 0)>59 || !Number.isFinite(time) || (time===-62135596800000 && !/[1-9]/.test(parts[7] || ''))) throw new Error('授权租约时间无效，不能采用零时间。')
+  if (!validTimestamp(value)) throw new Error('授权租约时间无效。请填写带时区的时间，例如 2027-12-31T23:59:59+08:00，或留空。')
 }
 export const aiMediaMimeTypes=['image/png','image/jpeg','audio/wav']
 export const aiMediaInspectionVersion='scarlet-media-ocr-asr-v2'
@@ -218,7 +212,7 @@ export function validateAIToolRequest(tool:AIRecord|undefined,args:unknown):void
   if(tool.protocol==='mcp_http' && args && typeof args==='object' && Object.prototype.hasOwnProperty.call(args,String(tool.targetArgument))) throw new Error('MCP 可信目标参数由请求目标注入，请从参数 JSON 中移除此字段。')
 }
 export function validateAIModelPayload(input:string,upstreamModel:string,mediaPolicy?:unknown):void {
-  const value:unknown=JSON.parse(input)
+  const value:unknown=parseResultJSON(input)
   if(!value || typeof value!=='object' || Array.isArray(value)) throw new Error('模型执行输入应为受支持的 JSON 对象。')
   const payload=value as AIRecord
   const supported=['model','prompt','input','messages','stream','stream_options','max_tokens','temperature','modalities','audio']

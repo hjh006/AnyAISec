@@ -72,6 +72,21 @@ test('zero budgets and request or token rates remain explicit rather than silent
   assert.equal(result.applications[0].requestsPerMinute,0)
   assert.equal(result.applications[0].tokensPerMinute,0)
 })
+test('rate-only applications round trip and legacy applications keep their existing quota behavior',()=>{
+  const channels=[{...provider,inputUSDPerMillion:'',outputUSDPerMillion:''}]
+  const payload=draft=>gatewayConfigurationPayload(7,true,[draft],channels,digest)
+  const legacy=payload(app)
+  assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(legacy)).applications[0],'quotaMode'),false)
+  const rateOnly=payload({...app,quotaMode:'rate_only',budgetUSD:''})
+  assert.equal(rateOnly.applications[0].budgetMicros,0)
+  assert.equal(rateOnly.providers[0].inputMicrosPerMillion,0)
+  assert.equal(rateOnly.providers[0].outputMicrosPerMillion,0)
+  assert.equal(gatewayApplicationDraft(rateOnly.applications[0]).quotaMode,'rate_only')
+  const retained=payload({...app,quotaMode:'rate_only'}).applications[0]
+  assert.equal(retained.budgetMicros,legacy.applications[0].budgetMicros)
+  assert.equal(payload({...gatewayApplicationDraft(retained),quotaMode:'budget_and_rate'}).applications[0].quotaMode,'budget_and_rate')
+  assert.throws(()=>payload({...app,quotaMode:'unknown'}))
+})
 test('requiring trusted task scope remains explicit in application configuration and draft round trips',()=>{
   const value=gatewayConfigurationPayload(7,true,[{...app,requireTask:true}],[provider],digest)
   assert.equal(value.applications[0].requireTask,true)

@@ -1,3 +1,5 @@
+import { parseResultJSON } from './result-fields.ts'
+
 export interface BedrockCatalogModel {
   arn: string
   id: string
@@ -12,9 +14,9 @@ const modelArn = /^arn:(aws|aws-us-gov):bedrock:([a-z]{2}(?:-[a-z0-9]+){1,3}-[1-
 
 export function readBedrockInventory(raw: string): BedrockCatalogModel[] {
   if (new TextEncoder().encode(raw).length > bedrockInventoryBytes) throw new Error('模型清单超过 2 MiB。')
-  let value: { modelSummaries?: unknown }
-  try { value = JSON.parse(raw) } catch { throw new Error('请选择 AWS CLI 导出的 JSON 模型清单。') }
-  if (!Array.isArray(value?.modelSummaries) || value.modelSummaries.length > 1000) throw new Error('模型清单需包含不超过 1000 条 modelSummaries。')
+  let value: unknown
+  try { value = parseResultJSON(raw) } catch { throw new Error('请选择 AWS CLI 导出的 JSON 模型清单。') }
+  if (!value || typeof value !== 'object' || !('modelSummaries' in value) || !Array.isArray(value.modelSummaries) || value.modelSummaries.length > 1000) throw new Error('模型清单需包含不超过 1000 条 modelSummaries。')
   const models: BedrockCatalogModel[] = []
   const arns = new Set<string>()
   let inventoryRegion = ''

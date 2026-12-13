@@ -37,6 +37,7 @@ const materialLabels: Record<string,string> = { auto_filled:'已带入事实', n
 const outcomeClass = (value: string) => value === 'compliant' ? 'status-verified' : value === 'non_compliant' ? 'status-critical' : 'status-draft'
 function factKeys(keys: string[]) { return facts.value.filter(f => keys.includes(f.key)) }
 function sourceState(value: string) { return ({ current:'近期有记录', stale:'已过期', never_run:'尚未采集', paused:'已暂停', revoked:'已撤销', failed:'采集失败', observing:'接收中' } as Record<string,string>)[value] || '状态待确认' }
+function sourceStateClass(value: string) { return value === 'current' || value === 'observing' ? 'status-verified' : value === 'failed' || value === 'revoked' ? 'status-critical' : value === 'stale' ? 'status-needs_work' : 'status-draft' }
 const lanes = computed(() => [
   { name:'输入边界', icon:'assets', keys:['application_data_categories','application_training_use'], description:'允许输入的数据类别与训练使用声明', results:[] as ScenarioCheckFinding[] },
   { name:'知识边界', icon:'classification', keys:['application_knowledge_bases'], description:'知识配置不代表完整检索权限', results:[] as ScenarioCheckFinding[] },
@@ -68,20 +69,20 @@ const lanes = computed(() => [
         <section v-else-if="['controls','audit','permissions'].includes(presentation.layout)" class="visual-panel">
           <div class="visual-panel-heading"><h2>{{ presentation.layout === 'audit' ? '技术审计底稿与依据' : presentation.layout === 'permissions' ? '批准基线与来源权限对照' : '要求与技术证据矩阵' }}</h2><button class="table-link" type="button" @click="emit('ledger','findings')">逐项操作</button></div>
           <p v-if="taskId === 'personal-audit'" class="visual-boundary">此入口复用个人信息审计任务，不能算作第二套审计引擎。</p>
-          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="要求观察证据对照"><table><thead><tr><th scope="col">技术基线与采用依据</th><th scope="col">来源观察</th><th scope="col">判定</th><th scope="col">整改与证据</th></tr></thead><tbody><template v-for="item in findings" :key="item.id"><tr :class="{'is-priority':priority?.id === item.id}"><th><button class="visual-record" type="button" @click="emit('finding',item.id)">{{ item.title }}</button><small>{{ item.basis.clause }} · {{ item.basis.version }}<br>{{ item.ruleVersion }}</small></th><td>{{ item.observed }}<small>{{ item.coverage }}</small></td><td><span class="badge" :class="outcomeClass(item.outcome)">{{ scenarioCheckOutcomeLabels[item.outcome] || item.outcome }}</span></td><td><button class="table-link" type="button" @click="emit('finding',item.id)">{{ item.evidenceRefs.length }} 项证据<Icon name="reports"/></button><small>{{ item.missingConditions.length }} 项待核实条件</small></td></tr><tr v-if="item.id === priority?.id" class="visual-difference"><td colspan="4"><div><section><span>批准 / 核查基线</span><strong>{{ item.expected }}</strong></section><b>VS</b><section><span>本次来源观察</span><strong>{{ item.observed }}</strong></section></div><button v-if="editor && item.remediation.executable && !item.actionId && !actions.some(a => a.findingId === item.id)" class="button button-secondary" type="button" :disabled="busy" @click="emit('remediate',item)">申请受控整改</button><p v-else>{{ item.remediation.advice }}</p></td></tr></template></tbody></table></div><p v-if="!findings.length" class="visual-empty">尚无本次技术判定。选定范围后运行检查，实际采用的基线、观察与证据会逐项列示。</p>
+          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="要求观察证据对照"><table class="data-table visual-controls-table"><thead><tr><th scope="col">技术基线与采用依据</th><th scope="col">来源观察</th><th scope="col">判定</th><th scope="col" class="table-actions">整改与证据</th></tr></thead><tbody><template v-for="item in findings" :key="item.id"><tr :class="{'is-priority':priority?.id === item.id}"><th scope="row"><button class="visual-record" type="button" @click="emit('finding',item.id)">{{ item.title }}</button><small>{{ item.basis.clause }} · {{ item.basis.version }}<br>{{ item.ruleVersion }}</small></th><td>{{ item.observed }}<small>{{ item.coverage }}</small></td><td><span class="badge" :class="outcomeClass(item.outcome)">{{ scenarioCheckOutcomeLabels[item.outcome] || item.outcome }}</span></td><td class="table-actions"><button class="table-link" type="button" @click="emit('finding',item.id)">{{ item.evidenceRefs.length.toLocaleString('zh-CN') }} 项证据<Icon name="reports"/></button><small>{{ item.missingConditions.length.toLocaleString('zh-CN') }} 项待核实条件</small></td></tr><tr v-if="item.id === priority?.id" class="visual-difference"><td colspan="4"><div><section><span>批准 / 核查基线</span><strong>{{ item.expected }}</strong></section><b>VS</b><section><span>本次来源观察</span><strong>{{ item.observed }}</strong></section></div><button v-if="editor && item.remediation.executable && !item.actionId && !actions.some(a => a.findingId === item.id)" class="button button-secondary" type="button" :disabled="busy" @click="emit('remediate',item)">申请受控整改</button><p v-else>{{ item.remediation.advice }}</p></td></tr></template></tbody></table></div><p v-if="!findings.length" class="visual-empty">尚无本次技术判定。选定范围后运行检查，实际采用的基线、观察与证据会逐项列示。</p>
         </section>
 
         <section v-else-if="presentation.layout === 'transfer'" class="visual-panel">
           <div class="visual-panel-heading"><h2>登记去向与来源观察</h2><a class="table-link" :href="href('data-flows')">调查真实关系<Icon name="external"/></a></div>
           <div class="transfer-declaration"><div><Icon name="assets"/><strong>{{ activity?.assetName || scopedAsset?.name || '源对象待指定' }}</strong><small>业务登记</small></div><span class="declared-line" aria-label="仅登记关系">登记路径<br>⇢</span><div><Icon name="activities"/><strong>{{ activity?.transferPath || '传输路径待核实' }}</strong><small>不代表实际观察链路</small></div><span class="declared-line">登记关系<br>⇢</span><div class="unknown-node"><Icon name="user"/><strong>{{ activity?.recipient || '接收方待核实' }}</strong><small>{{ activity?.region || '地域待核实' }}</small></div></div>
           <p class="visual-boundary">虚线仅表示活动登记，不连接成已证实流向。以下来源引用独立核对，完整关系到数据流转图调查。</p>
-          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="跨境采用来源"><table><thead><tr><th scope="col">采用来源记录</th><th scope="col">实际覆盖</th><th scope="col">观察时点</th></tr></thead><tbody><tr v-for="record in evidence" :key="record.id"><td>{{ assessmentFactSourceLabel(record.source) }}<small>{{ record.record }}</small></td><td>{{ record.scope }}</td><td>{{ record.observedAt ? formatDate(record.observedAt) : '未提供' }}</td></tr></tbody></table></div><p v-if="!evidence.length" class="visual-empty">尚无本次采用的来源引用，不根据登记地域或接收方推断真实链路或出境规模。</p>
+          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="跨境采用来源"><table class="data-table visual-transfer-table"><thead><tr><th scope="col">采用来源记录</th><th scope="col">实际覆盖</th><th scope="col" class="table-date">观察时点</th></tr></thead><tbody><tr v-for="record in evidence" :key="record.id"><th scope="row">{{ assessmentFactSourceLabel(record.source) }}<small>{{ record.record }}</small></th><td>{{ record.scope }}</td><td class="table-date">{{ record.observedAt ? formatDate(record.observedAt) : '未提供' }}</td></tr></tbody></table></div><p v-if="!evidence.length" class="visual-empty">尚无本次采用的来源引用，不根据登记地域或接收方推断真实链路或出境规模。</p>
         </section>
 
         <section v-else-if="presentation.layout === 'coverage'" class="visual-panel">
           <div class="visual-panel-heading"><h2>来源覆盖与能力证据</h2><a class="table-link" :href="href('discovery')">接入或补采<Icon name="external"/></a></div>
-          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="实际返回的来源能力证据"><table><thead><tr><th scope="col">核对维度</th><th scope="col">返回事实</th><th scope="col">来源记录与时点</th></tr></thead><tbody><tr v-for="key in presentation.keys" :key="key"><th>{{ assessmentFactLabels[key] || key }}</th><td><template v-if="factKeys([key]).length"><span v-for="(fact,index) in factKeys([key])" :key="index" class="visual-evidence-tag">{{ assessmentFactStateLabel(fact) }} · {{ assessmentFactSourceLabel(fact.source) }}</span></template><span v-else class="visual-unknown">未取得</span></td><td><span v-for="(fact,index) in factKeys([key])" :key="index" class="visual-evidence-tag">{{ fact.record || '未提供记录引用' }} · {{ fact.observedAt ? formatDate(fact.observedAt) : '时点未提供' }}</span></td></tr></tbody></table></div>
-          <div class="visual-source-register"><h3>工作区来源配置（未按本对象过滤）</h3><p class="visual-boundary">以下仅列工作区来源配置，不表示这些来源都关联当前资产；对象覆盖以表中事实记录为准。</p><div v-for="source in independentRuntime ? [] : data?.sources || []" :key="source.id"><Icon name="integrations"/><strong>{{ source.name }}</strong><span>{{ sourceState(source.status) }}</span><time>{{ source.lastObservedAt ? formatDate(source.lastObservedAt) : '尚无观察时点' }}</time></div><p v-if="independentRuntime || !data?.sources.length" class="visual-empty">当前无可展示的工作区来源配置。来源列表不代表当前对象的采集覆盖。</p></div>
+          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="实际返回的来源能力证据"><table class="data-table visual-coverage-table"><thead><tr><th scope="col">核对维度</th><th scope="col">返回事实</th><th scope="col">来源记录与时点</th></tr></thead><tbody><tr v-for="key in presentation.keys" :key="key"><th scope="row">{{ assessmentFactLabels[key] || key }}</th><td><template v-if="factKeys([key]).length"><span v-for="(fact,index) in factKeys([key])" :key="index" class="visual-evidence-tag">{{ assessmentFactStateLabel(fact) }} · {{ assessmentFactSourceLabel(fact.source) }}</span></template><span v-else class="visual-unknown">未取得</span></td><td><span v-for="(fact,index) in factKeys([key])" :key="index" class="visual-evidence-tag">{{ fact.record || '未提供记录引用' }} · {{ fact.observedAt ? formatDate(fact.observedAt) : '时点未提供' }}</span></td></tr></tbody></table></div>
+          <div class="visual-source-register"><h3>工作区来源配置（未按本对象过滤）</h3><p class="visual-boundary">以下仅列工作区来源配置，不表示这些来源都关联当前资产；对象覆盖以表中事实记录为准。</p><div v-for="source in independentRuntime ? [] : data?.sources || []" :key="source.id"><Icon name="integrations"/><strong>{{ source.name }}</strong><span class="badge" :class="sourceStateClass(source.status)">{{ sourceState(source.status) }}</span><time>{{ source.lastObservedAt ? formatDate(source.lastObservedAt) : '尚无观察时点' }}</time></div><p v-if="independentRuntime || !data?.sources.length" class="visual-empty">当前无可展示的工作区来源配置。来源列表不代表当前对象的采集覆盖。</p></div>
         </section>
 
         <section v-else-if="presentation.layout === 'classification'" class="visual-panel">
@@ -109,7 +110,7 @@ const lanes = computed(() => [
           <div class="visual-panel-heading"><h2>{{ {actions:'准确目标与处置回执',exit:'退出核验与尚缺证据',retest:'原检查与新来源采用',revision:'业务修订与检查版本'}[presentation.layout] }}</h2></div>
           <div v-if="presentation.layout === 'exit'" class="visual-exit-chain"><div v-for="label in ['关系终止','授权撤回','来源回执','同目标新观察','返还 / 删除','独立核实']" :key="label"><Icon name="warning"/><strong>{{ label }}</strong><span>需要对应来源证据</span></div></div>
           <div v-if="['retest','revision'].includes(presentation.layout)" class="visual-version-pair"><section><span>原始冻结记录</span><h3>{{ run?.previousRunId ? '关联前次 #' + run.previousRunId : '尚未关联前次运行' }}</h3><p>旧运行的范围、规则与观察继续保留。</p></section><Icon name="arrow"/><section><span>当前采用</span><h3>{{ run ? '运行 #' + run.id : '尚无当前运行' }}</h3><p>{{ run ? scenarioCheckRetestLabels[run.retestState] || run.retestState : '需要实际检查与新来源' }}</p><p v-if="run?.activityRevision">采用活动 v{{ run.activityRevision }}<template v-if="activity"> · 当前登记 v{{ activity.revision }}</template></p><p v-if="run?.assetRevision">采用分类 v{{ run.assetRevision }}</p></section></div>
-          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="本次发现的处置引用"><table><thead><tr><th scope="col">关联发现</th><th scope="col">处置与版本</th><th scope="col">真实阶段</th><th scope="col">来源回执</th></tr></thead><tbody><tr v-for="action in actions" :key="action.actionId"><td>{{ findings.find(f => f.id === action.findingId)?.title || action.findingId }}</td><td><a class="table-link" :href="href('operations/' + action.actionId)">#{{ action.actionId }} · v{{ action.revision }}</a></td><td>{{ controlStatusLabels[action.status] || action.status }}</td><td>{{ action.result?.code || '尚未返回' }}</td></tr></tbody></table></div><p v-if="!actions.length" class="visual-empty">当前运行尚无关联处置。未收到回执、新观察或删除凭证，不能升级为已完成。</p><ScenarioFactCard :title="presentation.layout === 'exit' ? '退出与保存登记' : '范围与来源事实'" :facts="facts" :fact-keys="presentation.keys"/>
+          <div class="visual-table table-scroll" role="region" tabindex="0" aria-label="本次发现的处置引用"><table class="data-table visual-actions-table"><thead><tr><th scope="col">关联发现</th><th scope="col">处置与版本</th><th scope="col">真实阶段</th><th scope="col">来源回执</th></tr></thead><tbody><tr v-for="action in actions" :key="action.actionId"><th scope="row">{{ findings.find(f => f.id === action.findingId)?.title || action.findingId }}</th><td><a class="table-link" :href="href('operations/' + action.actionId)">#{{ action.actionId }} · v{{ action.revision }}</a></td><td><span class="badge" :class="action.status === 'failed' ? 'status-critical' : ['applied', 'rolled_back'].includes(action.status) ? 'status-verified' : ['proposed', 'approved', 'rollback_requested'].includes(action.status) ? 'status-in_review' : 'status-draft'">{{ controlStatusLabels[action.status] || action.status }}</span></td><td>{{ action.result?.code || '尚未返回' }}</td></tr></tbody></table></div><p v-if="!actions.length" class="visual-empty">当前运行尚无关联处置。未收到回执、新观察或删除凭证，不能升级为已完成。</p><ScenarioFactCard :title="presentation.layout === 'exit' ? '退出与保存登记' : '范围与来源事实'" :facts="facts" :fact-keys="presentation.keys"/>
         </section>
 
 
@@ -124,7 +125,7 @@ const lanes = computed(() => [
 
       <aside class="visual-inspector">
         <section class="visual-panel visual-next"><h2><Icon name="warning"/>当前需要核对</h2><template v-if="priority"><span class="badge" :class="outcomeClass(priority.outcome)">{{ scenarioCheckOutcomeLabels[priority.outcome] || priority.outcome }}</span><h3>{{ priority.title }}</h3><p>{{ priority.observed }}</p><p class="visual-inspector-scope">{{ priority.coverage }}</p><ul><li v-for="missing in priority.missingConditions" :key="missing">{{ missing }}</li></ul><button class="button button-secondary" type="button" @click="emit('finding',priority.id)">查看本项依据与操作<Icon name="chevron"/></button></template><p v-else>当前尚无检查发现。先选定实际范围；现有登记和来源事实可以辅助核对，不能代替本次检查。</p><a class="visual-next-link" :href="href(nextPath)">{{ presentation.action }}<Icon name="external"/></a><p class="visual-inspector-scope">{{ presentation.focus }}</p></section>
-        <section v-if="['controls','audit','packages','procedures'].includes(presentation.layout)" class="visual-panel visual-evidence-pack"><h2>本次证据包</h2><img :src="evidencePack" width="768" height="512" alt=""/><dl><div><dt>采用运行</dt><dd>{{ run ? '#' + run.id : '尚无' }}</dd></div><div><dt>证据引用</dt><dd>{{ evidence.length }} 项</dd></div><div><dt>待核实</dt><dd>{{ run?.counts.needsVerification ?? "—" }}</dd></div></dl><button class="button button-secondary" type="button" :disabled="!run || busy" @click="emit('export')"><Icon name="download"/>下载本次证据包</button><p>证据包包含本次运行的范围、规则与冻结记录。</p></section>
+        <section v-if="['controls','audit','packages','procedures'].includes(presentation.layout)" class="visual-panel visual-evidence-pack"><h2>本次证据包</h2><img :src="evidencePack" width="768" height="512" alt=""/><dl><div><dt>采用运行</dt><dd class="mono">{{ run ? '#' + run.id : '尚无' }}</dd></div><div><dt>证据引用</dt><dd>{{ evidence.length.toLocaleString('zh-CN') }} 项</dd></div><div><dt>待核实</dt><dd>{{ run ? run.counts.needsVerification.toLocaleString('zh-CN') : '—' }}</dd></div></dl><button class="button button-secondary" type="button" :disabled="!run || busy" @click="emit('export')"><Icon name="download"/>下载本次证据包</button><p>证据包包含本次运行的范围、规则与冻结记录。</p></section>
         <section v-else class="visual-panel visual-fact-index"><h2>本项事实与采用依据</h2><ScenarioFactCard title="核对重点" :facts="facts" :fact-keys="presentation.keys"/><p v-if="run" class="visual-inspector-scope">当前登记可能晚于运行。旧结果始终采用生成时的修订、来源时点和规则版本。</p><button class="table-link" type="button" @click="emit('ledger','evidence')">查看本次冻结证据<Icon name="reports"/></button></section>
       </aside>
     </div>
@@ -134,13 +135,269 @@ const lanes = computed(() => [
 </template>
 
 <style scoped>
-.scenario-visual{display:grid;gap:14px;min-width:0;color:var(--ink)}.visual-scope{display:flex;justify-content:space-between;gap:16px;padding:12px 16px;background:var(--accent-soft);border:1px solid var(--line);border-radius:8px}.visual-scope>div{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.visual-scope strong{font-size:15px}.visual-scope span{font-size:12px;color:var(--secondary)}.visual-scope .table-link{flex:none}.visual-stages{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));list-style:none;margin:0;padding:12px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle);gap:9px}.visual-stages li{display:flex;align-items:center;gap:9px;min-width:0}.visual-stages li>span{display:grid;place-items:center;border:1px solid var(--line);color:var(--secondary);width:28px;height:28px;border-radius:50%;flex:none;font-size:13px}.visual-stages .has-record>span{background:var(--primary);border-color:color-mix(in srgb, var(--accent) 40%, var(--line));color:var(--primary-ink)}.visual-stages strong{font-size:13px;display:block}.visual-stages small{display:block;color:var(--secondary);font-size:12px;margin-top:3px;line-height:1.5}.visual-stages li>.icon{margin-left:auto;flex:none;width:15px;height:15px;color:var(--secondary)}.visual-stage-note{font-size:12px;color:var(--secondary);margin:-7px 0 0 4px;line-height:1.7}.visual-workspace{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px;align-items:start}.visual-main,.visual-inspector{display:grid;gap:16px;min-width:0}.visual-panel{border:1px solid var(--line);background:var(--surface);border-radius:9px;padding:18px;min-width:0}.visual-panel h2{font-size:var(--type-section-title);margin:0;line-height:1.5}.visual-panel h3{font-size:var(--type-card-title);line-height:1.6}.visual-panel-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}.visual-layer{font-size:12px;color:var(--secondary)}.visual-panel p{font-size:13px;line-height:1.8;overflow-wrap:anywhere}.processing-chain{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:17px;position:relative}.processing-chain>:deep(.scenario-fact-card){position:relative;padding:12px}.processing-chain>:deep(.scenario-fact-card+.scenario-fact-card::before){content:'';position:absolute;left:-17px;top:23px;width:16px;height:16px;background:var(--accent);mask:var(--ui-flow-arrow-mask)}.processing-chain>:deep(.scenario-fact-card:nth-child(2)){background:var(--state-warn-bg);border-color:color-mix(in srgb, var(--state-warn) 40%, var(--line))}.visual-purpose-line{display:flex;gap:10px;align-items:center;padding:12px 14px;border:1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line));background:var(--state-warn-bg);color:var(--state-warn);border-radius:7px;font-size:12px;margin-top:18px;line-height:1.7}.visual-purpose-line>.icon{width:20px;height:20px;flex:none}.visual-table{overflow:auto;max-width:100%;border-radius:7px;min-width:0}.visual-table table{border-collapse:collapse;width:100%;min-width:590px;text-align:left;font-size:13px;line-height:1.7}.visual-table :is(th,td){border:1px solid var(--line);vertical-align:top;padding:12px}.visual-table thead{background:var(--accent-soft)}.visual-table th{font-weight:650}.visual-table small{display:block;color:var(--secondary);font-size:12px;margin-top:5px;line-height:1.7}.visual-table th:first-child{width:29%}.visual-table .is-priority{background:var(--accent-soft)}.visual-record{background:none;border:0;color:var(--accent);font:inherit;font-weight:650;cursor:pointer;text-align:left;padding:0}.visual-difference td{background:var(--accent-soft);padding:14px}.visual-difference td>div{display:grid;grid-template-columns:1fr 32px 1fr;gap:12px;align-items:center;margin-bottom:12px}.visual-difference section{border:1px solid color-mix(in srgb, var(--state-good) 40%, var(--line));border-radius:6px;background:var(--state-good-bg);padding:12px}.visual-difference section:last-child{background:var(--state-warn-bg);border-color:color-mix(in srgb, var(--state-warn) 40%, var(--line))}.visual-difference span{display:block;color:var(--secondary);font-size:12px}.visual-difference strong{font-size:13px;line-height:1.8;display:block;margin-top:5px;overflow-wrap:anywhere}.visual-difference b{font-size:16px;color:var(--secondary);text-align:center}.visual-difference p{margin:0}.visual-empty{padding:14px;background:var(--surface-subtle);border-radius:6px;color:var(--secondary);font-size:13px;line-height:1.8;margin:10px 0}.visual-boundary{padding:10px 13px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:6px;font-size:12px;line-height:1.8;color:var(--secondary);margin:10px 0}.visual-inspector h2>.icon{width:24px;height:24px;color:var(--state-warn);vertical-align:middle;margin-right:8px}.visual-inspector .badge{margin-top:14px}.visual-next{border-color:color-mix(in srgb, var(--state-warn) 40%, var(--line));background:linear-gradient(160deg,var(--state-warn-bg),var(--surface) 45%)}.visual-next h3{margin:12px 0}.visual-next ul{padding-left:18px;font-size:12px;line-height:1.8;color:var(--warning)}.visual-next .button{width:100%;justify-content:space-between;white-space:normal;font-size:13px}.visual-next-link{display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:14px;border-top:1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line));font-size:13px;font-weight:650;color:var(--accent);gap:8px}.visual-next-link .icon{width:17px;height:17px;flex:none}.visual-inspector-scope{font-size:12px!important;color:var(--secondary);line-height:1.8;margin:12px 0 0}.visual-fact-index h2{font-size:var(--type-section-title);margin-bottom:12px}.visual-fact-index>:deep(.scenario-fact-card){border:0;padding:0;background:transparent}.visual-fact-index>.table-link{margin-top:14px}.visual-evidence-pack img{display:block;width:100%;height:145px;object-fit:contain}.visual-evidence-pack dl{margin:8px 0 18px;display:grid;gap:9px}.visual-evidence-pack dl>div{display:flex;justify-content:space-between;font-size:13px}.visual-evidence-pack dt{color:var(--secondary)}.visual-evidence-pack dd{margin:0}.visual-evidence-pack .button{width:100%;justify-content:center;font-size:13px}.visual-evidence-pack p{font-size:12px;color:var(--secondary)}.transfer-declaration{display:grid;grid-template-columns:1fr 55px 1fr 55px 1fr;align-items:center;gap:10px;padding:20px 0}.transfer-declaration>div{border:1px solid var(--line);background:var(--accent-soft);border-radius:9px;padding:20px 10px;min-height:130px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;overflow-wrap:anywhere}.transfer-declaration>div>.icon{color:var(--accent);width:31px;height:31px}.transfer-declaration strong{font-size:14px}.transfer-declaration small{font-size:12px;color:var(--secondary)}.transfer-declaration>.unknown-node{background:var(--state-warn-bg);border-color:color-mix(in srgb, var(--state-warn) 40%, var(--line))}.declared-line{font-size:12px;border-top:2px dashed var(--line);padding-top:10px;color:var(--secondary);text-align:center;line-height:1.8}.visual-source-register{margin-top:20px}.visual-source-register h3{margin-bottom:10px}.visual-source-register>div{display:flex;align-items:center;gap:14px;padding:12px 0;border-top:1px solid var(--line);font-size:13px;flex-wrap:wrap}.visual-source-register>div>.icon{color:var(--accent);width:22px;height:22px}.visual-source-register time{font-size:12px;color:var(--secondary);margin-left:auto}.visual-evidence-tag{display:block;margin-bottom:6px}.visual-unknown{color:var(--warning)}.visual-adoption{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.classification-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:18px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--accent-soft)}.classification-facts>div{padding:14px}.classification-facts>div+div{border-left:1px solid var(--line)}.classification-facts dt{font-size:12px;color:var(--secondary)}.classification-facts dd{margin:8px 0 0;font-size:14px;font-weight:650}.visual-ai-lane{display:grid;grid-template-columns:125px minmax(0,1fr) 23px minmax(0,1fr);gap:12px;align-items:stretch;background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;margin-top:13px;padding:12px}.visual-lane-label{display:flex;flex-direction:column;justify-content:center;gap:7px}.visual-lane-label>.icon{color:var(--accent);width:28px;height:28px}.visual-lane-label h3{font-size:var(--type-card-title);margin:0}.visual-lane-label small{font-size:12px;line-height:1.7;color:var(--secondary)}.visual-lane-arrow{align-self:center;color:var(--secondary);width:23px;height:23px}.visual-ai-lane>:deep(.scenario-fact-card){padding:12px;background:var(--surface)}.visual-ai-lane :deep(.scenario-fact-card h3){font-size:var(--type-card-title)}.visual-lane-observation{border:1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line));border-radius:8px;background:var(--state-warn-bg);padding:12px;min-width:0}.visual-lane-observation h3{font-size:var(--type-card-title);margin:0 0 10px}.visual-lane-observation p{font-size:12px}.visual-lane-observation button{display:grid;gap:7px;border:0;border-bottom:1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line));background:none;text-align:left;font:inherit;font-size:12px;line-height:1.7;color:var(--ink);padding:8px 0;width:100%;cursor:pointer}.visual-lane-observation button>strong{color:var(--accent)}.visual-lane-observation button>small{color:var(--secondary)}.visual-receiver-comparison{display:grid;grid-template-columns:1fr 24px 1fr;gap:14px;align-items:start}.visual-receiver-comparison>div{display:grid;gap:12px;min-width:0}.visual-receiver-comparison>div>h3{margin:0;padding:9px 12px;border:1px solid var(--line);border-radius:6px;background:var(--accent-soft);font-size:var(--type-card-title)}.visual-receiver-comparison>.icon{align-self:center;color:var(--secondary)}.visual-comparison-record{background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;padding:14px;text-align:left;font:inherit;cursor:pointer;color:var(--ink);line-height:1.8;min-width:0}.visual-comparison-record strong{display:block;font-size:15px;margin-bottom:7px}.visual-comparison-record small{font-size:12px;color:var(--secondary)}.visual-source-lanes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.visual-source-lanes>section{min-width:0}.visual-source-lanes h3{display:flex;align-items:center;gap:9px;font-size:var(--type-card-title);background:var(--accent-soft);padding:10px;margin:0}.visual-source-lanes h3>.icon{width:21px;height:21px;color:var(--accent)}.visual-source-lanes ol{list-style:none;margin:14px 0 0 9px;padding:0 0 0 18px;border-left:1px solid var(--line)}.visual-source-lanes li{position:relative;padding:0 0 18px;overflow-wrap:anywhere;font-size:13px}.visual-source-lanes li::before{content:'';position:absolute;left:-23px;top:6px;width:9px;height:9px;border-radius:50%;border:1px solid color-mix(in srgb, var(--accent) 40%, var(--line));background:var(--surface)}.visual-source-lanes time{display:block;font-size:12px;color:var(--accent);margin-bottom:7px}.visual-source-lanes p{margin:6px 0}.visual-source-lanes small{font-size:12px;color:var(--secondary)}.visual-exit-chain{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:20px}.visual-exit-chain>div{background:var(--surface-subtle);border:1px solid var(--line);padding:14px;border-radius:8px;display:grid;gap:8px}.visual-exit-chain .icon{color:var(--warning);width:23px;height:23px}.visual-exit-chain strong{font-size:14px}.visual-exit-chain span{font-size:12px;color:var(--secondary)}.visual-version-pair{display:grid;grid-template-columns:1fr 23px 1fr;align-items:center;gap:14px;margin-bottom:20px}.visual-version-pair section{background:var(--accent-soft);border:1px solid var(--line);border-radius:7px;padding:15px}.visual-version-pair section:last-child{background:var(--state-warn-bg);border-color:color-mix(in srgb, var(--state-warn) 40%, var(--line))}.visual-version-pair span{font-size:12px;color:var(--secondary)}.visual-version-pair h3{font-size:var(--type-card-title);margin:9px 0}.visual-version-pair p{margin:6px 0}.visual-version-pair>.icon{color:var(--accent);width:23px;height:23px}.visual-fact-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.visual-execution-gap{padding:16px;display:flex;gap:12px;background:var(--state-warn-bg);border:1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line));border-radius:8px;margin-top:18px}.visual-execution-gap>.icon{flex:none;width:24px;height:24px;color:var(--warning)}.visual-execution-gap h3{margin:0 0 6px;font-size:var(--type-card-title)}.visual-execution-gap p{margin:0}.visual-reference-requirements{margin:20px 0 0;padding-left:20px;line-height:1.9;font-size:13px;color:var(--secondary)}.visual-material-ledger{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:16px 18px}.visual-material-ledger h2{font-size:var(--type-section-title);margin:0 0 12px}.visual-material-ledger>div{display:flex;align-items:center;gap:13px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap;font-size:13px}.visual-material-ledger .badge{font-size:12px}.visual-material-ledger>div>.icon{width:20px;height:20px;color:var(--accent)}.visual-material-ledger .table-link{margin-left:auto}.scenario-visual .table-link{display:inline-flex;align-items:center;gap:6px;border:0;background:none;padding:0;color:var(--accent);font:inherit;font-size:12px;text-align:left;cursor:pointer}.scenario-visual .table-link>.icon{width:16px;height:16px;flex:none}.scenario-visual :is(a,button,summary):focus-visible{outline:3px solid var(--focus);outline-offset:3px}
-@media(max-width:1500px){.visual-workspace{grid-template-columns:minmax(0,1fr) 280px;gap:14px}.visual-panel{padding:15px}.processing-chain{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.processing-chain>:deep(.scenario-fact-card+.scenario-fact-card::before){display:none}.visual-stages{padding:12px;gap:6px}.visual-stages li{gap:6px}.visual-stages strong{font-size:12px}.visual-stages li>.icon{display:none}.visual-ai-lane{grid-template-columns:100px minmax(0,1fr) 17px minmax(0,1fr);gap:8px;padding:10px}.visual-lane-label h3{font-size:var(--type-card-title)}.visual-adoption{grid-template-columns:1fr}.visual-adoption>:deep(.scenario-fact-card){padding:13px}.visual-adoption :deep(.scenario-fact-card ul){display:flex;flex-wrap:wrap;gap:12px}.visual-adoption :deep(.scenario-fact-card li){flex:1 1 180px}.visual-adoption :deep(.scenario-fact-card li+li){border:0;margin:0;padding:0}}
-@media(max-width:1100px){.visual-workspace{grid-template-columns:1fr}.visual-inspector{grid-template-columns:repeat(2,minmax(0,1fr))}.visual-stages{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.visual-ai-lane{grid-template-columns:125px minmax(0,1fr) 23px minmax(0,1fr)}.visual-panel h2{font-size:var(--type-section-title)}}
-@media(max-width:700px){.visual-scope{flex-direction:column;gap:8px}.visual-scope .table-link{align-self:flex-start}.visual-panel-heading{align-items:flex-start;flex-wrap:wrap;gap:7px}.visual-panel{padding:13px}.visual-panel h2{font-size:var(--type-section-title)}.visual-inspector,.visual-fact-grid,.visual-source-lanes{grid-template-columns:1fr}.processing-chain{grid-template-columns:1fr}.visual-stages{grid-template-columns:repeat(2,minmax(0,1fr))}.visual-ai-lane{grid-template-columns:1fr}.visual-lane-label{flex-direction:row;align-items:center;flex-wrap:wrap;justify-content:flex-start}.visual-lane-label small{flex-basis:100%}.visual-lane-arrow{display:none}.transfer-declaration{grid-template-columns:1fr;padding:0}.declared-line{border-top:0;border-left:1px dashed var(--line);margin:auto;padding-left:15px}.visual-receiver-comparison,.visual-version-pair{grid-template-columns:1fr}.visual-receiver-comparison>.icon,.visual-version-pair>.icon{transform:rotate(90deg);justify-self:center}.classification-facts{grid-template-columns:1fr}.classification-facts>div+div{border-left:0;border-top:1px solid var(--line)}.visual-exit-chain{grid-template-columns:repeat(2,minmax(0,1fr))}.visual-difference td>div{grid-template-columns:1fr}.visual-material-ledger .table-link{margin-left:0}}
-@media(prefers-reduced-motion:reduce){.scenario-visual *{scroll-behavior:auto!important;animation:none!important}}
+.scenario-visual { display: grid; gap: 14px; min-width: 0; color: var(--ink); }
+.visual-scope {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface-solid));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--card-border));
+  border-radius: 13px;
+  box-shadow: var(--card-specular);
+}
+.visual-scope > div { display: flex; gap: 12px 14px; align-items: center; flex-wrap: wrap; }
+.visual-scope > .visual-scope-links { gap: 14px; flex: none; }
+.visual-scope strong { font-size: 15px; font-weight: 660; }
+.visual-scope span { font-size: var(--type-caption); color: var(--secondary); }
+.visual-scope .table-link { flex: none; }
+.visual-runtime-scope {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+}
+.visual-runtime-scope dt { font-size: var(--type-caption); color: var(--secondary); }
+.visual-runtime-scope dd { margin: 5px 0 0; font-size: var(--type-meta); font-weight: 560; overflow-wrap: anywhere; }
+.visual-stages {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  list-style: none;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--surface-solid);
+  box-shadow: var(--card-specular);
+  gap: 10px;
+}
+.visual-stages li { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.visual-stages li > span {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  color: var(--secondary);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+  font-size: var(--type-meta);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.visual-stages .has-record > span {
+  background: linear-gradient(145deg, var(--primary), var(--teal));
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--primary-ink);
+  box-shadow: 0 0 12px -2px color-mix(in srgb, var(--primary) 65%, transparent);
+}
+.visual-stages strong { font-size: var(--type-meta); display: block; }
+.visual-stages small { display: block; color: var(--secondary); font-size: var(--type-caption); margin-top: 3px; line-height: 1.5; }
+.visual-stages li > .icon { margin-left: auto; flex: none; width: 15px; height: 15px; color: var(--secondary); }
+.visual-stage-note { font-size: var(--type-caption); color: var(--secondary); margin: -6px 0 0 4px; line-height: 1.7; max-width: 68ch; }
+.visual-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; align-items: start; }
+.visual-main, .visual-inspector { display: grid; gap: 16px; min-width: 0; }
+.visual-inspector { position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.visual-panel {
+  border: 1px solid var(--card-border);
+  background: var(--surface-solid);
+  border-radius: 15px;
+  padding: 18px 20px;
+  box-shadow: var(--card-specular), var(--card-shadow);
+  min-width: 0;
+}
+.visual-panel h2 { font-size: var(--type-section-title); margin: 0; line-height: 1.45; }
+.visual-panel h3 { font-size: var(--type-card-title); line-height: 1.55; }
+.visual-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.visual-layer { font-size: var(--type-caption); color: var(--secondary); }
+.visual-panel p { font-size: var(--type-meta); line-height: 1.75; overflow-wrap: anywhere; }
+.processing-chain { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; position: relative; }
+.processing-chain > :deep(.scenario-fact-card) { position: relative; padding: 14px; border-radius: 12px; }
+.processing-chain > :deep(.scenario-fact-card + .scenario-fact-card::before) { content: ''; position: absolute; left: -17px; top: 23px; width: 16px; height: 16px; background: var(--accent); mask: var(--ui-flow-arrow-mask); }
+.processing-chain > :deep(.scenario-fact-card:nth-child(2)) { background: var(--state-warn-bg); border-color: color-mix(in srgb, var(--state-warn) 40%, var(--line)); }
+.visual-purpose-line { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line)); background: var(--state-warn-bg); color: var(--state-warn); border-radius: 12px; font-size: var(--type-caption); margin-top: 16px; line-height: 1.7; }
+.visual-purpose-line > .icon { width: 20px; height: 20px; flex: none; }
+.visual-table { overflow: auto; max-width: 100%; border-radius: 12px; min-width: 0; }
+.visual-table table { width: 100%; min-width: 590px; table-layout: fixed; text-align: left; font-size: var(--type-meta); line-height: 1.65; }
+.visual-table :is(th, td) { border-bottom: 1px solid var(--line); vertical-align: top; padding: 12px; }
+.visual-table thead { background: var(--table-head-solid, var(--surface-subtle)); }
+.visual-table th { font-weight: 640; }
+.visual-table small { display: block; color: var(--secondary); font-size: var(--type-caption); margin-top: 5px; line-height: 1.65; }
+.visual-controls-table thead th:nth-child(1) { width: 29%; }
+.visual-controls-table thead th:nth-child(2) { width: 35%; }
+.visual-controls-table thead th:nth-child(3) { width: 14%; }
+.visual-controls-table thead th:nth-child(4) { width: 22%; }
+.visual-transfer-table thead th:nth-child(1) { width: 36%; }
+.visual-transfer-table thead th:nth-child(2) { width: 40%; }
+.visual-transfer-table thead th:nth-child(3) { width: 24%; }
+.visual-coverage-table thead th:nth-child(1) { width: 24%; }
+.visual-coverage-table thead th:nth-child(2) { width: 36%; }
+.visual-coverage-table thead th:nth-child(3) { width: 40%; }
+.visual-actions-table thead th:nth-child(1) { width: 34%; }
+.visual-actions-table thead th:nth-child(2) { width: 18%; }
+.visual-actions-table thead th:nth-child(3) { width: 20%; }
+.visual-actions-table thead th:nth-child(4) { width: 28%; }
+.visual-table .is-priority { background: color-mix(in srgb, var(--accent-soft) 68%, transparent); }
+.visual-record { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 650; cursor: pointer; text-align: left; padding: 0; min-height: 28px; transition: color 150ms var(--ease-apple); }
+.visual-record:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
+.visual-difference td { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); padding: 14px; }
+.visual-difference td > div { display: grid; grid-template-columns: 1fr 32px 1fr; gap: 12px; align-items: center; margin-bottom: 12px; }
+.visual-difference section { border: 1px solid color-mix(in srgb, var(--state-good) 40%, var(--line)); border-radius: 12px; background: var(--state-good-bg); padding: 12px 14px; }
+.visual-difference section:last-child { background: var(--state-warn-bg); border-color: color-mix(in srgb, var(--state-warn) 40%, var(--line)); }
+.visual-difference span { display: block; color: var(--secondary); font-size: var(--type-caption); }
+.visual-difference strong { font-size: var(--type-meta); line-height: 1.75; display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.visual-difference b { font-size: 15px; color: var(--secondary); text-align: center; }
+.visual-difference p { margin: 0; }
+.visual-empty { padding: 16px; background: var(--surface-subtle); border: 1px dashed var(--line-strong); border-radius: 12px; color: var(--secondary); font-size: var(--type-meta); line-height: 1.75; margin: 10px 0; }
+.visual-boundary { padding: 11px 14px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 12px; font-size: var(--type-caption); line-height: 1.75; color: var(--secondary); margin: 10px 0; max-width: 72ch; }
+.visual-inspector h2 > .icon { width: 22px; height: 22px; color: var(--state-warn); vertical-align: middle; margin-right: 8px; }
+.visual-inspector .badge { margin-top: 12px; }
+.visual-next { border-color: color-mix(in srgb, var(--state-warn) 38%, var(--card-border)); background: radial-gradient(ellipse 84% 72% at 100% 0%, color-mix(in srgb, var(--state-warn) 12%, transparent), transparent 64%), var(--surface-solid); }
+.visual-next h3 { margin: 12px 0; }
+.visual-next ul { padding-left: 18px; font-size: var(--type-caption); line-height: 1.75; color: var(--state-warn); }
+.visual-next .button { width: 100%; justify-content: space-between; white-space: normal; font-size: var(--type-meta); }
+.visual-next-link { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--state-warn) 34%, var(--line)); font-size: var(--type-meta); font-weight: 650; color: var(--accent); gap: 8px; }
+.visual-next-link .icon { width: 17px; height: 17px; flex: none; }
+.visual-inspector-scope { font-size: var(--type-caption) !important; color: var(--secondary); line-height: 1.75; margin: 12px 0 0; }
+.visual-fact-index h2 { font-size: var(--type-section-title); margin-bottom: 12px; }
+.visual-fact-index > :deep(.scenario-fact-card) { border: 0; padding: 0; background: transparent; }
+.visual-fact-index > .table-link { margin-top: 14px; }
+.visual-evidence-pack img { display: block; width: 100%; height: 145px; object-fit: contain; }
+.visual-evidence-pack dl { margin: 8px 0 18px; display: grid; gap: 9px; }
+.visual-evidence-pack dl > div { display: flex; justify-content: space-between; font-size: var(--type-meta); }
+.visual-evidence-pack dt { color: var(--secondary); }
+.visual-evidence-pack dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.visual-evidence-pack .button { width: 100%; justify-content: center; font-size: var(--type-meta); }
+.visual-evidence-pack p { font-size: var(--type-caption); color: var(--secondary); }
+.transfer-declaration { display: grid; grid-template-columns: 1fr 55px 1fr 55px 1fr; align-items: center; gap: 10px; padding: 16px 0; }
+.transfer-declaration > div { border: 1px solid var(--card-border); background: color-mix(in srgb, var(--accent-soft) 56%, var(--surface-solid)); border-radius: 14px; padding: 20px 12px; min-height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; overflow-wrap: anywhere; }
+.transfer-declaration > div > .icon { color: var(--accent); width: 31px; height: 31px; }
+.transfer-declaration strong { font-size: 14px; }
+.transfer-declaration small { font-size: var(--type-caption); color: var(--secondary); }
+.transfer-declaration > .unknown-node { background: var(--state-warn-bg); border-color: color-mix(in srgb, var(--state-warn) 40%, var(--line)); }
+.declared-line { font-size: var(--type-caption); border-top: 2px dashed var(--line-strong); padding-top: 10px; color: var(--secondary); text-align: center; line-height: 1.75; }
+.visual-source-register { margin-top: 20px; }
+.visual-source-register h3 { margin-bottom: 10px; }
+.visual-source-register > div { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); font-size: var(--type-meta); flex-wrap: wrap; }
+.visual-source-register > div > .icon { color: var(--accent); width: 22px; height: 22px; }
+.visual-source-register time { font-size: var(--type-caption); color: var(--secondary); margin-left: auto; }
+.visual-evidence-tag { display: block; margin-bottom: 6px; }
+.visual-unknown { color: var(--state-warn); }
+.visual-adoption { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.classification-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 18px 0 0; border: 1px solid var(--card-border); border-radius: 13px; background: color-mix(in srgb, var(--accent-soft) 54%, var(--surface-solid)); }
+.classification-facts > div { padding: 14px 16px; }
+.classification-facts > div + div { border-left: 1px solid var(--line); }
+.classification-facts dt { font-size: var(--type-caption); color: var(--secondary); }
+.classification-facts dd { margin: 8px 0 0; font-size: 14px; font-weight: 650; }
+.visual-ai-lane { display: grid; grid-template-columns: 125px minmax(0, 1fr) 23px minmax(0, 1fr); gap: 12px; align-items: stretch; background: var(--surface-subtle); border: 1px solid var(--card-border); border-radius: 13px; margin-top: 13px; padding: 14px; }
+.visual-lane-label { display: flex; flex-direction: column; justify-content: center; gap: 7px; }
+.visual-lane-label > .icon { color: var(--accent); width: 28px; height: 28px; }
+.visual-lane-label h3 { font-size: var(--type-card-title); margin: 0; }
+.visual-lane-label small { font-size: var(--type-caption); line-height: 1.65; color: var(--secondary); }
+.visual-lane-arrow { align-self: center; color: var(--secondary); width: 23px; height: 23px; }
+.visual-ai-lane > :deep(.scenario-fact-card) { padding: 12px; background: var(--surface-solid); border-radius: 11px; }
+.visual-ai-lane :deep(.scenario-fact-card h3) { font-size: var(--type-card-title); }
+.visual-lane-observation { border: 1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line)); border-radius: 11px; background: var(--state-warn-bg); padding: 12px; min-width: 0; }
+.visual-lane-observation h3 { font-size: var(--type-card-title); margin: 0 0 10px; }
+.visual-lane-observation p { font-size: var(--type-caption); }
+.visual-lane-observation button { display: grid; gap: 7px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line)); background: none; text-align: left; font: inherit; font-size: var(--type-caption); line-height: 1.7; color: var(--ink); padding: 8px 0; width: 100%; cursor: pointer; }
+.visual-lane-observation button > strong { color: var(--accent); }
+.visual-lane-observation button > small { color: var(--secondary); }
+.visual-ai-returned { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 16px; }
+.visual-ai-returned > h3 { margin: 0 0 8px; }
+.visual-ai-returned > .visual-comparison-record { display: block; width: 100%; margin-top: 10px; }
+.visual-receiver-comparison { display: grid; grid-template-columns: 1fr 24px 1fr; gap: 14px; align-items: start; }
+.visual-receiver-comparison > div { display: grid; gap: 12px; min-width: 0; }
+.visual-receiver-comparison > div > h3 { margin: 0; padding: 10px 14px; border: 1px solid var(--card-border); border-radius: 11px; background: color-mix(in srgb, var(--accent-soft) 56%, var(--surface-solid)); font-size: var(--type-card-title); }
+.visual-receiver-comparison > .icon { align-self: center; color: var(--secondary); }
+.visual-comparison-record { background: var(--surface-subtle); border: 1px solid var(--card-border); border-radius: 12px; padding: 14px 16px; text-align: left; font: inherit; cursor: pointer; color: var(--ink); line-height: 1.75; min-width: 0; transition: border-color 170ms var(--ease-apple), background-color 170ms var(--ease-apple); }
+.visual-comparison-record:hover { border-color: var(--spot-border); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface-solid)); }
+.visual-comparison-record strong { display: block; font-size: 14.5px; margin-bottom: 7px; }
+.visual-comparison-record small { font-size: var(--type-caption); color: var(--secondary); }
+.visual-source-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.visual-source-lanes > section { min-width: 0; }
+.visual-source-lanes h3 { display: flex; align-items: center; gap: 9px; font-size: var(--type-card-title); background: color-mix(in srgb, var(--accent-soft) 56%, var(--surface-solid)); padding: 10px 14px; border-radius: 11px; margin: 0; }
+.visual-source-lanes h3 > .icon { width: 21px; height: 21px; color: var(--accent); }
+.visual-source-lanes ol { list-style: none; margin: 14px 0 0 9px; padding: 0 0 0 18px; border-left: 1.5px solid color-mix(in srgb, var(--accent) 32%, var(--line)); }
+.visual-source-lanes li { position: relative; padding: 0 0 18px; overflow-wrap: anywhere; font-size: var(--type-meta); }
+.visual-source-lanes li::before { content: ''; position: absolute; left: -24px; top: 5px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface-solid); background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.visual-source-lanes time { display: block; font-size: var(--type-caption); color: var(--accent); margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.visual-source-lanes p { margin: 6px 0; }
+.visual-source-lanes small { font-size: var(--type-caption); color: var(--secondary); }
+.visual-exit-chain { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.visual-exit-chain > div { background: var(--surface-subtle); border: 1px solid var(--card-border); padding: 14px; border-radius: 12px; display: grid; gap: 8px; }
+.visual-exit-chain .icon { color: var(--state-warn); width: 23px; height: 23px; }
+.visual-exit-chain strong { font-size: 14px; }
+.visual-exit-chain span { font-size: var(--type-caption); color: var(--secondary); }
+.visual-version-pair { display: grid; grid-template-columns: 1fr 23px 1fr; align-items: center; gap: 14px; margin-bottom: 20px; }
+.visual-version-pair section { background: color-mix(in srgb, var(--accent-soft) 56%, var(--surface-solid)); border: 1px solid var(--card-border); border-radius: 13px; padding: 15px 16px; }
+.visual-version-pair section:last-child { background: var(--state-warn-bg); border-color: color-mix(in srgb, var(--state-warn) 40%, var(--line)); }
+.visual-version-pair span { font-size: var(--type-caption); color: var(--secondary); }
+.visual-version-pair h3 { font-size: var(--type-card-title); margin: 9px 0; }
+.visual-version-pair p { margin: 6px 0; }
+.visual-version-pair > .icon { color: var(--accent); width: 23px; height: 23px; }
+.visual-fact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.visual-execution-gap { padding: 16px; display: flex; gap: 12px; background: var(--state-warn-bg); border: 1px solid color-mix(in srgb, var(--state-warn) 40%, var(--line)); border-radius: 13px; margin-top: 18px; }
+.visual-execution-gap > .icon { flex: none; width: 24px; height: 24px; color: var(--state-warn); }
+.visual-execution-gap h3 { margin: 0 0 6px; font-size: var(--type-card-title); }
+.visual-execution-gap p { margin: 0; }
+.visual-reference-requirements { margin: 20px 0 0; padding-left: 20px; line-height: 1.85; font-size: var(--type-meta); color: var(--secondary); max-width: 72ch; }
+.visual-material-ledger { border: 1px solid var(--card-border); border-radius: 14px; background: var(--surface-solid); padding: 16px 20px; box-shadow: var(--card-specular); }
+.visual-material-ledger h2 { font-size: var(--type-section-title); margin: 0 0 12px; }
+.visual-material-ledger > div { display: flex; align-items: center; gap: 13px; padding: 12px 0; border-top: 1px solid var(--line); flex-wrap: wrap; font-size: var(--type-meta); }
+.visual-material-ledger .badge { font-size: var(--type-caption); }
+.visual-material-ledger > div > .icon { width: 20px; height: 20px; color: var(--accent); }
+.visual-material-ledger .table-link { margin-left: auto; }
+.scenario-visual .table-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-size: var(--type-caption); text-align: left; cursor: pointer; }
+.scenario-visual .table-link > .icon { width: 16px; height: 16px; flex: none; }
+.scenario-visual :is(a, button, summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+
+@media (max-width: 1500px) {
+  .visual-workspace { grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; }
+  .visual-panel { padding: 16px; }
+  .processing-chain { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .processing-chain > :deep(.scenario-fact-card + .scenario-fact-card::before) { display: none; }
+  .visual-stages { padding: 12px; gap: 6px; }
+  .visual-stages li { gap: 6px; }
+  .visual-stages strong { font-size: var(--type-caption); }
+  .visual-stages li > .icon { display: none; }
+  .visual-ai-lane { grid-template-columns: 100px minmax(0, 1fr) 17px minmax(0, 1fr); gap: 8px; padding: 10px; }
+  .visual-adoption { grid-template-columns: minmax(0, 1fr); }
+  .visual-adoption > :deep(.scenario-fact-card) { padding: 13px; }
+  .visual-adoption :deep(.scenario-fact-card ul) { display: flex; flex-wrap: wrap; gap: 12px; }
+  .visual-adoption :deep(.scenario-fact-card li) { flex: 1 1 180px; }
+  .visual-adoption :deep(.scenario-fact-card li + li) { border: 0; margin: 0; padding: 0; }
+}
+@media (max-width: 1099px) {
+  .visual-workspace { grid-template-columns: minmax(0, 1fr); }
+  .visual-inspector { position: static; max-height: none; overflow: visible; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .visual-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .visual-ai-lane { grid-template-columns: 125px minmax(0, 1fr) 23px minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .visual-scope { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .visual-scope > .visual-scope-links { flex-wrap: wrap; flex: auto; }
+  .visual-scope .table-link { align-self: flex-start; }
+  .visual-panel-heading { align-items: flex-start; flex-wrap: wrap; gap: 7px; }
+  .visual-panel { padding: 14px; }
+  .visual-runtime-scope, .visual-inspector, .visual-fact-grid, .visual-source-lanes, .processing-chain, .visual-ai-lane, .transfer-declaration, .visual-receiver-comparison, .visual-version-pair, .classification-facts, .visual-difference td > div { grid-template-columns: minmax(0, 1fr); }
+  .visual-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .visual-lane-label { flex-direction: row; align-items: center; flex-wrap: wrap; justify-content: flex-start; }
+  .visual-lane-label small { flex-basis: 100%; }
+  .visual-lane-arrow { display: none; }
+  .transfer-declaration { padding: 0; }
+  .declared-line { border-top: 0; border-left: 1px dashed var(--line); margin: auto; padding-left: 15px; }
+  .visual-receiver-comparison > .icon, .visual-version-pair > .icon { transform: rotate(90deg); justify-self: center; }
+  .classification-facts > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  .visual-exit-chain { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .visual-material-ledger .table-link { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scenario-visual * { scroll-behavior: auto !important; animation: none !important; }
+}
 </style>
-
-<style scoped>.visual-runtime-scope{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px;border:1px solid var(--line);border-radius:7px;margin:0;padding:14px;background:var(--surface-subtle)}.visual-runtime-scope dt{font-size:12px;color:var(--secondary)}.visual-runtime-scope dd{margin:5px 0 0;font-size:13px;overflow-wrap:anywhere}.visual-ai-returned{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}.visual-ai-returned>h3{margin:0 0 8px}.visual-ai-returned>.visual-comparison-record{display:block;width:100%;margin-top:10px}@media(max-width:700px){.visual-runtime-scope{grid-template-columns:1fr}}</style>
-
-<style scoped>.visual-scope>.visual-scope-links{gap:14px;flex:none}.visual-stage-note{font-size:12px}.visual-scope{padding-top:10px;padding-bottom:10px}.visual-stages{padding-top:10px;padding-bottom:10px}@media(max-width:700px){.visual-scope>.visual-scope-links{flex-wrap:wrap;flex:auto}}</style>

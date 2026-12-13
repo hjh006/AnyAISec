@@ -32,7 +32,7 @@ const checks = computed(() => [...new Map(findings.value.flatMap(finding =>
           <tr v-for="action in actions" :key="action.actionId">
             <th scope="row">{{ findings.find(finding => finding.id === action.findingId)?.title || action.findingId }}</th>
             <td><a class="table-link" :href="href('operations/' + action.actionId)">#{{ action.actionId }} · v{{ action.revision }}</a></td>
-            <td>{{ controlStatusLabels[action.status] || action.status }}</td>
+            <td><span class="badge" :class="['applied','approved','verified','completed'].includes(action.status) ? 'status-verified' : ['rejected','failed','revoked'].includes(action.status) ? 'status-danger' : ['pending','submitted','in_review'].includes(action.status) ? 'status-in_review' : 'status-draft'">{{ controlStatusLabels[action.status] || action.status }}</span></td>
             <td>{{ action.result ? controlResultLabel(action.result.code) : '尚未收到回执' }}</td>
           </tr>
         </tbody>
@@ -62,9 +62,9 @@ const checks = computed(() => [...new Map(findings.value.flatMap(finding =>
       <button v-if="editor" class="button button-secondary" type="button" :disabled="!canRun" @click="emit('rerun')">按本次范围复查</button>
     </div>
     <dl class="incident-retest-comparison">
-      <div><dt>前次检查</dt><dd>{{ run.previousRunId ? '#' + run.previousRunId : '尚未关联前次检查' }}</dd></div>
-      <div><dt>当前检查</dt><dd>#{{ run.id }}<span>{{ formatDate(run.createdAt) }}</span></dd></div>
-      <div>
+      <div class="glass-spotlight"><dt>前次检查</dt><dd>{{ run.previousRunId ? '#' + run.previousRunId : '尚未关联前次检查' }}</dd></div>
+      <div class="glass-spotlight"><dt>当前检查</dt><dd>#{{ run.id }}<span>{{ formatDate(run.createdAt) }}</span></dd></div>
+      <div class="glass-spotlight">
         <dt>来源复测</dt>
         <dd :class="{ 'has-new-observation': run.retestState === 'new_source_observation' }">{{ scenarioCheckRetestLabels[run.retestState] || run.retestState || '尚未取得复测证据' }}</dd>
       </div>
@@ -85,9 +85,13 @@ const checks = computed(() => [...new Map(findings.value.flatMap(finding =>
 .incident-stage-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; }
 .incident-stage-heading h2 { font-size: var(--type-section-title); margin: 0 0 4px; }
 .incident-stage p { margin: 0; color: var(--secondary); font-size: var(--type-meta); line-height: 1.65; }
-.incident-stage .button { min-height: 44px; }
+.incident-stage .button { min-height: var(--control-height, 38px); }
 .incident-stage .table-link { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; overflow-wrap: anywhere; }
-.incident-receipts { min-width: 520px; }
+.incident-receipts { min-width: 520px; table-layout: fixed; }
+.incident-receipts thead th:nth-child(1) { width: 36%; }
+.incident-receipts thead th:nth-child(2) { width: 18%; }
+.incident-receipts thead th:nth-child(3) { width: 18%; }
+.incident-receipts thead th:nth-child(4) { width: 28%; }
 .incident-receipts :is(th, td) { text-align: start; font-size: var(--type-meta); }
 .incident-stage-list { border-top: 1px solid var(--line); padding-top: 14px; }
 .incident-stage-list h3 { margin: 0 0 6px; font-size: var(--type-card-title); }
@@ -96,15 +100,35 @@ const checks = computed(() => [...new Map(findings.value.flatMap(finding =>
 .incident-stage-list li + li { border-top: 1px solid var(--line); }
 .incident-stage-list li > div { flex: 1 1 260px; min-width: 0; }
 .incident-stage-list li .badge { margin-inline-start: 8px; }
-.incident-retest-comparison { display: grid; grid-template-columns: 1fr 1fr 1.5fr; margin: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); }
-.incident-retest-comparison div { min-width: 0; padding: 14px 16px; }
-.incident-retest-comparison div + div { border-inline-start: 1px solid var(--line); }
+.incident-retest-comparison { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 12px; margin: 0; }
+.incident-retest-comparison > div {
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular);
+  background:
+    linear-gradient(90deg, var(--accent), transparent) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.incident-retest-comparison > div:nth-child(2) {
+  background:
+    linear-gradient(90deg, var(--violet), transparent) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+}
+.incident-retest-comparison > div:nth-child(3) {
+  background:
+    linear-gradient(90deg, var(--teal), transparent) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+}
+.incident-retest-comparison > div:hover { transform: translateY(-1px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow); }
 .incident-retest-comparison dt, .incident-retest-comparison dd span { color: var(--secondary); font-size: var(--type-meta); }
-.incident-retest-comparison dd { display: grid; gap: 4px; margin: 4px 0 0; font-weight: 650; overflow-wrap: anywhere; }
+.incident-retest-comparison dd { display: grid; gap: 4px; margin: 6px 0 0; font-weight: 680; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .incident-retest-comparison dd.has-new-observation { color: var(--teal); }
 .incident-retest-comparison dd span { font-weight: 400; }
 @media (max-width: 580px) {
   .incident-retest-comparison { grid-template-columns: 1fr 1fr; }
-  .incident-retest-comparison div:last-child { grid-column: 1 / -1; border-inline-start: 0; border-top: 1px solid var(--line); }
+  .incident-retest-comparison > div:last-child { grid-column: 1 / -1; }
 }
 </style>

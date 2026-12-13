@@ -86,8 +86,8 @@ onBeforeUnmount(() => active.abort())
       <a class="button button-secondary" :href="home + '/automation'">查看自动采集</a>
     </section>
     <template v-if="record && table">
-      <dl class="scope-strip postgres-counts" aria-label="本次采集范围"><div><dt>字段</dt><dd>{{ table.columns.length }}</dd></div><div><dt>疑似敏感字段</dt><dd>{{ candidates.length }}</dd></div><div><dt>直接授权记录</dt><dd>{{ table.grants.length }}</dd></div><div><dt>采集时间</dt><dd class="postgres-count-date"><time :datetime="record.observedAt">{{ formatDate(record.observedAt) }}</time></dd></div></dl>
-      <div class="postgres-workbench"><aside class="panel governance-pg-tree"><div class="panel-heading"><h2>当前资产目录</h2></div><p><Icon name="workspace"/>{{table.schema||'Schema 未记录'}}</p><strong><Icon name="assets"/>{{table.name}}</strong><p class="field-hint">{{table.sourceRef}}</p><a class="table-link" :href="home+'/assets'">返回完整资产台账 <Icon name="chevron"/></a><p class="governance-inline-note">仅展示当前明确对象，其他表与字段需从资产台账选择。</p></aside><div class="section-stack postgres-main"><nav class="postgres-tabs" aria-label="查看采集证据"><button v-for="tab in tabs" :key="tab.id" :class="{ active: selectedTab === tab.id }" :aria-pressed="selectedTab === tab.id" type="button" @click="selectedTab = tab.id">{{ tab.label }}<span v-if="tab.count !== undefined">{{ tab.count }}</span></button></nav>
+      <dl class="scope-strip postgres-counts" aria-label="本次采集范围"><div class="glass-spotlight"><dt>字段</dt><dd>{{ table.columns.length.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>疑似敏感字段</dt><dd>{{ candidates.length.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>直接授权记录</dt><dd>{{ table.grants.length.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>采集时间</dt><dd class="postgres-count-date"><time :datetime="record.observedAt">{{ formatDate(record.observedAt) }}</time></dd></div></dl>
+      <div class="postgres-workbench"><aside class="panel governance-pg-tree" aria-label="当前资产目录"><div class="panel-heading"><h2>当前资产目录</h2></div><p><Icon name="workspace"/>{{table.schema||'Schema 未记录'}}</p><strong><Icon name="assets"/>{{table.name}}</strong><p class="field-hint">{{table.sourceRef}}</p><a class="table-link" :href="home+'/assets'">返回完整资产台账 <Icon name="chevron"/></a><p class="governance-inline-note">仅展示当前明确对象，其他表与字段需从资产台账选择。</p></aside><div class="section-stack postgres-main"><nav class="postgres-tabs" aria-label="查看采集证据"><button v-for="tab in tabs" :key="tab.id" :class="{ active: selectedTab === tab.id }" :aria-pressed="selectedTab === tab.id" type="button" @click="selectedTab = tab.id">{{ tab.label }}<span v-if="tab.count !== undefined">{{ tab.count }}</span></button></nav>
 <section v-show="selectedTab === 'columns'" class="panel postgres-panel" aria-labelledby="postgres-columns-title">
         <div class="panel-heading">
           <div><h2 id="postgres-columns-title">字段与自动识别</h2><p>按字段名称和类型识别疑似敏感字段，供分级分类时核对。</p></div>
@@ -96,17 +96,17 @@ onBeforeUnmount(() => active.abort())
                   @click="candidatesOnly = !candidatesOnly">仅看疑似敏感</button>
         </div>
         <div v-if="visibleColumns.length" class="table-scroll" role="region" tabindex="0" aria-label="字段识别表">
-          <table class="data-table postgres-table">
+          <table class="data-table postgres-table postgres-columns-table">
             <thead>
-              <tr><th scope="col">字段</th><th scope="col">数据类型</th><th scope="col">可为空</th><th scope="col">疑似敏感</th><th scope="col">采集角色读取权限</th></tr>
+              <tr><th scope="col">字段</th><th scope="col">数据类型</th><th scope="col" class="table-center">可为空</th><th scope="col">疑似敏感</th><th scope="col">采集角色读取权限</th></tr>
             </thead>
             <tbody>
               <tr v-for="column in visibleColumns" :key="column.ordinal" :class="{'governance-selected-row':selectedColumn?.name===column.name}">
                 <th scope="row"><button type="button" class="governance-record-select mono" :aria-pressed="selectedColumn?.name===column.name" @click="selectedColumnName=column.name">{{ column.name }}</button><span v-if="column.comment" class="table-secondary">{{ column.comment }}</span></th>
                 <td class="mono">{{ column.type }}</td>
-                <td>{{ column.nullable ? '是' : '否' }}</td>
+                <td class="table-center">{{ column.nullable ? '是' : '否' }}</td>
                 <td><span v-if="column.sensitivity" class="badge status-needs_work">{{ postgresSensitivityLabel(column.sensitivity) }}</span><span v-else>—</span></td>
-                <td>{{ column.canSelect === undefined ? '未记录' : column.canSelect ? '有 SELECT 权限' : '缺少 SELECT 权限' }}</td>
+                <td><span class="badge" :class="column.canSelect === undefined ? 'status-draft' : column.canSelect ? 'status-verified' : 'status-needs_work'">{{ column.canSelect === undefined ? '未记录' : column.canSelect ? '有 SELECT 权限' : '缺少 SELECT 权限' }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -119,20 +119,20 @@ onBeforeUnmount(() => active.abort())
           <span class="badge status-draft">{{ postgresProfileStatusLabels[analysis.status] || analysis.status }}</span>
         </div>
         <dl class="detail-list">
-          <div><dt>样本可见行数</dt><dd>{{ analysis.rowsScanned }} 行</dd></div>
-          <div><dt>本轮行数上限</dt><dd>{{ analysis.rowLimit }} 行</dd></div>
+          <div><dt>样本可见行数</dt><dd>{{ analysis.rowsScanned.toLocaleString('zh-CN') }} 行</dd></div>
+          <div><dt>本轮行数上限</dt><dd>{{ analysis.rowLimit.toLocaleString('zh-CN') }} 行</dd></div>
         </dl>
         <p class="postgres-profile-hint">计数来自有界前缀样本，规模和人数需另行核验。</p>
         <ul v-if="analysis.warnings?.length" class="postgres-profile-warnings"><li v-for="warning in analysis.warnings" :key="warning">{{ postgresProfileWarning(warning) }}</li></ul>
         <div v-if="analysis.columns?.length" class="table-scroll" role="region" tabindex="0" aria-label="源库格式聚合表">
-          <table class="data-table postgres-table">
-            <thead><tr><th scope="col">字段</th><th scope="col" class="postgres-count">可见非空行数</th><th scope="col">格式命中行数</th></tr></thead>
+          <table class="data-table postgres-table postgres-content-table">
+            <thead><tr><th scope="col">字段</th><th scope="col" class="table-number postgres-count">可见非空行数</th><th scope="col" class="table-number">格式命中行数</th></tr></thead>
             <tbody>
               <tr v-for="column in analysis.columns" :key="column.column">
                 <th scope="row" class="mono">{{ column.column }}</th>
-                <td class="postgres-count">{{ column.nonNullRows }}<span v-if="column.limitedRows" class="table-secondary">{{ column.limitedRows }} 行超出格式分析长度</span></td>
-                <td>
-                  <span v-for="match in column.matches" :key="match.category" class="table-secondary">{{ postgresSensitivityLabel(match.category) }} · {{ match.count }} 行</span>
+                <td class="table-number postgres-count">{{ column.nonNullRows.toLocaleString('zh-CN') }}<span v-if="column.limitedRows" class="table-secondary">{{ column.limitedRows.toLocaleString('zh-CN') }} 行超出格式分析长度</span></td>
+                <td class="table-number">
+                  <span v-for="match in column.matches" :key="match.category" class="table-secondary">{{ postgresSensitivityLabel(match.category) }} · {{ match.count.toLocaleString('zh-CN') }} 行</span>
                 </td>
               </tr>
             </tbody>
@@ -149,7 +149,7 @@ onBeforeUnmount(() => active.abort())
             <thead>
               <tr>
                 <th scope="col">被授权角色</th><th scope="col">对象</th><th scope="col">权限</th>
-                <th scope="col">可转授权</th><th scope="col">Schema USAGE</th><th scope="col">授权方</th>
+                <th scope="col" class="table-center">可转授权</th><th scope="col" class="table-center">Schema USAGE</th><th scope="col">授权方</th>
               </tr>
             </thead>
             <tbody>
@@ -161,8 +161,8 @@ onBeforeUnmount(() => active.abort())
                 <td v-if="grant.column" class="mono">{{ grant.column }}<span class="table-secondary">字段</span></td>
                 <td v-else>整表</td>
                 <td class="mono">{{ grant.privilege }}</td>
-                <td>{{ grant.grantable ? '是' : '否' }}</td>
-                <td>{{ grant.schemaUsage ? '有' : '未检出' }}</td>
+                <td class="table-center">{{ grant.grantable ? '是' : '否' }}</td>
+                <td class="table-center">{{ grant.schemaUsage ? '有' : '未检出' }}</td>
                 <td class="mono">{{ grant.grantor || '—' }}</td>
               </tr>
             </tbody>
@@ -173,11 +173,11 @@ onBeforeUnmount(() => active.abort())
 <section v-if="table.constraints?.length" v-show="selectedTab === 'constraints'" class="panel postgres-panel" aria-labelledby="postgres-constraints-title">
         <div class="panel-heading"><h2 id="postgres-constraints-title">表约束</h2></div>
         <div class="table-scroll" role="region" tabindex="0" aria-label="表约束记录表">
-          <table class="data-table postgres-table">
+          <table class="data-table postgres-table postgres-constraints-table">
             <thead><tr><th scope="col">约束</th><th scope="col">类型</th><th scope="col">字段</th><th scope="col">验证状态</th></tr></thead>
             <tbody><tr v-for="constraint in table.constraints" :key="constraint.name">
               <th scope="row" class="mono">{{ constraint.name }}</th><td>{{ constraintLabels[constraint.type] || constraint.type }}</td>
-              <td class="mono">{{ constraint.columns?.join('、') || '—' }}</td><td>{{ constraint.validated ? '已验证' : '待验证' }}</td>
+              <td class="mono">{{ constraint.columns?.join('、') || '—' }}</td><td><span class="badge" :class="constraint.validated ? 'status-verified' : 'status-draft'">{{ constraint.validated ? '已验证' : '待验证' }}</span></td>
             </tr></tbody>
           </table>
         </div>
@@ -185,14 +185,14 @@ onBeforeUnmount(() => active.abort())
 <section v-if="record.classification" v-show="selectedTab === 'evaluation'" class="panel postgres-panel" aria-labelledby="postgres-classification-title">
         <div class="panel-heading"><h2 id="postgres-classification-title">本次采集的自动判定</h2></div>
         <div class="postgres-profile-body"><ClassificationEvaluation :automatic="record.classification" compact /></div>
-      </section></div><aside class="context-rail postgres-context"><section class="panel postgres-panel" aria-labelledby="postgres-observation-title" :aria-busy="loading">
+      </section></div><aside class="context-rail postgres-context" aria-label="资产字段与权限说明"><section class="panel postgres-panel" aria-labelledby="postgres-observation-title" :aria-busy="loading">
         <div class="panel-heading">
           <div><h2 id="postgres-observation-title">采集概况</h2><p>字段和权限来自本次 PostgreSQL 系统目录快照。</p></div>
           <span v-if="hasPublicSelect" class="badge status-needs_work">PUBLIC SELECT 授权</span>
         </div>
         <dl class="detail-list">
           <div><dt>表所有者</dt><dd class="mono">{{ table.owner || '未记录' }}</dd></div>
-          <div><dt>字段自动识别</dt><dd>{{ table.columns.length }} 个字段 · {{ candidates.length }} 个疑似敏感</dd></div>
+          <div><dt>字段自动识别</dt><dd>{{ table.columns.length.toLocaleString('zh-CN') }} 个字段 · {{ candidates.length.toLocaleString('zh-CN') }} 个疑似敏感</dd></div>
           <div v-if="table.metadataStatus"><dt>元数据范围</dt><dd>{{ postgresProfileStatusLabels[table.metadataStatus] || table.metadataStatus }}</dd></div>
           <div v-if="table.estimatedRows !== undefined"><dt>优化器估计行数</dt><dd>{{ table.estimatedRows }}<span class="table-secondary">估计可能陈旧，实际规模待核验。</span></dd></div>
           <div v-if="table.rowSecurity"><dt>行级策略</dt><dd>{{ table.rowSecurity.active ? '当前角色受行级策略限制' : '当前角色无行级策略过滤' }}</dd></div>
@@ -218,11 +218,82 @@ onBeforeUnmount(() => active.abort())
 
 <style scoped>
 .postgres-profile-body { padding: 16px 20px; }
-.postgres-workbench{display:grid;grid-template-columns:minmax(0,1fr) 300px;align-items:start;gap:16px}.postgres-workbench>*{min-width:0}.postgres-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:18px 20px;margin-bottom:16px;gap:20px}.postgres-counts dt{font-size:12px;color:var(--secondary)}.postgres-counts dd{font-size:var(--type-metric);font-weight:650;margin-top:8px;letter-spacing:-.03em}.postgres-counts .postgres-count-date{font-size:12px;letter-spacing:normal}.postgres-tabs{display:flex;gap:22px;padding:0 20px;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow-x:auto}.postgres-tabs>button{display:flex;align-items:center;gap:7px;flex-shrink:0;border:0;border-bottom:2px solid transparent;padding:15px 0;background:none;color:var(--secondary);font:inherit;cursor:pointer}.postgres-tabs>button.active{border-color:var(--accent);color:var(--accent);font-weight:650}.postgres-tabs>button>span{border-radius:4px;padding:1px 5px;background:var(--surface-subtle);font-size:12px}.postgres-context .detail-list{grid-template-columns:minmax(0,1fr)}.postgres-context .panel-heading{align-items:flex-start;flex-direction:column;gap:10px}.postgres-context dd{overflow-wrap:anywhere}.postgres-context .detail-list .detail-wide{grid-column:auto}.postgres-boundary{padding:20px}.postgres-boundary h3{font-size:14px}.postgres-boundary p{margin:10px 0;font-size:12px;line-height:1.75;color:var(--secondary)}.postgres-boundary .table-link{display:inline-flex;align-items:center;gap:8px}.postgres-main .postgres-panel{margin:0}.postgres-main .postgres-table{min-width:630px}@media(max-width:1399px){.postgres-workbench{grid-template-columns:minmax(0,1fr) 270px}.postgres-tabs{gap:16px}}
-.postgres-profile-hint { margin: 0 1.1rem .65rem; color: var(--secondary); font-size: .83rem; }
-.postgres-profile-warnings { margin: .45rem 1.1rem .8rem; padding-left: 1.1rem; color: var(--warning); font-size: .83rem; }
-.postgres-context{display:grid;gap:16px}.postgres-counts dd{color:var(--ink)}
-.postgres-record h1,.postgres-record .postgres-source-ref,.postgres-record .governance-pg-tree p,.postgres-record .governance-pg-tree strong,.postgres-record .governance-field-evidence,.postgres-table th,.postgres-table td{overflow-wrap:anywhere}
-.postgres-table :is(th,td){vertical-align:top}
-.postgres-table .postgres-count{text-align:right;font-variant-numeric:tabular-nums}
+.postgres-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 16px; }
+.postgres-workbench > * { min-width: 0; }
+.postgres-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; padding: 0; border: 0; background: transparent; margin-bottom: 16px; gap: 12px; }
+.postgres-counts > div {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 15px 18px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple);
+}
+.postgres-counts > div:hover { transform: translateY(-2px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow-hover); }
+.postgres-counts > div:nth-child(2) { background: linear-gradient(90deg, var(--warning), color-mix(in srgb, var(--warning) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat, var(--surface-solid); }
+.postgres-counts > div:nth-child(3) { background: linear-gradient(90deg, var(--teal), color-mix(in srgb, var(--teal) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat, var(--surface-solid); }
+.postgres-counts > div:nth-child(4) { background: linear-gradient(90deg, var(--violet), color-mix(in srgb, var(--violet) 24%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat, var(--surface-solid); }
+.postgres-counts dt { font-size: var(--type-caption); font-weight: 560; color: var(--secondary); }
+.postgres-counts dd { font-size: var(--type-metric); font-weight: 700; margin-top: 8px; letter-spacing: -.03em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.postgres-counts > div:nth-child(2) dd { color: var(--warning); }
+.postgres-counts > div:nth-child(3) dd { color: var(--teal); }
+.postgres-counts .postgres-count-date { font-size: 14px; font-weight: 640; letter-spacing: normal; line-height: 1.5; }
+.postgres-tabs > button > span { border-radius: 999px; padding: 1px 7px; background: var(--surface-subtle); font-size: var(--type-caption); font-weight: 600; font-variant-numeric: tabular-nums; }
+.postgres-context { display: grid; gap: 16px; position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.postgres-context .detail-list { grid-template-columns: minmax(0, 1fr); }
+.postgres-context .panel-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+.postgres-context .panel-heading > div:first-child { flex: 0 0 auto; width: 100%; }
+.postgres-context dd { overflow-wrap: anywhere; }
+.postgres-context .detail-list .detail-wide { grid-column: auto; }
+.postgres-boundary { padding: 20px; }
+.postgres-boundary h3 { font-size: var(--type-card-title); }
+.postgres-boundary p { margin: 10px 0; font-size: var(--type-meta); line-height: 1.7; color: var(--secondary); max-width: 65ch; }
+.postgres-boundary .table-link { display: inline-flex; align-items: center; gap: 8px; }
+.postgres-main .postgres-panel { margin: 0; }
+.postgres-main .postgres-table { min-width: 660px; table-layout: fixed; }
+.postgres-main .postgres-table.postgres-columns-table { min-width: 780px; }
+.postgres-columns-table th:first-child { width: 24%; }
+.postgres-columns-table th:nth-child(2) { width: 20%; }
+.postgres-columns-table th:nth-child(3) { width: 13%; }
+.postgres-columns-table th:nth-child(4) { width: 19%; }
+.postgres-columns-table th:last-child { width: 24%; }
+.postgres-content-table th:first-child { width: 30%; }
+.postgres-content-table th:nth-child(2) { width: 26%; }
+.postgres-content-table th:last-child { width: 44%; }
+.postgres-grants th:first-child { width: 20%; }
+.postgres-grants th:nth-child(2) { width: 18%; }
+.postgres-grants th:nth-child(3) { width: 16%; }
+.postgres-grants th:nth-child(4) { width: 12%; }
+.postgres-grants th:nth-child(5) { width: 14%; }
+.postgres-grants th:last-child { width: 20%; }
+.postgres-constraints-table th:first-child { width: 32%; }
+.postgres-constraints-table th:nth-child(2) { width: 16%; }
+.postgres-constraints-table th:nth-child(3) { width: 34%; }
+.postgres-constraints-table th:last-child { width: 18%; }
+.postgres-profile-hint { margin: 0 18px 10px; color: var(--secondary); font-size: var(--type-caption); }
+.postgres-profile-warnings { margin: 8px 18px 14px; padding-left: 18px; color: var(--warning); font-size: var(--type-caption); }
+.postgres-record h1, .postgres-record .postgres-source-ref, .postgres-record .governance-pg-tree p, .postgres-record .governance-pg-tree strong, .postgres-record .governance-field-evidence, .postgres-table th, .postgres-table td { overflow-wrap: anywhere; }
+.postgres-table :is(th, td) { vertical-align: top; }
+.postgres-table .postgres-count { text-align: right; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1399px) {
+  .postgres-workbench { grid-template-columns: minmax(0, 1fr) 270px; }
+}
+@media (max-width: 1099px) {
+  .postgres-workbench { grid-template-columns: minmax(0, 1fr); }
+  .postgres-context { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 767px) {
+  .postgres-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+}
+@media (max-width: 480px) {
+  .postgres-counts { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

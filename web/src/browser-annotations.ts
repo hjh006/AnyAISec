@@ -1,22 +1,65 @@
-export interface BrowserAnnotationCandidate {index:number;scanId:number;method:string;route:string;field:string;location:string;match:'exact_name';status:'candidate'}
-export interface BrowserAnnotationField { name:string; label:string; elementKind:string; locator:string; category:string; targetField:string; note:string;apiCandidate?:BrowserAnnotationCandidate }
-export interface BrowserAnnotationInput { assetId:number; page:{origin:string;path:string;title:string}; fields:BrowserAnnotationField[] }
-export interface BrowserAnnotation extends BrowserAnnotationInput { id:number;assetName:string;actor:string;createdAt:string;snapshotDigest:string;replayed?:boolean }
-export function parseBrowserAnnotation(value:unknown):Omit<BrowserAnnotationInput,'assetId'> {
-  if(!value||typeof value!=='object')throw new Error('标签文件格式无效。')
-  const input=value as Record<string,unknown>, page=input.page as Record<string,unknown>
-  if(!page||typeof page.origin!=='string'||typeof page.path!=='string'||!Array.isArray(input.fields)||input.fields.length<1||input.fields.length>100)throw new Error('请选择包含1至100个字段的标签文件。')
-  const text=(value:unknown,max:number)=>{if(value==null)return '';if(typeof value!=='string'||value.length>max||/[\u0000-\u001f\u007f]/.test(value))throw new Error('标签含有无效文本或长度超限。');return value}
-  const origin=new URL(page.origin)
-  if(!['http:','https:'].includes(origin.protocol)||origin.username||origin.password||origin.search||origin.hash||!['','/'].includes(origin.pathname)||!page.path.startsWith('/')||/[?#]/.test(page.path))throw new Error('页面标识须为不含查询参数和片段的HTTP或HTTPS来源与路径。')
-  const allowed=new Set(['input','select','textarea','label','th','columnheader'])
-  return {page:{origin:origin.origin,path:text(page.path,400),title:text(page.title,120)},fields:input.fields.map(raw=>{
-    if(!raw||typeof raw!=='object')throw new Error('字段格式无效。')
-    const f=raw as Record<string,unknown>
-    // Reject data-bearing extensions to the structural-label-only format.
-    if(Object.keys(f).some(key=>!['name','label','elementKind','locator','category','targetField','note'].includes(key)))throw new Error('字段文件含有不支持的数据项。只允许字段标识，不允许输入值或页面正文。')
-    const result={name:text(f.name,120),label:text(f.label,120),elementKind:text(f.elementKind,20),locator:text(f.locator,200),category:text(f.category,80),targetField:text(f.targetField,160),note:text(f.note,240)}
-    if((!result.name&&!result.label)||!allowed.has(result.elementKind))throw new Error('字段名称或元素类型无效。')
-    return result
-  })}
+import { parseResultJSON } from './result-fields.ts'
+export interface BrowserAnnotationField {
+  slot: number
+  category: string
+  elementKind: string
+  apiFieldSlot?: number
+}
+export interface BrowserAnnotationInput {
+  assetId: number
+  pageRef: string
+  scanId?: number
+  fields: BrowserAnnotationField[]
+}
+export interface BrowserAnnotation {
+  id: number
+  assetId: number
+  createdAt: string
+  legacy?: boolean
+  replayed?: boolean
+  page: { pageRef?: string; scanId?: number }
+  fields: BrowserAnnotationField[]
+}
+export interface BrowserAnnotationCandidate { slot: number; apiFieldSlot: number; scanId: number; category: string; status: string }
+export const categoryNames: Record<string, string> = {
+  email: '电子邮箱', phone: '电话', national_id: '身份标识', financial_account: '金融账户', credential: '凭证',
+  personal_name: '姓名', address: '地址', ip_address: 'IP 地址', business: '业务信息', confidential: '机密', other: '其他', unknown: '未知',
+}
+export const fieldTypes: Record<string, string> = {
+  input: '输入框', select: '选择框', textarea: '文本框', label: '标签', th: '表头', columnheader: '列标题',
+}
+function record(value: unknown, keys: string[]): value is Record<string,unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key))
+}
+function positive(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max
+}
+export function parseBrowserAnnotation(input: unknown): BrowserAnnotationInput {
+  const invalid = new Error('仅支持客户侧生成的字段结果。请检查资产编号、页面代号和字段槽号。')
+  if (!record(input,['assetId','pageRef','scanId','fields']) || !positive(input.assetId) ||
+    typeof input.pageRef !== 'string' || !/^[0-9a-f]{32}$/.test(input.pageRef) ||
+    (input.scanId !== undefined && !positive(input.scanId)) || !Array.isArray(input.fields) ||
+    !input.fields.length || input.fields.length > 100) throw invalid
+  const used = new Set<number>()
+  const fields = input.fields.map(field => {
+    if (!record(field, ['slot','category','elementKind','apiFieldSlot']) || !positive(field.slot,65535) ||
+      used.has(field.slot) || typeof field.category !== 'string' || !Object.hasOwn(categoryNames,field.category) ||
+      typeof field.elementKind !== 'string' || !Object.hasOwn(fieldTypes,field.elementKind) ||
+      (field.apiFieldSlot !== undefined && (!positive(field.apiFieldSlot,65535) || !input.scanId))) throw invalid
+    used.add(field.slot)
+    return { slot: field.slot, category: field.category, elementKind: field.elementKind, apiFieldSlot: field.apiFieldSlot }
+  })
+  return { assetId: input.assetId, pageRef: input.pageRef, scanId: input.scanId, fields }
+}
+
+export function decodeAnnotation(value: string) {
+  if (value.length > 22000 || !/^[A-Za-z0-9_-]+$/.test(value)) return
+  try {
+    const data = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
+    if (data.length > 16384) return
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(data, c => c.charCodeAt(0)))
+    return parseBrowserAnnotation(parseResultJSON(text))
+  } catch {
+    return
+  }
 }

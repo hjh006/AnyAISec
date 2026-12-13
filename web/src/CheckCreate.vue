@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import TeamReference from './TeamReference.vue'
+import { isTeamReference } from './team-reference'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { activityCheckHints, activityKindLabels, type Activity, type ActivityPage } from './activity'
+import { activityCheckHints, activityLabel, activityOption, activityKindLabels, type Activity, type ActivityPage } from './activity'
 import { readRuntimeCheckIntent, runtimeCheckIntentQuery } from './ai-security-runtime'
 import { ApiError, describeError, request, workspacePath, type Asset, type AssetPage, type Workspace } from './api'
 import type { CheckTemplate } from './template'
@@ -37,7 +39,11 @@ const formError = ref('')
 const assetId = ref(context.value.assetId)
 const requirementCode = ref('')
 const ownerTeam = ref('')
-const note = ref('')
+const scopeNote = '核对检查要求与已登记的结果证据。'
+function useAssetTeam() {
+  const team = assets.value.find(item => String(item.id) === assetId.value)?.ownerTeam
+  ownerTeam.value = isTeamReference(team) ? team : ''
+}
 const feishuTargetDigest = ref('')
 const active = new AbortController()
 const templates = ref<CheckTemplate[]>([])
@@ -98,7 +104,7 @@ async function load(append = false) {
       const selected = await request<{ asset: Asset }>(apiUrl + '/classification/assets/' + encodeURIComponent(assetId.value), options)
       assets.value.push(selected.asset)
     }
-    if (!ownerTeam.value) ownerTeam.value = assets.value.find(item => String(item.id) === assetId.value)?.ownerTeam ?? ''
+    if (!ownerTeam.value) useAssetTeam()
   } catch (error) {
     loadError.value = errorText(error)
   } finally {
@@ -162,7 +168,7 @@ async function loadTemplates() {
 }
 
 async function createCheck() {
-  if (saving.value || loading.value || !canManageChecks(props.workspace.role) ||
+  if (saving.value || loading.value || !isTeamReference(ownerTeam.value) || !canManageChecks(props.workspace.role) ||
       (incomingActivityId && !linkedActivity.value) ||
       (templateRevisionId.value && !selectedTemplateItem.value)) return
   if (!linkedActivity.value && !assets.value.some(item => String(item.id) === assetId.value)) { formError.value = '请核对本工作区已读取的关联资产。'; return }
@@ -177,7 +183,7 @@ async function createCheck() {
         activityId: selectedActivity.value?.id, requirementCode: effectiveRequirementCode.value,
         templateRevisionId: selectedTemplateItem.value ? selectedTemplate.value?.id : undefined,
         templateItemKey: selectedTemplateItem.value?.key,
-        ownerTeam: ownerTeam.value.trim(), note: note.value.trim(),
+        ownerTeam: ownerTeam.value, note: scopeNote,
         feishuTargetDigest: effectiveRequirementCode.value === 'G03' ? feishuTargetDigest.value.trim() || undefined : undefined,
       }),
     })
@@ -193,7 +199,7 @@ async function createCheck() {
   }
 }
 
-watch(assetId, () => { setScope({ assetId: assetId.value, activityId: '' }); void loadActivities() })
+watch(assetId, () => { useAssetTeam(); setScope({ assetId: assetId.value, activityId: '' }); void loadActivities() })
 watch(selectedActivity, value => { if (value) setScope({ assetId: String(value.assetId), activityId: String(value.id) }); void loadTemplates() })
 watch(templateRevisionId, () => { templateItemKey.value = '' })
 watch(activityHint, (hint, previous) => {
@@ -230,11 +236,11 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
     <a class="button button-primary" :href="`#/${encodeURIComponent(workspace.slug)}/assets`">前往数据资产</a>
   </section>
   <p v-else-if="!requirements.length" class="message message-warning" role="status">当前暂无可关联的监管要求。</p>
-  <div v-else class="check-create-workbench"><nav class="panel check-create-outline" aria-label="检查配置步骤"><h2>配置步骤</h2><button type="button" @click="scrollField('check-asset')">1. 关联范围</button><button type="button" @click="scrollField('check-requirement')">2. 采用要求</button><button type="button" @click="scrollField('check-owner')">3. 责任与备注</button></nav><form class="panel form-panel" @submit.prevent="createCheck">
+  <div v-else class="check-create-workbench"><nav class="panel check-create-outline" aria-label="检查配置步骤"><h2>配置步骤</h2><button type="button" @click="scrollField('check-asset')">1. 关联范围</button><button type="button" @click="scrollField('check-requirement')">2. 采用要求</button><button type="button" @click="scrollField('check-owner')">3. 落实责任</button></nav><form class="panel form-panel" @submit.prevent="createCheck">
     <p v-if="formError" class="message message-error page-feedback" role="alert">{{ formError }}</p>
     <p v-if="applicableReceipt" class="message">待核对回执 #{{ applicableReceipt.receiptId }}。创建检查后可核对并引用此回执。</p>
     <div v-if="linkedActivity" class="field">
-      <strong>{{ linkedActivity.name }}</strong>
+      <strong>{{ activityLabel(linkedActivity) }}</strong>
       <p class="field-hint">{{ activityKindLabels[linkedActivity.kind] }} · 关联资产 {{ linkedActivity.assetName }} · {{ linkedActivity.assetSystem }}</p>
     </div>
     <div v-if="!linkedActivity" class="field">
@@ -253,7 +259,7 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
       <select id="check-activity" v-model="activityId" :disabled="activityLoading || saving">
         <option value="">不关联处理活动</option>
         <option v-for="activity in activityOptions" :key="activity.id" :value="String(activity.id)">
-          {{ activity.name }} · {{ activityKindLabels[activity.kind] }}
+          {{ activityOption(activity) }}
         </option>
       </select>
       <p v-if="activityLoading" class="field-hint" role="status">正在读取此资产的处理活动…</p>
@@ -300,27 +306,98 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
       </select>
       <p v-if="activityHint" id="check-rule-hint" class="field-hint">候选规则 {{ activityHint.code }}。请结合实际场景选择适用要求。</p>
     </div>
-    <div class="field"><label for="check-owner">整改责任团队</label><input id="check-owner" v-model="ownerTeam" maxlength="80" required></div>
+    <TeamReference id="check-owner" v-model="ownerTeam" label="整改责任团队" />
     <div class="field">
-      <label for="check-note">检查范围与标准</label>
-      <textarea id="check-note" v-model="note" maxlength="1000"
-                :aria-describedby="activityHint ? 'check-scope-hint' : undefined" required></textarea>
+      <strong>检查范围与标准</strong>
+      <p class="field-hint">{{ effectiveRequirementCode || '按所选监管要求' }} · {{ scopeNote }}</p>
       <p v-if="activityHint" id="check-scope-hint" class="field-hint">{{ activityHint.scope }}</p>
     </div>
     <div v-if="effectiveRequirementCode === 'G03'" class="field">
       <label for="check-feishu-target">飞书核验目标摘要（可选）</label>
-      <input id="check-feishu-target" v-model="feishuTargetDigest" maxlength="64" pattern="[a-f0-9]{64}"
-             spellcheck="false" autocomplete="off" aria-describedby="check-feishu-hint">
+      <input id="check-feishu-target" v-model="feishuTargetDigest" class="mono" maxlength="64" pattern="[a-f0-9]{64}"
+             spellcheck="false" autocomplete="off" placeholder="64 位小写十六进制摘要" aria-describedby="check-feishu-hint">
       <p id="check-feishu-hint" class="field-hint">绑定客户侧采集清单中的 targetDigest，使整改前和复测清单对应同一文档与协作者。填写 64 位小写十六进制摘要。</p>
     </div>
     <div class="form-actions">
-      <button type="submit" class="button button-primary" :disabled="saving || loading">{{ saving ? '正在创建…' : '创建检查' }}</button>
       <a class="button button-secondary" :href="cancelUrl">取消</a>
+      <button type="submit" class="button button-primary" :disabled="saving || loading">{{ saving ? '正在创建…' : '创建检查' }}</button>
     </div>
-  </form><aside class="section-stack check-create-summary"><section class="panel"><div class="panel-heading"><h2>采用范围</h2></div><dl><div><dt>工作区</dt><dd>{{workspace.name}}</dd></div><div><dt>关联资产</dt><dd>{{linkedActivity?.assetName || assets.find(item=>String(item.id)===assetId)?.name || '待选择'}}</dd></div><div><dt>处理活动</dt><dd>{{selectedActivity?.name || '未关联'}}</dd></div><div><dt>监管要求</dt><dd>{{effectiveRequirementCode || '待选择'}}</dd></div><div><dt>采用模板</dt><dd>{{selectedTemplate ? selectedTemplate.title + ' · v' + selectedTemplate.version : '手动选择要求'}}</dd></div></dl></section><section class="panel"><div class="panel-heading"><h2>核验提示</h2></div><p>适用条件、证据和验收标准分别留存。创建检查仅登记采用范围，不表示已取得证据或通过独立复核。</p></section></aside></div>
+  </form><aside class="section-stack check-create-summary"><section class="panel"><div class="panel-heading"><h2>采用范围</h2></div><dl><div><dt>工作区</dt><dd>{{workspace.name}}</dd></div><div><dt>关联资产</dt><dd>{{linkedActivity?.assetName || assets.find(item=>String(item.id)===assetId)?.name || '待选择'}}</dd></div><div><dt>处理活动</dt><dd>{{selectedActivity ? activityLabel(selectedActivity) : '未关联'}}</dd></div><div><dt>监管要求</dt><dd class="mono">{{effectiveRequirementCode || '待选择'}}</dd></div><div><dt>采用模板</dt><dd>{{selectedTemplate ? selectedTemplate.title + ' · v' + selectedTemplate.version : '手动选择要求'}}</dd></div></dl></section><section class="panel"><div class="panel-heading"><h2>核验提示</h2></div><p>适用条件、证据和验收标准分别留存。创建检查仅登记采用范围，不表示已取得证据或通过独立复核。</p></section></aside></div>
 </template>
 <style scoped>
-.check-create-workbench{display:grid;grid-template-columns:180px minmax(0,1fr) 280px;gap:16px;align-items:start}.check-create-outline{padding:19px;display:grid;gap:22px;font-size:12px}.check-create-outline h2{font-size:var(--type-card-title)}.check-create-workbench .form-panel{width:auto;max-width:none;margin:0;padding:22px}.check-create-summary{display:grid;gap:16px}.check-create-summary dl{margin:0;padding:5px 18px;font-size:12px}.check-create-summary dl>div{display:grid;grid-template-columns:70px minmax(0,1fr);gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.check-create-summary dt{color:var(--secondary)}.check-create-summary dd{margin:0;overflow-wrap:anywhere}.check-create-summary p{padding:18px;font-size:12px;color:var(--secondary)}.check-create-workbench .form-actions{border-top:1px solid var(--line);padding-top:16px;justify-content:flex-end}@media(max-width:1320px){.check-create-workbench{grid-template-columns:150px minmax(0,1fr) 240px}.check-create-workbench .form-panel{padding:18px}}
-</style>
+.check-create-workbench { display: grid; grid-template-columns: 184px minmax(0, 1fr) 286px; gap: 16px; align-items: start; }
+.check-create-workbench > * { min-width: 0; }
+.check-create-outline {
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px);
+  overflow-y: auto;
+  padding: 16px;
+  display: grid;
+  gap: 6px;
+  font-size: var(--type-meta);
+}
+.check-create-outline h2 { font-size: var(--type-card-title); margin-bottom: 4px; }
+.check-create-outline button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--secondary);
+  padding: 9px 11px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 560;
+  border-radius: 10px;
+  transition: background-color 150ms var(--ease-apple), border-color 150ms var(--ease-apple), color 150ms var(--ease-apple);
+}
+.check-create-outline button:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+}
+.check-create-workbench .form-panel { width: auto; max-width: 780px; margin: 0; padding: 22px; }
+.check-create-summary {
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px);
+  overflow-y: auto;
+  display: grid;
+  gap: 16px;
+}
+.check-create-summary dl { margin: 0; padding: 5px 18px; font-size: var(--type-caption); }
+.check-create-summary dl > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.check-create-summary dl > div:last-child { border-bottom: 0; }
+.check-create-summary dt { color: var(--secondary); }
+.check-create-summary dd { margin: 0; overflow-wrap: anywhere; font-weight: 560; }
+.check-create-summary p { padding: 18px; font-size: var(--type-caption); color: var(--secondary); max-width: 65ch; }
+.check-create-workbench .form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  border-top: 1px solid var(--line);
+  margin: 18px -22px -22px;
+  padding: 14px 22px;
+  justify-content: flex-end;
+  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+  border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+}
 
-<style scoped>nav button { display:block; width:100%; text-align:left; border:0; background:transparent; color:var(--muted); padding:10px 8px; cursor:pointer; font:inherit; border-radius:6px }nav button:hover { color:var(--blue); background:var(--surface-muted) }</style>
+@media (max-width: 1320px) {
+  .check-create-workbench { grid-template-columns: 160px minmax(0, 1fr) 256px; }
+  .check-create-workbench .form-panel { padding: 18px; }
+  .check-create-workbench .form-actions { margin: 16px -18px -18px; padding: 12px 18px; }
+}
+@media (max-width: 1180px) {
+  .check-create-workbench { grid-template-columns: minmax(0, 1fr) 260px; }
+  .check-create-outline { position: static; max-height: none; overflow: visible; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .check-create-outline button { width: auto; }
+}
+@media (max-width: 900px) {
+  .check-create-workbench { grid-template-columns: minmax(0, 1fr); }
+  .check-create-summary { position: static; max-height: none; overflow: visible; }
+}
+</style>

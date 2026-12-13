@@ -179,7 +179,7 @@ onBeforeUnmount(() => { catalogRequest?.abort(); receiptRequest?.abort() })
       <p v-if="receiptLoading" class="field-hint" role="status">正在读取运行回执…</p>
       <template v-if="lastPage">
         <dl class="execution-checkpoints">
-          <div v-for="checkpoint in checkpoints" :key="checkpoint.id">
+          <div v-for="checkpoint in checkpoints" :key="checkpoint.id" class="glass-spotlight" :data-state="observed.get(checkpoint.id) ? (observed.get(checkpoint.id)?.fresh ? 'fresh' : 'stale') : 'none'">
             <dt>{{ checkpoint.label }}</dt>
             <template v-if="observed.get(checkpoint.id)">
               <dd><span class="badge" :class="observed.get(checkpoint.id)?.fresh ? 'status-verified' : 'status-needs_work'">{{ observed.get(checkpoint.id)?.fresh ? '近期已观察' : '已观察 · 超过近期窗口' }}</span></dd>
@@ -191,7 +191,7 @@ onBeforeUnmount(() => { catalogRequest?.abort(); receiptRequest?.abort() })
         </dl>
         <p class="field-hint">按发生和接收时点均在近 {{ freshnessDays }} 天标记近期。采用当前授权来源和支持的运行版本；未观察仍需核对测试范围和来源上报。</p>
         <div class="ai-security-actions">
-          <span class="field-hint">已读取 {{ pages.length }} 页、{{ receiptCount }} 条回执 · {{ formatDate(new Date(lastRead).toISOString()) }}</span>
+          <span class="field-hint">已读取 {{ pages.length.toLocaleString('zh-CN') }} 页、{{ receiptCount.toLocaleString('zh-CN') }} 条回执 · {{ formatDate(new Date(lastRead).toISOString()) }}</span>
           <button v-if="canReadMore" class="button button-secondary" type="button" :disabled="receiptLoading" @click="loadReceipts(true)">继续读取较早回执</button>
           <span v-else-if="nextCursor" class="field-hint">已到本次读取上限，更多历史见运行回执。</span>
         </div>
@@ -204,9 +204,34 @@ onBeforeUnmount(() => { catalogRequest?.abort(); receiptRequest?.abort() })
 .execution-chooser { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
 .execution-chooser .field { flex: 0 1 23rem; min-width: min(100%, 14rem); }
 .execution-scope { overflow-wrap: anywhere; }
-.execution-checkpoints { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px; margin: 12px 0; }
-.execution-checkpoints > div { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--surface-subtle); }
-.execution-checkpoints dt { margin-bottom: 7px; color: var(--ink); font-weight: 650; }
-.execution-checkpoints dd { margin: 3px 0 0; }
+.execution-checkpoints { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); gap: 12px; margin: 14px 0; }
+.execution-checkpoints > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular);
+  background:
+    linear-gradient(90deg, var(--accent), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.execution-checkpoints > div[data-state="fresh"] {
+  background:
+    linear-gradient(90deg, var(--state-good), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+}
+.execution-checkpoints > div[data-state="stale"] {
+  background:
+    linear-gradient(90deg, var(--warning), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+}
+.execution-checkpoints > div:hover { transform: translateY(-1px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow); }
+.execution-checkpoints dt { margin-bottom: 4px; color: var(--ink); font-weight: 650; }
+.execution-checkpoints dd { margin: 2px 0 0; }
 .execution-checkpoints a { display: inline-flex; align-items: center; min-height: 32px; }
 </style>

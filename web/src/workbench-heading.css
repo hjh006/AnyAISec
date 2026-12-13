@@ -11,8 +11,8 @@
 .workbench-masthead h1 {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(24px, 2.2vw, 34px);
-  line-height: 1.3;
+  font-size: var(--type-page-title);
+  line-height: 1.24;
   overflow-wrap: anywhere;
 }
 .workbench-masthead p {
@@ -20,6 +20,6 @@
   color: var(--secondary);
   font-size: var(--type-meta);
   line-height: 1.65;
-  max-width: 68ch;
+  max-width: 65ch;
 }
-.workbench-masthead .button { min-height: 44px; }
+.workbench-masthead .button { min-height: var(--control-height, 38px); }

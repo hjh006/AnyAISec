@@ -1,3 +1,4 @@
+import { validateIncidentResult } from './incident-fields.ts'
 import { validateAIAuthorizationExpiry } from './ai-security-editor.ts'
 
 export const governanceKinds={rights_request:'个人权利请求',consent:'同意与撤回',vendor:'委托与供应商',audit:'审计与评估',incident:'事件报告',labeling:'生成内容标识'} as const
@@ -119,7 +120,7 @@ export function governanceDraft(kind:GovernanceKind='rights_request',record?:Gov
     const value=record?.details[field.key]
     details[field.key]=field.type==='checkbox'?value===true:Array.isArray(value)?value.join('\n'):value===undefined || value===null?(field.type==='select'?Object.keys(field.options || {})[0] || '':''):String(value)
   }
-  return {revision:record?.revision || 0,kind,title:record?.title || '',owner:record?.owner || '',activityId:record?.activityId?String(record.activityId):'',checkIds:(record?.checkIds || []).join(', '),evidenceIds:(record?.evidenceIds || []).join(', '),regulationIds:[...(record?.regulationIds || [])],applicability:record?.applicability || 'unknown',applicabilityReason:record?.applicabilityReason || '',details,receipts:(record?.receipts || []).map(item=>({...item}))}
+  return {revision:record?.revision || 0,kind,title:record?.title || (kind === 'incident' ? 'incident' : ''),owner:record?.owner || '',activityId:record?.activityId?String(record.activityId):'',checkIds:(record?.checkIds || []).join(', '),evidenceIds:(record?.evidenceIds || []).join(', '),regulationIds:[...(record?.regulationIds || [])],applicability:record?.applicability || 'unknown',applicabilityReason:record?.applicabilityReason || '',details,receipts:(record?.receipts || []).map(item=>({...item}))}
 }
 export function governanceIDs(text:string):number[] {
   const values=text.split(/[\s,，]+/).filter(Boolean)
@@ -139,8 +140,8 @@ export function governancePayload(draft:GovernanceDraft):GovernanceInput {
       if(!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) || Number(text)>(field.max || Number.MAX_SAFE_INTEGER))throw new Error(field.label+'须为范围内非负整数。')
       details[field.key]=Number(text);continue
     }
-    if(field.type==='date')validateAIAuthorizationExpiry(text)
-    if(field.options && !(text in field.options))throw new Error('请核对'+field.label+'。')
+    if(field.type==='date' && draft.kind !== 'incident')validateAIAuthorizationExpiry(text)
+    if(field.options && !Object.hasOwn(field.options,text))throw new Error('请核对'+field.label+'。')
     details[field.key]=text
   }
   for(const key of ['subjectRef','artifactDigest'])if(details[key] && !/^[a-f0-9]{64}$/.test(String(details[key])))throw new Error('主体与内容摘要须为 64 位小写 SHA-256；不要填写原始个人标识。')
@@ -149,7 +150,9 @@ export function governancePayload(draft:GovernanceDraft):GovernanceInput {
   if(activity && (!/^\d+$/.test(activity) || !Number.isSafeInteger(Number(activity)) || Number(activity)<1))throw new Error('活动编号须为正整数。')
   const receipts=draft.receipts.map(item=>({purpose:item.purpose,evidenceId:Number(item.evidenceId),...(item.system?.trim()?{system:item.system.trim()}: {})}))
   if(receipts.some(item=>!kindReceiptPurposes[draft.kind].includes(item.purpose) || !Number.isSafeInteger(item.evidenceId) || item.evidenceId<1 || !evidenceIds.includes(item.evidenceId)))throw new Error('每项用途回执都须引用已关联的真实证据编号。')
-  return {...(draft.revision?{revision:draft.revision}:{}),kind:draft.kind,title:draft.title.trim(),owner:draft.owner.trim(),...(activity?{activityId:Number(activity)}:{}),checkIds,evidenceIds,regulationIds:[...draft.regulationIds],applicability:draft.applicability,applicabilityReason:draft.applicabilityReason.trim(),details,receipts}
+  const input = {...(draft.revision?{revision:draft.revision}:{}),kind:draft.kind,title:draft.title.trim(),owner:draft.owner.trim(),...(activity?{activityId:Number(activity)}:{}),checkIds,evidenceIds,regulationIds:[...draft.regulationIds],applicability:draft.applicability,applicabilityReason:draft.applicabilityReason.trim(),details,receipts}
+  if (draft.kind === 'incident') validateIncidentResult(input)
+  return input
 }
 export function governanceActions(record:GovernanceRecord,role:string):string[] {
   if(record.status==='in_review')return record.canReview && ['owner','reviewer'].includes(role)?['approve','request_changes']:[]

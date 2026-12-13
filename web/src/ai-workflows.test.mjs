@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { aiWorkflows, workflowEvidenceScope } from './ai-workflows.ts'
-import { activeWorkspaceNavigation, canOpenNavigationEntry, mergeNavigationEntries, productNavigation, toolPages, workspaceNavigationEntries, workspaceNavigationGroups, workspaceProductPath } from './navigation.ts'
+import { activeWorkspaceNavigation, canOpenNavigationEntry, mergeNavigationEntries, productNavigation, toolPages, workspaceNavigationEntries, workspaceNavigationGroups, workspaceProductPath, workspaceSearchShortcuts, highlightSearchTerms, navigationRank } from './navigation.ts'
 import { productScenarios as scenarios } from './scenario-navigation.ts'
 
 test('AI workflows resolve only to current product pages and scenarios', () => {
@@ -267,4 +267,40 @@ test('search drops retired links and merges functional aliases while preserving 
   assert.deepEqual(entries.map(item => item.path), ['ai-gateway?tab=identity', 'checks?activityId=4', 'checks?activityId=9'])
   assert.match(entries[0].keywords, /企业登录/)
   assert.equal(canOpenNavigationEntry(entries[0], 'viewer'), false)
+})
+
+test('工作区搜索保留各页签路径，角色权限和父级菜单高亮分别生效', () => {
+  const all = mergeNavigationEntries([...workspaceNavigationGroups.flatMap(workspaceNavigationEntries), ...workspaceSearchShortcuts])
+  for (const shortcut of workspaceSearchShortcuts) {
+    const match = all.find(item => item.path === shortcut.path)
+    assert.ok(match, shortcut.path)
+    assert.ok(activeWorkspaceNavigation(shortcut.path, 'owner'), shortcut.path)
+    assert.equal(canOpenNavigationEntry(match, 'owner'), true)
+    for (const role of ['operator', 'reviewer', 'viewer']) {
+      assert.equal(canOpenNavigationEntry(match, role), !['回执登记','网关接入','端侧技能与基线'].includes(shortcut.label))
+    }
+  }
+  for (const tab of ['network', 'changes', 'snapshots']) {
+    const path = 'security-platform?tab=' + tab
+    assert.equal(activeWorkspaceNavigation(path, 'owner')?.item.path, 'security-platform?tab=risks')
+    assert.ok(all.some(item => item.path === path))
+  }
+})
+
+test('菜单和全局查找优先直接入口，高亮不会丢字或重复叠加', () => {
+  const item = workspaceSearchShortcuts.find(entry => entry.label === 'AI 巡检')
+  assert.equal(navigationRank(item, 'ai 巡检'), 0)
+  assert.equal(navigationRank(item, 'AI'), 1)
+  assert.equal(navigationRank(item, '巡检 ai'), 2)
+  assert.equal(navigationRank(item, '巡检 技术控制'), 3)
+  assert.equal(navigationRank(item, '无关功能'), -1)
+  const overview = productNavigation.find(entry => entry.path === 'ai-gateway')
+  const setup = workspaceSearchShortcuts.find(entry => entry.label === '网关接入')
+  for (const query of ['网关','AI 网关','ai网关']) assert.equal(navigationRank(overview, query), 0)
+  assert.ok(navigationRank(overview, '网关') < navigationRank(setup, '网关'))
+  assert.equal(navigationRank(setup, '网关接入'), 0)
+  const text = 'AI 巡检 · 取证 AI'
+  const parts = highlightSearchTerms(text,['ai','ai','巡','巡检',''])
+  assert.equal(parts.map(s=>s.text).join(''), text)
+  assert.deepEqual(parts.filter(s=>s.hit).map(s=>s.text), ['AI','巡检','AI'])
 })

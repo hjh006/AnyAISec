@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ApiError, assetBusinessLevelLabels, assetCategoryLabels, describeError, documentationUrl, formatDate, providerLabel, request,
   workspacePath, type Workspace,
@@ -21,8 +21,9 @@ interface Classification extends ClassificationRecord {
   suggestedCategory?: string; suggestedBusinessLevel?: string
   standard?: ClassificationStandardSnapshot
 }
-interface Values { category: string; businessLevel: string; statutoryCategory: string; basis: string }
+interface Values { category: string; businessLevel: string; statutoryCategory: string }
 interface History extends Values {
+  basis: string
   id: number; revision: number; actor: string; createdAt: string
   previousCategory: string; previousBusinessLevel: string; previousStatutoryCategory: string; previousBasis: string
   standard?: ClassificationStandardSnapshot
@@ -59,7 +60,9 @@ const standardsError = ref('')
 const standardId = ref('')
 const levelCode = ref('')
 const ruleId = ref('')
-const draft = reactive<Values>({ category: 'unknown', businessLevel: 'unknown', statutoryCategory: 'unknown', basis: '' })
+const draft = reactive<Values>({ category: 'unknown', businessLevel: 'unknown', statutoryCategory: 'unknown' })
+const classificationConfirmed = ref(false)
+watch([draft, standardId, levelCode, ruleId, detail], () => { classificationConfirmed.value = false }, {flush:'sync'})
 const categories: Record<string, string> = { unknown: '待判定', ...assetCategoryLabels }
 const levels: Record<string, string> = { unknown: '待判定', ...assetBusinessLevelLabels }
 const statutory: Record<string, string> = { unknown: '待认定', general: '一般数据', important: '重要数据', core: '核心数据' }
@@ -102,7 +105,6 @@ function setDetail(value: Detail) {
     category: value.asset.category || 'unknown',
     businessLevel: value.asset.businessLevel || 'unknown',
     statutoryCategory: value.asset.statutoryCategory || 'unknown',
-    basis: value.asset.classificationBasis || '',
   })
 }
 
@@ -112,7 +114,7 @@ async function loadStandards() {
   try {
     const catalog = await request<ClassificationStandards>(classificationPath + '/standards', { signal: active.signal })
     standardCatalog.value = catalog
-    if (!standardId.value) standardId.value = catalog.defaultStandardId
+    if (!standardId.value) standardId.value = catalog.defaultStandardId ?? ''
   } catch (error) {
     standardsError.value = errorText(error)
   } finally {
@@ -207,17 +209,14 @@ async function save() {
     saveError.value = '请选择标准或参考资料，并填写适用的标准等级和规则。'
     return
   }
-  const basis = draft.basis.trim()
-  if (!basis || basis.length > 400) {
-    saveError.value = '请填写 1 到 400 字的分类判定依据。'
-    return
-  }
+  if (!classificationConfirmed.value) return
+  classificationConfirmed.value = false
   saving.value = true
   try {
     const updated = await request<Detail>(detailPath, {
       method: 'PUT',
       body: JSON.stringify({
-        revision: detail.value.revision, ...draft, basis, statutoryCategory: statutorySelection.value,
+        revision: detail.value.revision, ...draft, basis: '人工确认分类分级', statutoryCategory: statutorySelection.value,
         standardId: standardId.value,
         levelCode: selectedLevel.value?.code,
         ruleId: selectedRule.value?.id,
@@ -257,6 +256,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="page-actions">
         <button v-if="assetId && detail" type="button" class="button button-secondary" :disabled="loading || saving || collecting" @click="load()">刷新结果</button>
+        <a class="button button-secondary" :href="link('classification/tools')">分类辅助工具</a>
         <a class="button button-secondary" :href="link('classification/standards')">标准库</a>
         <a v-if="assetId && detail?.asset.sourceProvider === 'postgresql'" class="button button-secondary" :href="link('assets/' + assetId)">查看字段与权限</a>
         <a v-if="!assetId" class="button button-secondary" :href="link('assets')">查看数据资产</a>
@@ -273,7 +273,7 @@ onBeforeUnmount(() => {
     <ClassificationWorkbench v-if="!assetId" :workspace="workspace" @session-expired="emit('sessionExpired')" />
 
     <div v-else-if="detail" class="classification-detail">
-      <div class="classification-detail-main section-stack"><div class="scope-strip classification-asset-scope"><div><span class="eyebrow">当前资产</span><strong>{{ detail.asset.name }}</strong><span>{{ detail.asset.system }} · 分类修订 v{{ detail.revision }}</span></div><span class="badge status-draft">{{ detail.automatic ? '有自动判定快照' : '暂无自动判定快照' }}</span></div>
+      <div class="classification-detail-main section-stack"><div class="scope-strip classification-asset-scope glass-spotlight"><div><span class="eyebrow">当前资产</span><strong>{{ detail.asset.name }}</strong><span>{{ detail.asset.system }}<template v-if="detail.revision"> · 分类修订 v{{ detail.revision }}</template><template v-else> · 待首次确认</template></span></div><span class="badge status-draft">{{ detail.automatic ? '有自动判定快照' : '暂无自动判定快照' }}</span></div>
 <section class="panel" aria-labelledby="classification-current-title">
         <div class="panel-heading">
           <div><h2 id="classification-current-title">当前分类</h2><p>{{ detail.asset.system }}<template v-if="detail.asset.sourceProvider"> · {{ providerLabel(detail.asset.sourceProvider) }}</template></p></div>
@@ -317,24 +317,24 @@ onBeforeUnmount(() => {
         <div class="panel-heading">
           <div>
             <h2 id="classification-candidates-title">自动识别线索</h2>
-            <p>展示已采集数据库、目录及 OpenAPI 的识别线索，按实际来源保留规则、范围和批次。当前共有 {{ detail.candidateCount }} 项线索。</p>
+            <p>展示已采集数据库、目录及 OpenAPI 的识别线索，按实际来源保留规则、范围和批次。当前共有 {{ (detail.candidateCount ?? 0).toLocaleString('zh-CN') }} 项线索。</p>
           </div>
         </div>
         <dl v-if="detail.suggestedCategory || detail.suggestedBusinessLevel" class="detail-list">
           <div v-if="detail.suggestedCategory"><dt>建议数据属性</dt><dd>{{ categories[detail.suggestedCategory] }}</dd></div>
           <div v-if="detail.suggestedBusinessLevel"><dt>建议内部敏感级别</dt><dd>{{ levels[detail.suggestedBusinessLevel] }}</dd></div>
         </dl>
-        <p v-if="detail.candidateCount > detail.candidates.length" class="field-hint classification-note">当前展示 {{ detail.candidates.length }} 项，可到对应来源核对其余线索。</p>
-        <div v-if="detail.candidates.length" class="table-scroll" role="region" tabindex="0" aria-labelledby="classification-candidates-title">
+        <p v-if="detail.candidateCount > detail.candidates.length" class="field-hint classification-note">当前展示 {{ detail.candidates.length.toLocaleString('zh-CN') }} 项，可到对应来源核对其余线索。</p>
+        <div v-if="detail.candidates.length" class="table-scroll" role="region" tabindex="0" aria-label="分类候选明细表">
           <table class="data-table classification-candidates">
-            <thead><tr><th scope="col">字段或参数</th><th scope="col">识别线索</th><th scope="col">来源</th><th scope="col">观测时间</th></tr></thead>
+            <thead><tr><th scope="col">字段或参数</th><th scope="col">识别线索</th><th scope="col">来源</th><th scope="col" class="table-date">观测时间</th></tr></thead>
             <tbody>
               <tr v-for="(candidate, index) in detail.candidates" :key="index">
                 <th scope="row" class="mono">{{ candidate.name }}</th>
                 <td>{{ postgresSensitivityLabel(candidate.category) }}
                   <span v-if="candidate.ruleKey" class="table-secondary">{{ candidate.ruleKey }}<template v-if="candidate.ruleVersion != null"> · v{{ candidate.ruleVersion }}</template></span>
                   <span v-if="candidate.method" class="table-secondary">{{ classificationCandidateMethodLabel(candidate.method) }}</span>
-                  <span v-if="candidate.matchCount != null || candidate.scannedCount != null" class="table-secondary">命中 {{ candidate.matchCount ?? '—' }} / 已观察 {{ candidate.scannedCount ?? '—' }}</span>
+                  <span v-if="candidate.matchCount != null || candidate.scannedCount != null" class="table-secondary">命中 {{ candidate.matchCount != null ? candidate.matchCount.toLocaleString('zh-CN') : '—' }} / 已观察 {{ candidate.scannedCount != null ? candidate.scannedCount.toLocaleString('zh-CN') : '—' }}</span>
                   <span v-if="candidate.current === false" class="table-secondary">历史线索，需重新采集</span>
                 </td>
                 <td>
@@ -344,7 +344,7 @@ onBeforeUnmount(() => {
                   <span v-if="candidate.location" class="table-secondary">{{ locations[candidate.location] || candidate.location }}</span>
                   <span v-if="candidate.runId" class="table-secondary mono">{{ candidate.runId }}</span>
                 </td>
-                <td><time :datetime="candidate.observedAt">{{ formatDate(candidate.observedAt) }}</time></td>
+                <td class="table-date"><time :datetime="candidate.observedAt">{{ formatDate(candidate.observedAt) }}</time></td>
               </tr>
             </tbody>
           </table>
@@ -454,15 +454,14 @@ onBeforeUnmount(() => {
               <p v-if="selectedLevel?.statutoryCategory" class="field-hint">由所选标准等级确定。</p>
             </div>
           </fieldset>
-          <div class="field">
-            <label for="classification-basis">判定依据</label>
-            <textarea id="classification-basis" v-model="draft.basis" required maxlength="400" :disabled="loading || saving || collecting || conflict" aria-describedby="classification-basis-hint"></textarea>
-            <p id="classification-basis-hint" class="field-hint">填写规则编号、审批记录或脱敏判定摘要。</p>
-          </div>
+          <label class="decision-confirm">
+            <input id="classification-basis" v-model="classificationConfirmed" required type="checkbox" :disabled="loading || saving || collecting || conflict">
+            我已核对所选标准、规则和资产范围，确认本次分类分级结果。
+          </label>
           <p v-if="notice" class="message message-success classification-feedback" role="status">{{ notice }}</p>
           <p v-if="saveError" class="message message-error classification-feedback" role="alert">{{ saveError }}</p>
           <div class="form-actions">
-            <button type="submit" class="button button-primary" :disabled="loading || saving || collecting || conflict || !validStandard">{{ saving ? '正在保存…' : '保存分类' }}</button>
+            <button type="submit" class="button button-primary" :disabled="loading || saving || collecting || conflict || !validStandard || !classificationConfirmed">{{ saving ? '正在保存…' : '保存分类' }}</button>
             <button v-if="conflict" type="button" class="button button-secondary" :disabled="loading" @click="load()">读取最新版本</button>
           </div>
         </form>
@@ -472,38 +471,137 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.classification-counts { margin-bottom: 1rem; }
+.classification-counts { margin-bottom: 16px; }
 .classification-counts div { border-bottom: 0; }
 .classification-filter select { min-width: 0; }
-.classification-detail { display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px; }
-.classification-detail-main,.classification-confirm-rail{min-width:0}.classification-list-workbench{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:16px;align-items:start}.classification-list-workbench>*{min-width:0}.classification-list-context .detail-list{grid-template-columns:minmax(0,1fr)}.classification-asset-name{border:0;background:none;padding:0;text-align:left;color:var(--accent);font:inherit;font-weight:650;cursor:pointer;overflow-wrap:anywhere}.classification-row-selected{background:var(--accent-soft)}.classification-row-selected>th{box-shadow:inset 1px 0 var(--accent)}.classification-list-context dd{overflow-wrap:anywhere}.classification-rail-actions{padding:0 20px 20px;display:flex;flex-direction:column}.classification-explainer{padding:20px}.classification-explainer h3,.classification-missing-summary h3{font-size:var(--type-card-title)}.classification-explainer p{margin:10px 0;color:var(--secondary);font-size:12px;line-height:1.75}.classification-explainer .table-link{display:inline-flex;gap:8px;align-items:center}.classification-missing-summary{padding:0 20px 20px;color:var(--secondary);font-size:12px}.classification-missing-summary ul{padding-left:18px;margin-top:8px}.classification-asset-scope{padding:16px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px}.classification-asset-scope>div{display:grid;gap:4px;min-width:0}.classification-asset-scope>div>span:last-child{font-size:12px;color:var(--secondary)}.classification-asset-scope strong{overflow-wrap:anywhere}.classification-confirm-panel .panel-heading{align-items:flex-start;flex-direction:column}.classification-confirm-panel .classification-fields{grid-template-columns:minmax(0,1fr)}.classification-confirm-panel .classification-fields .field+.field{margin:0}.classification-confirm-panel .classification-fields{margin-bottom:14px}.classification-confirm-panel .form-actions{align-items:stretch;flex-direction:column}.classification-confirm-panel select{font-size:12px}.classification-confirm-panel textarea{min-height:120px}.classification-confirm-panel .panel-heading p{line-height:1.7}.classification-confirm-panel .classification-rule-preview{font-size:12px;line-height:1.7}.classification-confirm-rail{position:sticky;top:84px}.classification-detail .detail-list{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:1399px){.classification-detail{grid-template-columns:minmax(0,1fr) 300px}.classification-list-workbench{grid-template-columns:minmax(0,1fr) 270px}.classification-detail .detail-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.classification-automatic-body { padding: .85rem 1.1rem; }
-.classification-note { margin: .7rem 1.1rem; }
-.classification-table { min-width: 850px; table-layout:fixed; }.classification-table th:first-child{width:26%}.classification-table th:nth-child(2){width:19%}.classification-table th:nth-child(3),.classification-table th:nth-child(4){width:12%}.classification-table th:nth-child(5){width:18%}.classification-table th:nth-child(6){width:13%}
-.classification-candidates { min-width: 33rem; }
-.classification-table :is(th, td), .classification-candidates :is(th, td), .classification-view .text-block { overflow-wrap: anywhere; }
-.classification-form { padding: .9rem 1.1rem 1.1rem; }
-.classification-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; min-width: 0; margin: 0; padding: 0; border: 0; }
-.classification-fields .field { min-width: 0; margin: 0; }
-.classification-standard-fields { margin-bottom: .8rem; }
-.classification-rule-preview { margin-bottom: .8rem; padding: .55rem .75rem; border-radius: .4rem; background: var(--surface-subtle); }
-.classification-rule-preview > div + div { margin-top: .45rem; }
-.classification-rule-preview dt { font-weight: 700; }
-.classification-standard-scope { margin-bottom: .8rem; color: var(--secondary); font-size: .84rem; }
-.classification-standard-scope summary { color: var(--accent); font-weight: 700; }
-.classification-standard-scope p { margin-block: .25rem; }
-.classification-history-standard { margin-top: .35rem; }
-.classification-history-rule { margin-top: .4rem; }
-.classification-history-rule dl { padding: .4rem .65rem; border-radius: .35rem; background: var(--surface-subtle); }
-.classification-history-rule dt { font-weight: 700; }
-.classification-history-rule dl > div + div { margin-top: .4rem; }
-.classification-feedback { margin-top: .75rem; }
-.classification-detail summary { cursor: pointer; }
-@media (max-width: 43.99rem) {
-  .classification-fields { grid-template-columns: minmax(0, 1fr); }
+.classification-detail { display: grid; grid-template-columns: minmax(0, 1fr) 336px; align-items: start; gap: 16px; }
+.classification-detail-main, .classification-confirm-rail { min-width: 0; }
+.classification-list-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 16px; align-items: start; }
+.classification-list-workbench > * { min-width: 0; }
+.classification-list-context .detail-list { grid-template-columns: minmax(0, 1fr); }
+.classification-asset-name { border: 0; background: none; padding: 0; text-align: left; color: var(--accent); font: inherit; font-weight: 650; cursor: pointer; overflow-wrap: anywhere; }
+.classification-row-selected { background: var(--accent-soft); }
+.classification-row-selected > th { box-shadow: inset 3px 0 var(--accent); }
+.classification-list-context dd { overflow-wrap: anywhere; }
+.classification-rail-actions { padding: 0 20px 20px; display: flex; flex-direction: column; }
+.classification-explainer { padding: 20px; }
+.classification-explainer h3, .classification-missing-summary h3 { font-size: var(--type-card-title); }
+.classification-explainer p { margin: 10px 0; color: var(--secondary); font-size: var(--type-meta); line-height: 1.7; max-width: 65ch; }
+.classification-explainer .table-link { display: inline-flex; gap: 8px; align-items: center; }
+.classification-missing-summary { padding: 0 20px 20px; color: var(--secondary); font-size: var(--type-caption); }
+.classification-missing-summary ul { padding-left: 18px; margin-top: 8px; }
+.classification-asset-scope { padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.classification-asset-scope > div { display: grid; gap: 4px; min-width: 0; }
+.classification-asset-scope > div > span:last-child { font-size: var(--type-caption); color: var(--secondary); }
+.classification-asset-scope strong { overflow-wrap: anywhere; }
+.classification-confirm-panel {
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 26%, transparent)) top 0 left 18px / calc(100% - 36px) 2px no-repeat,
+    var(--surface-solid);
 }
-.classification-list-context,.classification-confirm-rail{display:grid;gap:16px}.classification-list-workbench>section>.table-scroll{max-height:calc(100vh - 450px);min-height:300px;overflow:auto}.classification-list-workbench .data-table th:first-child{max-width:220px}.classification-list-workbench .classification-asset-name{max-width:220px}.classification-detail-main>.scope-strip{border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.classification-current-rule{margin:0 18px 18px}.classification-current-rule>summary{cursor:pointer;color:var(--accent);font-size:12px}.classification-current-rule .detail-list{padding:14px 0 0;border:0}
-</style>
+.classification-confirm-panel .panel-heading { align-items: flex-start; flex-direction: column; }
+.classification-confirm-panel .panel-heading > div:first-child { flex: 0 0 auto; width: 100%; }
+.classification-confirm-panel .classification-fields { grid-template-columns: minmax(0, 1fr); margin-bottom: 14px; }
+.classification-confirm-panel .classification-fields .field + .field { margin: 0; }
+.classification-confirm-panel .form-actions { align-items: stretch; flex-direction: column; }
+.classification-confirm-panel textarea { min-height: 120px; }
+.classification-confirm-panel .panel-heading p { line-height: 1.7; }
+.classification-confirm-panel .classification-rule-preview { font-size: var(--type-caption); line-height: 1.7; }
+.classification-list-context, .classification-confirm-rail { display: grid; gap: 16px; }
+.classification-confirm-rail { position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.classification-detail .detail-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.classification-automatic-body { padding: 14px 18px; }
+.classification-note { margin: 12px 18px; }
+.classification-table { min-width: 850px; table-layout: fixed; }
+.classification-table th:first-child { width: 26%; }
+.classification-table th:nth-child(2) { width: 19%; }
+.classification-table th:nth-child(3), .classification-table th:nth-child(4) { width: 12%; }
+.classification-table th:nth-child(5) { width: 18%; }
+.classification-table th:nth-child(6) { width: 13%; }
+.classification-candidates { min-width: 770px; table-layout: fixed; }
+.classification-candidates .table-date time { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.classification-candidates th:first-child { width: 25%; }
+.classification-candidates th:nth-child(2) { width: 27%; }
+.classification-candidates th:nth-child(3) { width: 23%; }
+.classification-candidates th:last-child { width: 25%; }
+.classification-table :is(th, td), .classification-candidates :is(th, td), .classification-view .text-block { overflow-wrap: anywhere; vertical-align: top; }
+.classification-form { padding: 14px 18px 18px; }
+.classification-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.classification-fields .field { min-width: 0; margin: 0; }
+.classification-standard-fields { margin-bottom: 12px; }
+.classification-rule-preview { margin-bottom: 12px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--surface-subtle) 70%, var(--surface-solid)); border: 1px solid var(--card-border); border-left: 3px solid var(--accent); box-shadow: var(--card-specular); }
+.classification-rule-preview > div + div { margin-top: 8px; }
+.classification-rule-preview dt { font-weight: 700; }
+.classification-standard-scope { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--surface-subtle) 48%, var(--surface-solid)); color: var(--secondary); font-size: var(--type-meta); }
+.classification-standard-scope summary { color: var(--accent); font-weight: 620; }
+.classification-standard-scope[open] > summary { margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.classification-standard-scope p { margin-block: 4px; }
+.classification-history-standard { margin-top: 6px; }
+.classification-history-rule { margin-top: 8px; }
+.classification-history-rule dl { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--surface-subtle); }
+.classification-history-rule dt { font-weight: 700; }
+.classification-history-rule dl > div + div { margin-top: 8px; }
+.classification-feedback { margin-top: 12px; }
+.classification-detail summary { cursor: pointer; }
+.classification-list-workbench .data-table th:first-child { max-width: 220px; }
+.classification-list-workbench .classification-asset-name { max-width: 220px; }
+.classification-detail-main > .scope-strip {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 26%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    radial-gradient(ellipse 60% 120% at 0% 50%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+}
+.classification-current-rule { margin: 0 18px 18px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--surface-subtle) 48%, var(--surface-solid)); }
+.classification-current-rule > summary { cursor: pointer; color: var(--accent); font-size: var(--type-caption); font-weight: 600; }
+.classification-current-rule[open] > summary { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.classification-current-rule .detail-list { padding: 12px 0 0; border: 0; }
+.classification-scene-actions {
+  display: flex;
+  gap: 12px 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: radial-gradient(ellipse 55% 130% at 0% 50%, var(--accent-soft), transparent 72%), var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  font-size: var(--type-meta);
+  margin-bottom: 16px;
+}
+.classification-scene-actions > span { color: var(--secondary); font-weight: 560; }
+.classification-scene-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface-solid));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  transition: transform 160ms var(--ease-apple), border-color 160ms var(--ease-apple), background-color 160ms var(--ease-apple);
+}
+.classification-scene-actions a:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+.classification-scene-actions .icon { width: 14px; height: 14px; }
 
-<style scoped>.classification-scene-actions{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:13px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px;margin-bottom:16px}.classification-scene-actions>span{color:var(--secondary)}.classification-scene-actions a{display:inline-flex;align-items:center;gap:6px}.classification-scene-actions .icon{width:14px;height:14px}</style>
+@media (max-width: 1399px) {
+  .classification-detail { grid-template-columns: minmax(0, 1fr) 300px; }
+  .classification-list-workbench { grid-template-columns: minmax(0, 1fr) 270px; }
+  .classification-detail .detail-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1099px) {
+  .classification-detail, .classification-list-workbench { grid-template-columns: minmax(0, 1fr); }
+  .classification-confirm-rail { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 43.99rem) {
+  .classification-fields, .classification-detail .detail-list { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

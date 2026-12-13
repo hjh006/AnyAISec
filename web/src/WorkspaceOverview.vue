@@ -25,6 +25,9 @@ const sourceStates: Record<string, string> = {
 function sourceStatusClass(state: string) {
   if (state === 'failed' || state === 'revoked') return 'status-critical'
   if (state === 'stale') return 'status-needs_work'
+  if (state === 'collecting') return 'status-in_progress'
+  if (state === 'queued') return 'status-in_review'
+  if (state === 'enabled' || state === 'observing' || state === 'current') return 'status-verified'
   return 'status-draft'
 }
 function sourceTarget(kind: string) { return props.home + (kind === 'application_api' ? '/scenarios/ai' : kind === 'runtime' ? '/api-security/runtime' : kind === 'discovery' ? '/discovery' : kind === 'operations' ? '/operations' : '/automation') }
@@ -68,7 +71,7 @@ watch(()=>[props.home,props.overview?.generatedAt],()=>void loadGraph(),{immedia
       <li v-for="metric in metrics" :key="metric.label">
         <a :href="home + '/' + metric.route" class="overview-metric-link">
 
-          <span class="overview-metric-copy" :data-tone="metric.tone"><span>{{metric.label}}</span><strong>{{metric.value??'—'}}</strong><small>当前授权工作区</small></span>
+          <span class="overview-metric-copy" :data-tone="metric.tone"><span>{{metric.label}}</span><strong>{{metric.value != null ? metric.value.toLocaleString('zh-CN') : '—'}}</strong><small>当前授权工作区</small></span>
           <Icon name="chevron" />
         </a>
       </li>
@@ -76,17 +79,17 @@ watch(()=>[props.home,props.overview?.generatedAt],()=>void loadGraph(),{immedia
 
     <div class="overview-primary-grid">
       <section class="panel overview-flow-panel" aria-labelledby="overview-flow-title"><div class="overview-panel-heading"><div><h2 id="overview-flow-title">赤翎 · 数据关系</h2><p v-if="graph">{{graph.summary.nodes}} 个节点 · {{graph.summary.edges}} 条关系</p></div><a class="button button-secondary" :href="home+'/data-flows'">查看图谱与历史</a></div><p v-if="graphError" class="message message-error overview-graph-error" role="alert">{{graphError}}<button class="button button-secondary" type="button" @click="loadGraph">重新读取</button></p><FeatherGraph :graph="graph" :loading="graphLoading" :selected="selectedNode?.id" @select="selectNode"/><div class="overview-flow-legend"><span>有依据的关系 · 仅覆盖当前已观察来源</span><time v-if="graph" :datetime="graph.generatedAt">{{formatDate(graph.generatedAt)}}</time></div></section>
-      <aside class="panel overview-relation-detail"><div class="overview-panel-heading"><h2>关系详情</h2></div><div v-if="selectedNode" class="overview-relation-body"><h3>{{selectedNode.label}}</h3><div class="overview-relation-tags"><span class="badge">{{dataFlowNodeLabels[selectedNode.kind]}}</span><span v-for="category in selectedNode.categories" :key="category" class="badge status-in_review">{{assetCategoryLabels[category]||category}}</span></div><dl><div><dt>关联服务</dt><dd>{{selectedNode.service||'未声明'}}</dd></div><div><dt>来源记录</dt><dd>{{selectedNode.evidence.length}} 项</dd></div><div><dt>直接关系</dt><dd>{{selectedEdges.length}} 条</dd></div></dl><ol class="overview-proof-spine"><li v-for="(proof,index) in selectedNode.evidence.slice(0,4)" :key="index"><strong>{{dataFlowEvidenceLabels[proof.kind]||proof.kind}}</strong><span>{{proof.source}}</span><time v-if="proof.observedAt" :datetime="proof.observedAt">{{formatDate(proof.observedAt)}}</time></li></ol><p v-if="!selectedNode.evidence.length" class="field-hint">此节点没有附带来源记录，具体覆盖需继续核对。</p><a class="button button-primary" :href="selectedNode.assetId?home+'/classification/'+selectedNode.assetId:home+'/data-flows'">{{selectedNode.assetId?'查看资产与依据':'查看关系与证据'}}</a></div><p v-else class="empty-state">接入有效来源后，可选择图中节点查看实际依据。</p></aside>
+      <aside class="panel overview-relation-detail"><div class="overview-panel-heading"><h2>关系详情</h2></div><div v-if="selectedNode" class="overview-relation-body"><h3>{{selectedNode.label}}</h3><div class="overview-relation-tags"><span class="badge status-draft">{{dataFlowNodeLabels[selectedNode.kind] || selectedNode.kind || '节点'}}</span><span v-for="category in selectedNode.categories" :key="category" class="badge status-in_review">{{assetCategoryLabels[category]||category}}</span></div><dl><div><dt>关联服务</dt><dd>{{selectedNode.service||'未声明'}}</dd></div><div><dt>来源记录</dt><dd>{{ selectedNode.evidence.length.toLocaleString('zh-CN') }} 项</dd></div><div><dt>直接关系</dt><dd>{{ selectedEdges.length.toLocaleString('zh-CN') }} 条</dd></div></dl><ol class="overview-proof-spine"><li v-for="(proof,index) in selectedNode.evidence.slice(0,4)" :key="index"><strong>{{dataFlowEvidenceLabels[proof.kind]||proof.kind}}</strong><span>{{proof.source}}</span><time v-if="proof.observedAt" :datetime="proof.observedAt">{{formatDate(proof.observedAt)}}</time></li></ol><p v-if="!selectedNode.evidence.length" class="field-hint">此节点没有附带来源记录，具体覆盖需继续核对。</p><a class="button button-primary" :href="selectedNode.assetId?home+'/classification/'+selectedNode.assetId:home+'/data-flows'">{{selectedNode.assetId?'查看资产与依据':'查看关系与证据'}}</a></div><p v-else class="empty-state">接入有效来源后，可选择图中节点查看实际依据。</p></aside>
     </div>
 
     <div class="overview-secondary-grid">
       <section class="panel overview-findings" aria-labelledby="overview-findings-title">
         <div class="overview-panel-heading"><h2 id="overview-findings-title">最新运行时发现</h2><a class="quiet-link" :href="home + '/api-security/runtime'">查看全部 <Icon name="chevron" /></a></div>
-        <div v-if="findings.length" class="table-scroll" tabindex="0" role="region" aria-labelledby="overview-findings-title">
+        <div v-if="findings.length" class="table-scroll" tabindex="0" role="region" aria-label="发现项明细表">
           <table class="data-table overview-findings-table">
-            <thead><tr><th scope="col">发现与接口</th><th scope="col">服务</th><th scope="col">检查状态</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
+            <thead><tr><th scope="col">发现与接口</th><th scope="col">服务</th><th scope="col">检查状态</th><th scope="col" class="table-actions"><span class="visually-hidden">操作</span></th></tr></thead>
             <tbody>
-            <tr v-for="finding in findings" :key="finding.id"><th scope="row"><strong>{{ runtimeRuleLabels[finding.rule] }}</strong><span class="table-secondary mono">{{ finding.method }} {{ finding.route }}</span></th><td>{{ finding.service }}<span v-if="finding.risk" class="table-secondary">{{ runtimeRiskSeverityLabels[finding.risk.severity] }}风险</span><span v-else class="table-secondary">风险待研判</span></td><td><span class="badge status" :class="'status-' + finding.checkStatus">{{ checkStatusLabels[finding.checkStatus] }}</span></td><td><a class="overview-row-action" :href="home + '/checks/' + finding.checkId" :aria-label="'查看关联检查 #' + finding.checkId">查看 <Icon name="chevron" /></a></td></tr>
+            <tr v-for="finding in findings" :key="finding.id"><th scope="row"><strong>{{ runtimeRuleLabels[finding.rule] || finding.rule }}</strong><span class="table-secondary mono">{{ finding.method }} {{ finding.route }}</span></th><td>{{ finding.service }}<span v-if="finding.risk" class="table-secondary">{{ runtimeRiskSeverityLabels[finding.risk.severity] || finding.risk.severity }}风险</span><span v-else class="table-secondary">风险待研判</span></td><td><span class="badge status" :class="'status-' + finding.checkStatus">{{ checkStatusLabels[finding.checkStatus] || finding.checkStatus || '待核验' }}</span></td><td class="table-actions"><a class="overview-row-action" :href="home + '/checks/' + finding.checkId" :aria-label="'查看关联检查 #' + finding.checkId">查看 <Icon name="chevron" /></a></td></tr>
           </tbody>
           </table>
         </div>
@@ -100,19 +103,57 @@ watch(()=>[props.home,props.overview?.generatedAt],()=>void loadGraph(),{immedia
       </section>
     </div>
 
-    <details v-if="overview" class="panel overview-records"><summary><span>最近登记资产</span><span>{{ overview.recentAssets.length }} 项记录 <Icon name="chevron" /></span></summary><div v-if="overview.recentAssets.length" class="table-scroll" tabindex="0" role="region" aria-label="最近登记资产"><table class="data-table overview-asset-table"><thead><tr><th scope="col">资产名称</th><th scope="col">所属系统</th><th scope="col">数据类别</th><th scope="col">业务分级</th><th scope="col">登记时间</th></tr></thead><tbody><tr v-for="asset in overview.recentAssets" :key="asset.id"><th scope="row"><a class="table-link" :href="home + '/classification/' + asset.id">{{ asset.name }}</a><span class="table-secondary">{{ asset.sourceProvider ? providerLabel(asset.sourceProvider) : '手工登记' }}</span></th><td>{{ asset.system || '—' }}</td><td>{{ assetCategoryLabels[asset.category || ''] || '待分类' }}</td><td>{{ assetBusinessLevelLabels[asset.businessLevel || ''] || '待分级' }}</td><td class="date-text">{{ formatDate(asset.createdAt) }}</td></tr></tbody></table></div><p v-else class="empty-state">完成采集或登记首项资产后，这里会显示近期记录。</p></details>
-    <details v-if="overview" class="panel overview-records"><summary><span>近期导入批次</span><span>{{ overview.recentImports.length }} 项记录 <Icon name="chevron" /></span></summary><div v-if="overview.recentImports.length" class="table-scroll" role="region" tabindex="0" aria-label="近期导入批次"><table class="data-table overview-import-table"><thead><tr><th scope="col">来源与批次</th><th scope="col">新增</th><th scope="col">已有</th><th scope="col">导入时间</th></tr></thead><tbody><tr v-for="run in overview.recentImports" :key="run.id"><th scope="row">{{ run.source }}<span class="table-secondary">{{ providerLabel(run.provider) }} · {{ run.batchId }}</span></th><td>{{ run.created }}</td><td>{{ run.existing }}</td><td class="date-text">{{ formatDate(run.createdAt) }}</td></tr></tbody></table></div><p v-else class="empty-state">完成首次采集后，这里会显示导入批次和写入数量。</p></details>
+    <details v-if="overview" class="panel overview-records"><summary><span>最近登记资产</span><span>{{ overview.recentAssets.length.toLocaleString('zh-CN') }} 项记录 <Icon name="chevron" /></span></summary><div v-if="overview.recentAssets.length" class="table-scroll" tabindex="0" role="region" aria-label="最近登记资产"><table class="data-table overview-asset-table"><thead><tr><th scope="col">资产名称</th><th scope="col">所属系统</th><th scope="col">数据类别</th><th scope="col">业务分级</th><th scope="col" class="table-date">登记时间</th></tr></thead><tbody><tr v-for="asset in overview.recentAssets" :key="asset.id"><th scope="row"><a class="table-link" :href="home + '/classification/' + asset.id">{{ asset.name }}</a><span class="table-secondary">{{ asset.sourceProvider ? providerLabel(asset.sourceProvider) : '手工登记' }}</span></th><td>{{ asset.system || '—' }}</td><td>{{ assetCategoryLabels[asset.category || ''] || '待分类' }}</td><td>{{ assetBusinessLevelLabels[asset.businessLevel || ''] || '待分级' }}</td><td class="date-text table-date">{{ formatDate(asset.createdAt) }}</td></tr></tbody></table></div><p v-else class="empty-state">完成采集或登记首项资产后，这里会显示近期记录。</p></details>
+    <details v-if="overview" class="panel overview-records"><summary><span>近期导入批次</span><span>{{ overview.recentImports.length.toLocaleString('zh-CN') }} 项记录 <Icon name="chevron" /></span></summary><div v-if="overview.recentImports.length" class="table-scroll" role="region" tabindex="0" aria-label="近期导入批次"><table class="data-table overview-import-table"><thead><tr><th scope="col">来源与批次</th><th scope="col" class="table-number">新增</th><th scope="col" class="table-number">已有</th><th scope="col" class="table-date">导入时间</th></tr></thead><tbody><tr v-for="run in overview.recentImports" :key="run.id"><th scope="row">{{ run.source }}<span class="table-secondary">{{ providerLabel(run.provider) }} · <span class="mono">{{ run.batchId }}</span></span></th><td class="table-number">{{ run.created.toLocaleString('zh-CN') }}</td><td class="table-number">{{ run.existing.toLocaleString('zh-CN') }}</td><td class="date-text table-date">{{ formatDate(run.createdAt) }}</td></tr></tbody></table></div><p v-else class="empty-state">完成首次采集后，这里会显示导入批次和写入数量。</p></details>
     </details>
   </div>
 </template>
 
 <style scoped>
-.overview-heading>div:first-child{min-width:0}.overview-heading .page-actions{flex-shrink:0}
-.overview-metric-copy>small,.overview-panel-heading p,.overview-flow-legend,.overview-proof-spine li,.overview-proof-spine li time,.overview-source-name small,.overview-source-status,.overview-source-list time,.overview-source-time,.overview-source-note,.overview-records>summary>span:last-child{font-size:12px}
-.overview-primary-grid>*,.overview-secondary-grid>*{min-width:0}
-.overview-flow-legend{flex-wrap:wrap;color:var(--nav-text)}
-.overview-proof-spine{border-color:var(--line)}.overview-proof-spine li::before{background:var(--accent);box-shadow:0 0 0 1px var(--line)}
-.overview-source-list>li{align-items:start}.overview-source-name>a{line-height:1.6}.overview-source-status{padding-top:1px}
-.overview-findings-table{min-width:620px;table-layout:fixed}.overview-findings-table th:first-child{width:44%}.overview-findings-table th:nth-child(2){width:26%}.overview-findings-table th:nth-child(3){width:20%}.overview-findings-table th:last-child{width:10%}.overview-findings-table .table-secondary{font-size:12px;overflow-wrap:anywhere}
-.overview-records>summary{flex-wrap:wrap}.overview-records[open]>summary{border-bottom:1px solid var(--line)}
+.overview-heading > div:first-child { min-width: 0; }
+.overview-heading .page-actions { flex-shrink: 0; }
+.overview-metric-copy > small,
+.overview-panel-heading p,
+.overview-flow-legend,
+.overview-proof-spine li,
+.overview-proof-spine li time,
+.overview-source-name small,
+.overview-source-status,
+.overview-source-list time,
+.overview-source-time,
+.overview-source-note,
+.overview-records > summary > span:last-child { font-size: 12px; }
+.overview-primary-grid > *,
+.overview-secondary-grid > * { min-width: 0; }
+.overview-flow-legend { flex-wrap: wrap; color: var(--secondary); }
+.overview-proof-spine { border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+.overview-proof-spine li::before {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.overview-source-list > li { align-items: start; }
+.overview-source-name > a { line-height: 1.6; }
+.overview-source-status { padding-top: 1px; }
+.overview-findings-table { min-width: 620px; table-layout: fixed; }
+.overview-findings-table th:first-child { width: 42%; }
+.overview-findings-table th:nth-child(2) { width: 26%; }
+.overview-findings-table th:nth-child(3) { width: 20%; }
+.overview-findings-table th:last-child { width: 12%; }
+.overview-findings-table .table-secondary { font-size: 12px; overflow-wrap: anywhere; }
+.overview-asset-table { min-width: 700px; table-layout: fixed; }
+.overview-asset-table th:first-child { width: 28%; }
+.overview-asset-table th:nth-child(2) { width: 20%; }
+.overview-asset-table th:nth-child(3) { width: 18%; }
+.overview-asset-table th:nth-child(4) { width: 15%; }
+.overview-asset-table th:last-child { width: 19%; }
+.overview-import-table { min-width: 640px; table-layout: fixed; }
+.overview-import-table th:first-child { width: 46%; }
+.overview-import-table th:nth-child(2) { width: 15%; }
+.overview-import-table th:nth-child(3) { width: 15%; }
+.overview-import-table th:last-child { width: 24%; }
+.overview-asset-table :is(th, td),
+.overview-import-table :is(th, td) { overflow-wrap: anywhere; }
+.overview-records > summary { flex-wrap: wrap; transition: background-color 150ms var(--ease-apple), color 150ms var(--ease-apple); }
+.overview-records > summary:hover { background: color-mix(in srgb, var(--surface-subtle) 58%, transparent); color: var(--accent); }
+.overview-records[open] > summary { border-bottom: 1px solid var(--line); }
 </style>

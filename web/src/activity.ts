@@ -7,6 +7,26 @@ export const activityKindLabels = {
 
 export type ActivityKind = keyof typeof activityKindLabels
 
+function activityName(value?: string) {
+  const name = value?.trim()
+  return name?.startsWith('~') ? '' : name
+}
+
+type ActivityIdentity = { id: number; name?: string; kind?: string }
+
+export function activityLabel(activity: ActivityIdentity) {
+  const label = activity.kind && Object.hasOwn(activityKindLabels, activity.kind)
+    ? activityKindLabels[activity.kind as ActivityKind] : '处理活动'
+  return activityName(activity.name) || label + ' #' + activity.id
+}
+
+export function activityOption(activity: ActivityIdentity) {
+  const name = activityName(activity.name)
+  if (!name) return activityLabel(activity)
+  const kind = activityLabel({id:activity.id, kind:activity.kind})
+  return name + ' · ' + kind
+}
+
 export interface ActivityLink {
   id: number
   name: string

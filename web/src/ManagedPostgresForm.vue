@@ -118,28 +118,28 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
       <fieldset class="managed-pg-fields" :disabled="Boolean(pending)">
         <div class="field">
           <label for="managed-pg-source">来源名称</label>
-          <input id="managed-pg-source" v-model="source" maxlength="80" required :readonly="Boolean(job)">
+          <input id="managed-pg-source" v-model="source" maxlength="80" required :readonly="Boolean(job)" placeholder="例如：核心交易 PostgreSQL 生产库">
         </div>
         <div class="managed-pg-pair">
           <div class="field">
             <label for="managed-pg-host">主机</label>
-            <input id="managed-pg-host" v-model="host" maxlength="253" required list="managed-pg-hosts"
-                   spellcheck="false" autocapitalize="none">
+            <input id="managed-pg-host" v-model="host" class="mono" maxlength="253" required list="managed-pg-hosts"
+                   spellcheck="false" autocapitalize="none" placeholder="例如：db.internal">
             <datalist id="managed-pg-hosts"><option v-for="allowedHost in allowedHosts" :key="allowedHost" :value="allowedHost" /></datalist>
           </div>
           <div class="field">
             <label for="managed-pg-port">端口</label>
-            <input id="managed-pg-port" v-model="port" type="number" min="1" max="65535" step="1" required>
+            <input id="managed-pg-port" v-model="port" class="mono" type="number" min="1" max="65535" step="1" required>
           </div>
         </div>
         <div class="managed-pg-pair">
           <div class="field">
             <label for="managed-pg-database">数据库</label>
-            <input id="managed-pg-database" v-model="database" maxlength="63" required spellcheck="false" autocapitalize="none">
+            <input id="managed-pg-database" v-model="database" class="mono" maxlength="63" required spellcheck="false" autocapitalize="none" placeholder="例如：orders_prod">
           </div>
           <div class="field">
             <label for="managed-pg-user">数据库用户</label>
-            <input id="managed-pg-user" v-model="user" maxlength="63" required spellcheck="false" autocapitalize="none">
+            <input id="managed-pg-user" v-model="user" class="mono" maxlength="63" required spellcheck="false" autocapitalize="none" placeholder="例如：scarlet_readonly">
           </div>
         </div>
         <div class="field">
@@ -150,8 +150,8 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
         </div>
         <div class="field">
           <label for="managed-pg-schemas">采集 schema</label>
-          <input id="managed-pg-schemas" v-model="schemaText" required aria-describedby="managed-pg-schemas-hint"
-                 spellcheck="false" autocapitalize="none">
+          <input id="managed-pg-schemas" v-model="schemaText" class="mono" required aria-describedby="managed-pg-schemas-hint"
+                 spellcheck="false" autocapitalize="none" placeholder="public, billing">
           <p id="managed-pg-schemas-hint" class="field-hint">多个 schema 用逗号分隔。采集表目录、字段结构和直接授权。</p>
         </div>
         <div class="managed-pg-pair managed-pg-schedule">
@@ -185,20 +185,65 @@ function scrollField(id: string) { document.getElementById(id)?.scrollIntoView({
       <p v-if="feedback" class="message managed-pg-feedback" :class="'message-' + feedback.kind"
          :role="feedback.kind === 'error' ? 'alert' : 'status'">{{ feedback.message }}</p>
       <div class="form-actions">
-        <button type="button" class="button button-secondary" :disabled="Boolean(pending)" @click="testConnection">
+        <button type="button" class="button button-secondary managed-pg-test" :disabled="Boolean(pending)" @click="testConnection">
           {{ pending === 'test' ? '正在测试…' : '测试连接' }}
         </button>
+        <button type="button" class="button button-secondary" :disabled="Boolean(pending)" @click="emit('cancel')">取消</button>
         <button type="submit" class="button button-primary" :disabled="Boolean(pending)">
           {{ pending === 'save' ? '正在保存…' : '保存任务' }}
         </button>
-        <button type="button" class="button button-secondary" :disabled="Boolean(pending)" @click="emit('cancel')">取消</button>
       </div>
-    </form><aside class="managed-context"><section class="panel"><div class="panel-heading"><h3>采用范围</h3></div><dl><div><dt>配置修订</dt><dd>{{original?.revision ? 'v'+original.revision : '待创建'}}</dd></div><div><dt>主机</dt><dd>{{host||'待填写'}}:{{port}}</dd></div><div><dt>数据库</dt><dd>{{database||'待填写'}}</dd></div><div><dt>schema</dt><dd>{{schemaText||'待填写'}}</dd></div><div><dt>采集频率</dt><dd>每 {{intervalMinutes}} 分钟</dd></div></dl></section><section class="panel"><div class="panel-heading"><h3>连接诊断</h3></div><ol class="managed-diagnostics"><li><strong>连接与元数据权限</strong><span :class="{'diagnostic-known':feedback?.kind==='success'}">{{feedback?.kind==='success'?'连接测试成功':pending==='test'?'正在测试':'尚未确认'}}</span></li><li><strong>可见目录范围</strong><p>{{feedback?.kind==='success'?feedback.message:'测试成功后返回当前账号可读的表元数据数量。'}}</p></li><li><strong>内容与权限覆盖</strong><p>以实际采集批次的结果为准，连接成功不代表已采集或检查通过。</p></li></ol></section></aside></div>
+    </form><aside class="managed-context"><section class="panel"><div class="panel-heading"><h3>采用范围</h3></div><dl><div><dt>配置修订</dt><dd class="mono">{{original?.revision ? 'v'+original.revision : '待创建'}}</dd></div><div><dt>主机</dt><dd class="mono">{{host||'待填写'}}:{{port}}</dd></div><div><dt>数据库</dt><dd :class="{ mono: Boolean(database) }">{{database||'待填写'}}</dd></div><div><dt>schema</dt><dd :class="{ mono: Boolean(schemaText) }">{{schemaText||'待填写'}}</dd></div><div><dt>采集频率</dt><dd>每 {{intervalMinutes}} 分钟</dd></div></dl></section><section class="panel"><div class="panel-heading"><h3>连接诊断</h3></div><ol class="managed-diagnostics"><li><strong>连接与元数据权限</strong><span :class="{'diagnostic-known':feedback?.kind==='success'}">{{feedback?.kind==='success'?'连接测试成功':pending==='test'?'正在测试':'尚未确认'}}</span></li><li><strong>可见目录范围</strong><p>{{feedback?.kind==='success'?feedback.message:'测试成功后返回当前账号可读的表元数据数量。'}}</p></li><li><strong>内容与权限覆盖</strong><p>以实际采集批次的结果为准，连接成功不代表已采集或检查通过。</p></li></ol></section></aside></div>
   </section>
 </template>
 
 <style scoped>
-.managed-pg-form{padding:0!important;border:0!important;background:transparent!important;max-width:none!important}.managed-pg-form>h2{font-size:var(--type-section-title);margin:0 0 18px}.managed-workbench{display:grid;grid-template-columns:170px minmax(0,1fr) 280px;gap:16px;align-items:start}.managed-outline{display:grid;gap:22px;padding:20px;font-size:12px}.managed-connection-form{padding:20px;min-width:0}.managed-pg-fields{padding:0;margin:0;border:0;display:block}.managed-pg-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.managed-pg-form .field{min-width:0;margin-bottom:18px}.managed-pg-form .field input{width:100%;min-width:0}.managed-pg-form .field input[type=checkbox]{width:auto}.managed-pg-automation{margin:0;padding:16px;border:1px solid var(--line);border-radius:8px}.managed-context{display:grid;gap:16px}.managed-context dl{margin:0;padding:8px 18px;font-size:12px}.managed-context dl>div{display:grid;grid-template-columns:70px minmax(0,1fr);gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}.managed-context dt{color:var(--secondary)}.managed-context dd{margin:0;overflow-wrap:anywhere}.managed-diagnostics{list-style:none;margin:0;padding:18px;display:grid;gap:20px;font-size:12px}.managed-diagnostics li{display:grid;gap:6px}.managed-diagnostics span,.managed-diagnostics p{font-size:12px;color:var(--secondary)}.managed-diagnostics .diagnostic-known{color:var(--success)}.managed-connection-form .form-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:16px;position:sticky;bottom:0;background:var(--surface)}.managed-pg-feedback{margin-top:15px}@media(max-width:1320px){.managed-workbench{grid-template-columns:140px minmax(0,1fr) 240px}.managed-connection-form{padding:17px}}
-</style>
+.managed-pg-form { padding: 0 !important; border: 0 !important; background: transparent !important; max-width: none !important; }
+.managed-pg-form > h2 { font-size: var(--type-section-title); margin: 0 0 18px; }
+.managed-workbench { display: grid; grid-template-columns: 170px minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.managed-workbench > * { min-width: 0; }
+.managed-outline { display: grid; gap: 6px; padding: 14px; font-size: var(--type-meta); position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.managed-outline button { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; color: var(--secondary); padding: 9px 11px; cursor: pointer; font: inherit; border-radius: 10px; transition: background-color 150ms var(--ease-apple), color 150ms var(--ease-apple); }
+.managed-outline button:hover { color: var(--accent); background: var(--accent-soft); }
+.managed-connection-form { padding: 20px; min-width: 0; }
+.managed-pg-fields { padding: 0; margin: 0; border: 0; display: block; }
+.managed-pg-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.managed-pg-schedule { align-items: end; }
+.managed-pg-check { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control-height, 38px); font-size: var(--type-meta); font-weight: 560; color: var(--ink); cursor: pointer; }
+.managed-pg-form .field { min-width: 0; margin-bottom: 18px; }
+.managed-pg-form .field input { width: 100%; min-width: 0; }
+.managed-pg-form .field input[type=checkbox] { width: auto; }
+.managed-pg-automation { margin: 0; padding: 16px; border: 1px solid var(--card-border); border-radius: 14px; background: color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid)); box-shadow: var(--card-specular); }
+.managed-pg-automation > legend { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--card-border); background: var(--surface-solid); color: var(--ink); font-size: 12.5px; font-weight: 620; }
+.managed-context { display: grid; gap: 16px; position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.managed-context dl { margin: 0; padding: 8px 18px; font-size: var(--type-caption); }
+.managed-context dl > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.managed-context dt { color: var(--secondary); }
+.managed-context dd { margin: 0; overflow-wrap: anywhere; }
+.managed-diagnostics { list-style: none; margin: 0; padding: 18px; display: grid; gap: 16px; font-size: var(--type-caption); }
+.managed-diagnostics li { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.managed-diagnostics li:last-child { padding-bottom: 0; border-bottom: 0; }
+.managed-diagnostics span, .managed-diagnostics p { font-size: var(--type-caption); color: var(--secondary); max-width: 65ch; }
+.managed-diagnostics .diagnostic-known { display: inline-flex; width: fit-content; padding: 2px 9px; border-radius: 999px; background: var(--state-good-bg); color: var(--state-good); border: 1px solid color-mix(in srgb, var(--state-good) 30%, transparent); font-weight: 600; }
+.managed-pg-test { margin-inline-end: auto; }
+.managed-connection-form .form-actions { justify-content: flex-end; border-top: 1px solid var(--line); padding: 14px 20px; margin: 16px -20px -20px; position: sticky; bottom: 0; z-index: 10; background: color-mix(in srgb, var(--surface-solid) 88%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
+.managed-pg-feedback { margin-top: 15px; }
 
-<style scoped>nav button { display:block; width:100%; text-align:left; border:0; background:transparent; color:var(--muted); padding:10px 8px; cursor:pointer; font:inherit; border-radius:6px }nav button:hover { color:var(--blue); background:var(--surface-muted) }</style>
+@media (max-width: 1320px) {
+  .managed-workbench { grid-template-columns: 150px minmax(0, 1fr) 250px; }
+}
+@media (max-width: 1180px) {
+  .managed-workbench { grid-template-columns: minmax(0, 1fr) 260px; }
+  .managed-outline { grid-column: 1 / -1; position: static; max-height: none; overflow: visible; display: flex; flex-wrap: wrap; gap: 6px; }
+  .managed-outline button { width: auto; }
+}
+@media (max-width: 900px) {
+  .managed-workbench { grid-template-columns: minmax(0, 1fr); }
+  .managed-context { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 640px) {
+  .managed-pg-pair { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .managed-connection-form { padding: 16px; }
+  .managed-connection-form .form-actions { margin: 14px -16px -16px; padding: 12px 16px; }
+}
+</style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, h, type Component, onBeforeUnmount, onMounted, ref, computed } from 'vue'
 import type { Workspace } from './api'
-import { parseBrowserAnnotation } from './browser-annotations'
+import { decodeAnnotation, type BrowserAnnotationInput } from './browser-annotations'
 import { scenarioContextHref } from './scenario-context'
 function panel(loader:()=>Promise<{default:Component}>){return defineAsyncComponent({loader,delay:0,loadingComponent:()=>h('p',{class:'message',role:'status'},'正在载入工具…'),timeout:20000,errorComponent:()=>h('section',{class:'message message-error',role:'alert'},[h('p','工具资源暂时无法载入，请检查网络连接。'),h('button',{type:'button',class:'button button-secondary',onClick:()=>window.location.reload()},'重新载入页面')])})}
 const BrowserAnnotationsPanel=panel(()=>import('./BrowserAnnotationsPanel.vue'))
@@ -20,37 +20,22 @@ const tabs = [
 ] as const
 type CapabilityTab = typeof tabs[number]['id'] | 'browser'
 
-function validAnnotation(value: string | null): value is string {
-  if (!value || value.length > 132000 || !/^[A-Za-z0-9_-]+$/.test(value)) return false
-  try {
-    const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, character => character.charCodeAt(0)))
-    parseBrowserAnnotation(JSON.parse(text))
-    return true
-  } catch {
-    return false
-  }
-}
-
-function read(): { id: CapabilityTab; annotation?: string } {
-  const params = new URLSearchParams(location.hash.split('?')[1] || '')
+function read(): { id: CapabilityTab; annotation?: BrowserAnnotationInput } {
+  const url = new URL(window.location.href)
+  const [, raw] = url.hash.split('?')
+  const params = new URLSearchParams(raw)
   const value = params.get('tab')
   if (value === 'browser') {
-    const annotation = params.get('annotation')
-    if (validAnnotation(annotation)) return { id: 'browser', annotation }
-    const oldURL = window.location.href
-    const url = new URL(oldURL)
-    params.set('tab', 'files')
-    params.delete('annotation')
-    url.hash = url.hash.split('?')[0] + '?' + params
-    window.history.replaceState(window.history.state, '', url)
-    queueMicrotask(() => window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: url.href })))
+    const annotation = decodeAnnotation(params.get('annotation') || '')
+    // Remove all file data from the URL, including unsupported legacy previews.
+    window.history.replaceState(window.history.state, '', '#/' + encodeURIComponent(props.workspace.slug) + '/classification/tools?tab=fields')
+    return { id: 'browser', annotation }
   }
   return { id: tabs.find(tab => tab.id === value)?.id ?? 'files' }
 }
 
 const capabilityDetails: Record<CapabilityTab, { stages: string[]; input: string; output: string; boundary: string }> = {
- browser:{stages:['选中页面字段','形成接口字段候选','人工核对并采用'],input:'显式选择的结构化字段元数据',output:'候选关联、来源引用与人工确认',boundary:'不采完整页面正文或输入值；同名候选不代表已证实 DOM 到 API 血缘。'},
+ browser:{stages:['选中页面字段','形成接口字段候选','人工核对并采用'],input:'已投影的页面代号、字段槽号与类别',output:'候选关联、来源引用与人工确认',boundary:'映射候选只说明类别一致。请核实实际数据关系。'},
  files:{stages:['明确文件授权','客户侧有界识别','核对命中与覆盖缺口'],input:'已授权的文件及预算范围',output:'类型命中、来源摘要与覆盖限制',boundary:'仅处理明确授权的文件范围，不推导未接入目录或任意格式的识别质量。'},
  'value-search':{stages:['建立等值查询','客户侧来源查找','核对命中与显式关系'],input:'源端 HMAC 等值查询 token',output:'来源命中与有证据的转换关系',boundary:'不上传具体值原文，不表示通用解密或自动补全内部数据链路。'},
  delivery:{stages:['核对事件和发布范围','发送至受控目标','核对接收回执'],input:'受控安全事件或已发布分类快照',output:'交付记录、目标与接收回执',boundary:'接收回执记录通知或发布内容的送达，处置结果以来源执行回执为准。'},
@@ -75,14 +60,17 @@ onMounted(()=>window.addEventListener('hashchange',changed));onBeforeUnmount(()=
 <template>
   <section class="capability-tools">
     <header class="capability-tool-header">
-      <h1>{{ tab === 'browser' ? '浏览器辅助打标' : '接入与调查工具' }}</h1>
+      <div>
+        <h1>{{ tab === 'browser' ? '浏览器辅助打标' : '接入与调查工具' }}</h1>
+        <p>{{ tab === 'browser' ? '核对字段槽号和类别，按已登记契约选择 API 字段候选。' : '授权文件识别、数据指纹溯源、外发调查、运营报告与事件结果投递。' }}</p>
+      </div>
       <a class="button button-secondary" :href="scenarioContextHref(workspace.slug, operationsTab ? 'operations' : 'classification')">{{ operationsTab ? '查看运营与处置' : '返回分类分级' }}</a>
     </header>
-    <nav v-if="tab !== 'browser'" class="capability-tool-nav" aria-label="接入与调查工具">
+    <nav v-if="tab !== 'browser'" class="workspace-tabs capability-tool-nav" aria-label="接入与调查工具">
       <button v-for="item in tabs" :key="item.id" type="button" :aria-pressed="tab === item.id" aria-controls="capability-tool-body" @click="choose(item.id)">{{ item.label }}</button>
     </nav>
     <div id="capability-tool-body" class="capability-tool-body">
-      <BrowserAnnotationsPanel v-if="tab === 'browser'" :key="selection.annotation" :workspace="workspace" @session-expired="emit('sessionExpired')"/>
+      <BrowserAnnotationsPanel v-if="tab === 'browser'" :initial="selection.annotation" :workspace="workspace" @session-expired="emit('sessionExpired')"/>
       <FileDiscoveryPanel v-else-if="tab === 'files'" :workspace="workspace" @session-expired="emit('sessionExpired')"/>
       <ValueSearchPanel v-else-if="tab === 'value-search'" :workspace="workspace" @session-expired="emit('sessionExpired')"/>
       <ClassificationDeliveryPanel v-else-if="tab === 'delivery'" :workspace="workspace" @session-expired="emit('sessionExpired')"/>
@@ -103,37 +91,29 @@ onMounted(()=>window.addEventListener('hashchange',changed));onBeforeUnmount(()=
   </section>
 </template>
 <style scoped>
-.capability-tools { display: grid; gap: 16px; min-width: 0; }
+.capability-tools { display: grid; gap: 18px; min-width: 0; }
 .capability-tool-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 20px;
-  padding: 4px 0;
+  gap: 12px 20px;
+  min-width: 0;
 }
-.capability-tool-header h1 { margin: 0; font-size: clamp(24px, 2.2vw, 34px); line-height: 1.3; }
-.capability-tool-header .button { min-height: 44px; }
-.capability-tool-nav { display: flex; flex-wrap: wrap; gap: 0 20px; border-bottom: 1px solid var(--line); }
-.capability-tool-nav button {
-  min-height: 44px;
-  padding: 8px 0;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--secondary);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.capability-tool-nav button:hover, .capability-tool-nav button[aria-pressed="true"] { color: var(--accent); }
-.capability-tool-nav button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+.capability-tool-header > div { min-width: 0; flex: 1 1 280px; }
+.capability-tool-header p { margin: 8px 0 0; color: var(--secondary); font-size: var(--type-body); line-height: 1.65; max-width: 68ch; }
+.capability-tool-header .button { flex: none; min-height: var(--control-height, 38px); }
 .capability-tool-body { min-width: 0; }
-.capability-tool-notes > summary { min-height: 44px; padding: 10px 16px; color: var(--accent); cursor: pointer; }
-.capability-note-body { display: grid; gap: 10px; padding: 4px 16px 16px; color: var(--secondary); }
-.capability-note-body dl, .capability-note-body ol, .capability-note-body p { margin: 0; }
-.capability-note-body dl { display: grid; gap: 6px; }
-.capability-note-body dl > div { display: grid; grid-template-columns: 3em minmax(0, 1fr); gap: 8px; }
-.capability-note-body dd { margin: 0; color: var(--ink); }
-.capability-note-body ol { padding-inline-start: 1.5em; }
+.capability-tool-notes > summary { min-height: 44px; padding: 12px 18px; color: var(--accent); font-size: var(--type-meta); font-weight: 600; cursor: pointer; transition: background-color 160ms var(--ease-apple), color 160ms var(--ease-apple); }
+.capability-tool-notes > summary:hover { color: var(--ink); background: color-mix(in srgb, var(--surface-subtle) 52%, transparent); }
+.capability-tool-notes[open] > summary { border-bottom: 1px solid var(--line); }
+.capability-note-body { display: grid; gap: 12px; padding: 14px 18px 18px; color: var(--secondary); font-size: var(--type-meta); line-height: 1.75; }
+.capability-note-body dl, .capability-note-body ol, .capability-note-body p { margin: 0; max-width: 65ch; }
+.capability-note-body dl { display: grid; gap: 8px; }
+.capability-note-body dl > div { display: grid; grid-template-columns: 3.5em minmax(0, 1fr); gap: 10px; }
+.capability-note-body dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.capability-note-body ol { padding-inline-start: 1.5em; display: grid; gap: 4px; }
+@media (max-width: 640px) {
+  .capability-note-body dl > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 </style>

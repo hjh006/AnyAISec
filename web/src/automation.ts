@@ -1,6 +1,7 @@
 export const automationProviders = {
   postgresql: 'PostgreSQL',
   openmetadata: 'OpenMetadata',
+  cmdb: 'CMDB 资产清单',
   feishu: '飞书文档权限',
 }
 
@@ -77,7 +78,7 @@ export function automationRunDetail(run: AutomationRun, managed = false) {
   if (run.memberPresent !== undefined) {
     return run.memberPresent ? '检出目标协作者的直接授权。' : '未检出目标协作者的直接授权。'
   }
-  return `新增 ${run.createdCount} 项，已有 ${run.existingCount} 项。`
+  return `新增 ${(run.createdCount ?? 0).toLocaleString('zh-CN')} 项，已有 ${(run.existingCount ?? 0).toLocaleString('zh-CN')} 项。`
 }
 
 export function automationRunClass(status: AutomationRun['status']) {

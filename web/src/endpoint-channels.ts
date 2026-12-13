@@ -252,6 +252,73 @@ export const endpointCategoryLabels: Record<string, string> = {
   email: '邮箱', phone: '手机号', national_id: '身份证格式', financial_account: '银行卡格式',
 }
 
+export const endpointEnforcementScopes: EndpointEnforcementScope[] = [
+  'controlled_operations',
+  'native_control',
+  'session_response',
+]
+
+export interface EndpointPolicyQuery {
+  sourceId?: number
+  channel?: EndpointChannel | ''
+  scope?: EndpointEnforcementScope | ''
+}
+
+export interface EndpointPolicyIdentity {
+  sourceId: number
+  channel: EndpointChannel
+  scope: EndpointEnforcementScope
+}
+
 export function endpointCapability(device: EndpointDevice | undefined, channel: EndpointChannel, scope: EndpointCapabilityScope) {
   return device?.capabilities.find(capability => capability.channel === channel && capability.scope === scope)
+}
+
+export function endpointPoliciesPath(base: string, filter: EndpointPolicyQuery = {}) {
+  const query = new URLSearchParams()
+  if (filter.sourceId && Number.isSafeInteger(filter.sourceId) && filter.sourceId > 0) {
+    query.set('sourceId', String(filter.sourceId))
+  }
+  if (filter.channel) query.set('channel', filter.channel)
+  if (filter.scope && endpointEnforcementScopes.includes(filter.scope)) {
+    query.set('scope', filter.scope)
+  }
+  const encoded = query.toString()
+  return encoded ? `${base}/policies?${encoded}` : `${base}/policies`
+}
+
+export function endpointPolicyMatchesIdentity(
+  policy: Pick<EndpointPolicy, 'sourceId' | 'channel' | 'scope'> | null | undefined,
+  target: EndpointPolicyIdentity,
+) {
+  return !!policy
+    && policy.sourceId === target.sourceId
+    && policy.channel === target.channel
+    && policy.scope === target.scope
+}
+
+export function latestEndpointPolicy(
+  items: readonly EndpointPolicy[] | null | undefined,
+  target: EndpointPolicyIdentity,
+): EndpointPolicy | undefined {
+  let latest: EndpointPolicy | undefined
+  for (const policy of items ?? []) {
+    if (!endpointPolicyMatchesIdentity(policy, target)) continue
+    if (!Number.isSafeInteger(policy.revision) || policy.revision < 0) continue
+    if (
+      !latest
+      || policy.revision > latest.revision
+      || (policy.revision === latest.revision && (policy.id ?? 0) > (latest.id ?? 0))
+    ) {
+      latest = policy
+    }
+  }
+  return latest
+}
+
+export function endpointPolicyRevision(
+  items: readonly EndpointPolicy[] | null | undefined,
+  target: EndpointPolicyIdentity,
+) {
+  return latestEndpointPolicy(items, target)?.revision ?? 0
 }

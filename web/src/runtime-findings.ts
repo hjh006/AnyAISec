@@ -13,7 +13,7 @@ export const runtimeRuleLabels = {
 export interface RuntimeDetection {
   sourceId: number; source: string; policy: RuntimeDetectionPolicy
   windowStart: string; windowEnd: string; requests: number; matched: number; observed: number
-  subjectRef?: string; categories: string[]; warnings: string[]
+  subjectRef?: string; categories: string[] | null; warnings: string[] | null
 }
 
 export interface RuntimeFindingContext {

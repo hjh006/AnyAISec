@@ -76,13 +76,16 @@ onBeforeUnmount(() => controller.abort())
           <thead><tr><th scope="col">制品</th><th scope="col">发布者签名</th><th scope="col">摘要核对</th><th scope="col">关联应用</th></tr></thead>
           <tbody>
             <tr v-for="item in items" :key="item.assetId">
-              <th scope="row">{{ item.assetId }} <span class="table-secondary">{{ item.version }} · {{ item.sourceRef }}</span></th>
-              <td><span class="badge" :class="item.signature === 'verified' ? 'status-verified' : 'status-critical'">{{ item.signature === 'verified' ? '已核签' : '签名不匹配' }}</span><span class="table-secondary">{{ item.publisherId }}</span></td>
+              <th scope="row"><span class="mono">{{ item.assetId }}</span><span class="table-secondary">{{ item.version }} · {{ item.sourceRef }}</span></th>
+              <td><span class="badge" :class="item.signature === 'verified' ? 'status-verified' : 'status-critical'">{{ item.signature === 'verified' ? '已核签' : '签名不匹配' }}</span><span class="table-secondary mono">{{ item.publisherId }}</span></td>
               <td v-if="kind === 'skill'">
-                {{ item.markerMatches || item.markerMismatches ? item.markerMatches + ' 匹配 · ' + item.markerMismatches + ' 不符' : '暂无当前摘要' }}
+                <span class="badge" :class="item.markerMismatches > 0 ? 'status-critical' : item.markerMatches > 0 ? 'status-verified' : 'status-draft'">{{ item.markerMatches || item.markerMismatches ? item.markerMatches + ' 匹配 · ' + item.markerMismatches + ' 不符' : '暂无当前摘要' }}</span>
                 <code class="table-secondary">{{ item.expectedDigest }}</code>
               </td>
-              <td v-else>{{ catalogLabels[item.catalogMatch] }}<code class="table-secondary">{{ item.expectedDigest }}</code></td>
+              <td v-else>
+                <span class="badge" :class="item.catalogMatch === 'matches' ? 'status-verified' : item.catalogMatch === 'mismatch' ? 'status-critical' : item.catalogMatch === 'not_pinned' ? 'status-needs_work' : 'status-draft'">{{ catalogLabels[item.catalogMatch] || item.catalogMatch || '待核对' }}</span>
+                <code class="table-secondary">{{ item.expectedDigest }}</code>
+              </td>
               <td>{{ item.applicationIds.length ? item.applicationIds.join('、') : '未关联' }}</td>
             </tr>
           </tbody>
@@ -93,5 +96,15 @@ onBeforeUnmount(() => controller.abort())
 </template>
 
 <style scoped>
-.artifact-table{min-width:650px}.artifact-table :is(th,td){overflow-wrap:anywhere}.artifact-table code{max-width:28ch}summary{color:var(--accent);cursor:pointer;line-height:1.7}.page-actions{align-items:end}
+.artifact-table { min-width: 720px; table-layout: fixed; }
+.artifact-table th:first-child { width: 26%; }
+.artifact-table th:nth-child(2) { width: 22%; }
+.artifact-table th:nth-child(3) { width: 30%; }
+.artifact-table th:last-child { width: 22%; }
+.artifact-table :is(th, td) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; vertical-align: top; }
+.artifact-table code { max-width: 28ch; }
+summary { color: var(--accent); cursor: pointer; font-weight: 640; line-height: 1.7; transition: color 150ms var(--ease-apple); }
+summary:hover { color: var(--accent-hover); }
+details[open] > summary { padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent); }
+.page-actions { align-items: end; margin-top: 10px; }
 </style>

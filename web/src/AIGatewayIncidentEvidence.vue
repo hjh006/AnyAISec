@@ -5,6 +5,7 @@ import { containDialogTab } from './dialog-keyboard'
 import { gatewayResponseExecutionLabels, type GatewayResponseTarget } from './ai-gateway-response'
 import { matchesRuntimeInvestigation, type RuntimeEvent, type RuntimeInvestigation } from './ai-security-runtime'
 import { taskStatusLabels } from './ai-gateway-tasks'
+import Icon from './Icon.vue'
 
 const props = defineProps<{ workspace: Workspace; sequence?: number; receipt?: RuntimeEvent; initialTarget?: GatewayResponseTarget }>()
 const emit = defineEmits<{ close: []; sessionExpired: [] }>()
@@ -73,6 +74,7 @@ async function reviewRevoke(event: MouseEvent) {
 }
 
 function returnedFromDialog() {
+  if (dialog.value?.open) return
   confirmation.value = undefined
   const focused = trigger?.isConnected && !trigger.matches(':disabled') ? trigger : heading.value
   focused?.focus()
@@ -118,18 +120,18 @@ onUnmounted(() => controller.abort())
     </div>
     <p v-if="loading" role="status">正在核对实际调用、任务和凭据…</p>
     <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
-    <p v-if="status" class="table-secondary" role="status">{{ status }}</p>
+    <p v-if="status" class="message" :class="status.startsWith('凭据已撤销') ? 'message-success' : 'message-warning'" role="status">{{ status }}</p>
     <button v-if="error || mustReadBack" class="button button-secondary response-readback" type="button" :disabled="loading || revoking" @click="load">重新核对执行绑定</button>
     <template v-if="target">
       <dl class="ai-security-facts">
-        <div><dt>应用与绑定主体</dt><dd>{{ target.applicationId }} · {{ target.principalId }}</dd></div>
-        <div><dt>请求与目的端</dt><dd>{{ target.requestId }} · {{ kindLabels[target.kind] || target.kind }}<span v-if="target.destination"> · {{ target.destination }}</span></dd></div>
+        <div><dt>应用与绑定主体</dt><dd><span class="mono">{{ target.applicationId }}</span> · <span class="mono">{{ target.principalId }}</span></dd></div>
+        <div><dt>请求与目的端</dt><dd><span class="mono">{{ target.requestId }}</span> · {{ kindLabels[target.kind] || target.kind }}<span v-if="target.destination"> · <span class="mono">{{ target.destination }}</span></span></dd></div>
         <div><dt>执行结果</dt><dd>{{ gatewayResponseExecutionLabels[target.executionStatus] || target.executionStatus }} · {{ formatDate(target.observedAt, true) }}<span v-if="target.reservationState === 'unknown'" class="table-secondary">当前预留仍待结算。</span></dd></div>
-        <div v-if="target.task"><dt>任务</dt><dd>{{ target.task.id }} · {{ taskStatusLabels[target.task.status] || target.task.status }}<span class="table-secondary">{{ target.task.purpose }} · 修订 {{ target.task.revision }} · 状态更新时间 {{ formatDate(target.task.updatedAt, true) }}</span></dd></div>
+        <div v-if="target.task"><dt>任务</dt><dd class="mono">{{ target.task.id }} <span class="badge" :class="target.task.status==='active'?'status-verified':target.task.status==='cancelled'?'status-danger':target.task.status==='expired'?'status-needs_work':'status-draft'">{{ taskStatusLabels[target.task.status] || target.task.status }}</span><span class="table-secondary">{{ target.task.purpose }} · 修订 {{ target.task.revision }} · 状态更新时间 {{ formatDate(target.task.updatedAt, true) }}</span></dd></div>
         <div v-if="target.credential">
           <dt>当次凭据</dt>
           <dd>#{{ target.credential.id }} · {{ target.credential.name }}<span v-if="target.credential.workloadBindingId"> · 工作负载绑定 #{{ target.credential.workloadBindingId }}</span>
-            <span v-if="target.credential.revokedAt" class="table-secondary">已撤销 {{ formatDate(target.credential.revokedAt, true) }}</span></dd>
+            <span v-if="target.credential.revokedAt" class="table-secondary"><span class="badge status-danger">已撤销 {{ formatDate(target.credential.revokedAt, true) }}</span></span></dd>
         </div>
       </dl>
       <p class="table-secondary">停止任务或撤销凭据约束后续执行。已发生的外部动作、客户端收取状态和未决占额需要核对原执行来源。</p>
@@ -138,10 +140,16 @@ onUnmounted(() => controller.abort())
         <button v-if="canRevoke && !error" class="button button-secondary" type="button" @click="reviewRevoke">撤销当次使用的凭据</button>
       </div>
     </template>
-    <dialog ref="dialog" class="app-dialog" aria-labelledby="response-revoke-title" @keydown="containDialogTab" @cancel="event => revoking && event.preventDefault()" @close="returnedFromDialog">
+    <dialog ref="dialog" class="app-dialog" aria-labelledby="response-revoke-title" aria-describedby="response-revoke-desc" @keydown="containDialogTab" @click="event => { if (event.target === dialog && !revoking) dialog?.close() }" @cancel="event => revoking && event.preventDefault()" @close="returnedFromDialog">
       <form v-if="confirmation" class="dialog-content" @submit.prevent="revoke">
-        <header class="dialog-heading"><h2 id="response-revoke-title">撤销网关凭据 #{{ confirmation.id }}</h2></header>
-        <div class="dialog-body"><p>{{ target?.applicationId }} · {{ confirmation.name }}</p><p>所有继续使用这枚凭据的调用会受影响。采用其他凭据的任务需单独核对。</p></div>
+        <header class="dialog-heading">
+          <h2 id="response-revoke-title">撤销网关凭据 #{{ confirmation.id }}</h2>
+          <button type="button" class="icon-button" aria-label="关闭确认窗口" :disabled="revoking" @click="dialog?.close()"><Icon name="close" /></button>
+        </header>
+        <div class="dialog-body">
+          <p>{{ target?.applicationId }} · {{ confirmation.name }}</p>
+          <p id="response-revoke-desc">所有继续使用这枚凭据的调用会受影响。采用其他凭据的任务需单独核对。</p>
+        </div>
         <footer class="dialog-actions"><button type="button" class="button button-secondary" autofocus :disabled="revoking" @click="dialog?.close()">返回核对</button><button type="submit" class="button button-danger" :disabled="revoking">{{ revoking ? '正在撤销…' : '确认撤销凭据' }}</button></footer>
       </form>
     </dialog>
@@ -149,8 +157,16 @@ onUnmounted(() => controller.abort())
 </template>
 
 <style scoped>
-.gateway-response { display:grid; gap:12px; border-block:1px solid var(--line); overflow-wrap:anywhere; }
-.gateway-response-heading { justify-content:space-between; align-items:start; }
-.gateway-response-heading :is(h3,p) { margin:0; }
-.response-readback { justify-self:start; }
+.gateway-response {
+  display: grid;
+  gap: 14px;
+  border-block: 1px solid var(--line);
+  background:
+    linear-gradient(90deg, var(--accent), var(--teal)) top 0 left 20px / calc(100% - 40px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 56%, var(--surface-solid));
+  overflow-wrap: anywhere;
+}
+.gateway-response-heading { justify-content: space-between; align-items: start; }
+.gateway-response-heading :is(h3, p) { margin: 0; }
+.response-readback { justify-self: start; }
 </style>

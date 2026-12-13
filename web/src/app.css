@@ -19,7 +19,7 @@
 }
 .intake-steps li + li { border-top: 1px solid var(--line); }
 .intake-steps .icon { color: var(--accent); }
-.intake-steps p, .integration-copy p { margin-top: .12rem; color: var(--secondary); font-size: .85rem; }
+.intake-steps p, .integration-copy p { margin-top: .12rem; color: var(--secondary); font-size: var(--type-caption); }
 .integration-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 1.15rem; }
 .integration-row {
   display: grid;
@@ -32,22 +32,13 @@
 .integration-copy .source-link { display: inline-flex; align-items: center; gap: .25rem; padding: .25rem 0; }
 .import-panel-body { padding: 1rem 1.1rem 1.15rem; }
 .import-panel-body .button { margin-top: .9rem; }
-.import-panel-body input[type=file] { font-size: .875rem; }
-.import-panel-body input[type=file]::file-selector-button {
-  margin-right: .55rem;
-  padding: .2rem .4rem;
-  border: 1px solid var(--line);
-  border-radius: .25rem;
-  color: var(--ink);
-  background: var(--surface-subtle);
-  cursor: pointer;
-}
+.import-panel-body input[type=file] { width: 100%; }
 
 @media (min-width: 75rem) {
   .integration-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
 }
 @media (max-width: 43.99rem) {
-  .table-hint { display: block; padding: .55rem .8rem; color: var(--secondary); font-size: .78rem; }
+  .table-hint { display: block; padding: .55rem .8rem; color: var(--secondary); font-size: var(--type-caption); }
   .integration-row { padding-inline: .8rem; }
 }
 
@@ -76,8 +67,8 @@
 .activity-guidance { padding: .75rem 1.1rem; color: var(--secondary); background: var(--surface-subtle); font-size: var(--type-meta); }
 .activity-guidance p { margin-top: .3rem; }
 .asset-metadata { max-width: 24rem; margin-top: .25rem; }
-.asset-metadata summary { padding-block: .55rem; color: var(--accent); cursor: pointer; font-size: .82rem; }
-.asset-metadata dl { margin: .1rem 0 .3rem; font-size: .78rem; font-weight: 450; }
+.asset-metadata summary { padding-block: .55rem; color: var(--accent); cursor: pointer; font-size: var(--type-caption); }
+.asset-metadata dl { margin: .1rem 0 .3rem; font-size: var(--type-caption); font-weight: 450; }
 .asset-metadata dt { margin-top: .4rem; color: var(--secondary); }
 .asset-metadata dd { margin: .08rem 0 0; }
 
@@ -101,7 +92,7 @@
 .template-catalog-link:hover { background: var(--surface-subtle); }
 .template-catalog-link:focus-visible { outline-offset: -3px; }
 .template-catalog-copy { min-width: 0; overflow-wrap: anywhere; }
-.template-catalog-copy p, .template-catalog-meta time { color: var(--secondary); font-size: .83rem; }
+.template-catalog-copy p, .template-catalog-meta time { color: var(--secondary); font-size: var(--type-caption); }
 .template-catalog-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
 .template-items li { padding: 1rem 1.1rem; }
 .template-item-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -115,7 +106,7 @@
   background: var(--surface-subtle);
   border-radius: .4rem;
 }
-.template-criteria dt { color: var(--secondary); font-size: .82rem; font-weight: 700; }
+.template-criteria dt { color: var(--secondary); font-size: var(--type-caption); font-weight: 700; }
 .template-criteria dd { margin: .15rem 0 0; overflow-wrap: anywhere; }
 .template-form { max-width: 54rem; }
 .template-fieldset { min-width: 0; margin: .5rem 0 1.15rem; padding: 1rem; border: 1px solid var(--line); border-radius: .45rem; }
@@ -125,7 +116,7 @@
 .report-scope .filter-bar select { min-width: 0; }
 .report-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); margin: 0; }
 .report-counts div { min-width: 0; padding: .85rem 1.1rem; border-bottom: 1px solid var(--line); }
-.report-counts dt, .report-timestamp { color: var(--secondary); font-size: .83rem; }
+.report-counts dt, .report-timestamp { color: var(--secondary); font-size: var(--type-caption); }
 .report-counts dd { margin: .2rem 0 0; font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .report-timestamp, .report-feedback { margin: .75rem 1.1rem; }
 .report-results { margin-top: 1.15rem; }
@@ -175,7 +166,7 @@
   .managed-pg-pair { grid-template-columns: minmax(0, 1fr); gap: .95rem; }
 }
 
-.postgres-inspection-link { display: block; margin-top: .2rem; padding-block: .35rem; font-size: .83rem; }
+.postgres-inspection-link { display: block; margin-top: .2rem; padding-block: .35rem; font-size: var(--type-caption); }
 .postgres-panel + .postgres-panel { margin-top: 1.15rem; }
 .postgres-record .detail-list dd, .postgres-source-ref, .postgres-table th, .postgres-table td { overflow-wrap: anywhere; }
 .postgres-table { min-width: 29rem; }

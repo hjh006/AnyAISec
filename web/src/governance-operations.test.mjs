@@ -80,3 +80,31 @@ test('incident source requires the checked ID, its exact activity and asset, and
   assert.throws(()=>verify({checkId:7},{...check,activity:undefined}),/当前处理活动及资产/)
   assert.throws(()=>verify({checkId:7,evidenceId:18}),/不属于来源检查/)
 })
+
+test('incident submissions only accept the backend result codes and scoped references', () => {
+  const draft = governanceDraft('incident')
+  Object.assign(draft,{activityId:'3',owner:'operations',applicabilityReason:'pending_evidence',evidenceIds:'8'})
+  Object.assign(draft.details,{detectedAt:'2025-06-01T13:30:15+08:00',channels:'cac\nindustry',industryRule:'not_applicable'})
+  draft.receipts=[{purpose:'initial_report',evidenceId:8,system:'cac'}]
+  const record=governancePayload(draft)
+  assert.equal(record.title,'incident')
+  assert.deepEqual(record.details.channels,['cac','industry'])
+  const ref='ref:'+'c1'.repeat(16)
+  assert.equal(governancePayload({...draft,owner:ref,title:ref}).owner,ref)
+  for (const change of [{title:'details'}, {owner:'person'}, {owner:'__proto__'}, {applicabilityReason:'explanation'},
+    {receipts:[{...draft.receipts[0],system:'police'}]}, {receipts:[...draft.receipts,...draft.receipts]}]) {
+    assert.throws(()=>governancePayload({...draft,...change}))
+  }
+  for (const details of [{industryRule:'text'}, {channels:'raw'}, {operatorType:'toString'}, {level:'unexpected'},
+    {detectedAt:'2025-02-30T03:03:03Z'}, {responseEndedAt:'2024-05-01T04:00:00Z'}, {detectedAt:'2201-11-01T00:10:00Z'}]) {
+    assert.throws(()=>governancePayload({...draft,details:{...draft.details,...details}}))
+  }
+})
+test('incident editor preserves Beijing instants across midnight and offset input', async () => {
+  const {incidentInstant,incidentTime}=await import('./incident-fields.ts')
+  assert.equal(incidentTime('2025-04-30T17:02:33.221Z'),'2025-05-01T01:02:33')
+  assert.equal(incidentInstant('2025-05-01T01:02'),'2025-05-01T01:02:00+08:00')
+  assert.equal(incidentInstant('2025-05-01T01:02:33'),'2025-05-01T01:02:33+08:00')
+  assert.equal(incidentInstant(''),'')
+  assert.equal(incidentTime('2026-02-30T01:02:33+08:00'),'')
+})

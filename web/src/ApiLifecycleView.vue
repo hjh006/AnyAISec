@@ -121,7 +121,7 @@ onBeforeUnmount(() => active.abort())
       <form class="lifecycle-filters" @submit.prevent="load">
         <div class="field">
           <label for="lifecycle-service">服务别名</label>
-          <input id="lifecycle-service" v-model="service" list="lifecycle-services" maxlength="80" placeholder="全部服务" :disabled="loading" @input="sourceId = ''">
+          <input id="lifecycle-service" v-model="service" class="mono" spellcheck="false" autocomplete="off" list="lifecycle-services" maxlength="80" placeholder="全部服务" :disabled="loading" @input="sourceId = ''">
           <datalist id="lifecycle-services"><option v-for="alias in page?.services ?? []" :key="alias" :value="alias" /></datalist>
         </div>
         <div class="field">
@@ -136,32 +136,32 @@ onBeforeUnmount(() => active.abort())
       <p v-if="error" class="message message-error lifecycle-feedback" role="alert">{{ error }}{{ page ? ' 已保留上次成功读取的目录。' : '' }}</p>
       <p v-if="loading" class="empty-state" role="status">正在对照契约与运行时观测…</p>
       <div v-if="page" class="lifecycle-summary">
-        <p><strong>{{ page.items.length }}</strong> 项接口 · <strong>{{ observed }}</strong> 项有历史观测 · <strong>{{ changed }}</strong> 项版本变更</p>
+        <p><strong>{{ page.items.length.toLocaleString('zh-CN') }}</strong> 项接口 · <strong>{{ observed.toLocaleString('zh-CN') }}</strong> 项有历史观测 · <strong>{{ changed.toLocaleString('zh-CN') }}</strong> 项版本变更</p>
         <p class="muted">已应用 {{ appliedScope }} · 生成于 {{ formatDate(page.generatedAt) }}。</p>
         <p v-if="draftQuery !== appliedQuery" class="muted" role="status">筛选条件待应用。当前目录和导出仍使用上方已应用范围。</p>
       </div>
     </section>
     <template v-if="page">
-      <section v-if="selectedRoute" class="rw-panel rw-lifecycle-primary" aria-labelledby="rw-lifecycle-title"><div class="rw-section-heading"><div><h2 id="rw-lifecycle-title">契约变更对比</h2><p>仅比较准确服务别名下最近前一版与当前契约。</p></div><div class="field rw-route-picker"><label for="rw-lifecycle-route">核对接口</label><select id="rw-lifecycle-route" v-model="selectedKey"><option v-for="item in page.items" :key="item.service + item.method + item.routeKey" :value="item.service + ':' + item.method + ':' + item.routeKey">{{ item.service }} · {{ item.method }} {{ item.route }}</option></select></div></div><div class="rw-scope-bar"><strong>{{ selectedRoute.service }} · {{ selectedRoute.method }} {{ selectedRoute.route }}</strong><span>{{ lifecycleStateLabels[selectedRoute.state] }}</span><span>采用生成时间 {{ formatDate(page.generatedAt) }}</span></div><div class="rw-version-layout"><div class="rw-version-pair"><article v-for="version in [{ label: '上一契约', id: selectedComparison?.previousScanId, at: selectedComparison?.previousCreatedAt, operation: selectedChange?.before }, { label: '当前契约', id: selectedComparison?.scanId, at: selectedComparison?.createdAt, operation: selectedChange?.after ?? (!selectedChange && selectedRoute.registered ? selectedRoute : undefined) }]" :key="version.label" class="rw-version-card"><header><h3>{{ version.label }} <a v-if="version.id" :href="home + '/api-security/' + version.id">#{{ version.id }}</a></h3><small>{{ version.at ? formatDate(version.at) : '尚无对应版本时间' }}</small></header><template v-if="version.operation"><dl><div><dt>接口</dt><dd>{{ selectedRoute.method }} {{ selectedRoute.route }}</dd></div><div><dt>鉴权声明</dt><dd>{{ version.operation.auth.map(value => lifecycleAuthLabels[value] || value).join(' / ') || '未提供' }}</dd></div><div><dt>弃用声明</dt><dd>{{ version.operation.deprecationMixed ? '部分参数变体弃用' : version.operation.deprecated ? '声明弃用' : '未声明弃用' }}</dd></div><div><dt>字段候选</dt><dd><ul v-if="version.operation.sensitiveFields.length" class="rw-compact-list"><li v-for="field in version.operation.sensitiveFields" :key="field.location + field.name + field.category">{{ field.name }} · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul><span v-else>此版未识别到字段声明候选</span></dd></div></dl></template><p v-else class="rw-version-gap">{{ selectedChange ? '该版本无此接口。' : selectedComparison?.initial ? '首个契约，尚无前版可比较。' : selectedComparison ? '最近两版在所支持维度未发现该接口变更；下方目录保留当前声明。' : '暂无匹配契约版本。' }}</p></article></div><aside class="rw-version-review"><h3>这次需要核对什么？</h3><ul v-if="selectedChange" class="rw-change-list"><li v-for="kind in selectedChange.kinds" :key="kind"><Icon name="warning" />{{ lifecycleChangeLabels[kind] }}</li></ul><p v-else>{{ selectedComparison?.initial ? '先核对初始登记范围与实际使用。' : '暂无该接口的已记录版本变化。' }}</p><dl><div><dt>最后来源观察</dt><dd>{{ selectedRoute.lastSeen ? formatDate(selectedRoute.lastSeen) : '尚无匹配观测' }}</dd></div><div><dt>实际观察来源</dt><dd>{{ selectedRoute.sources.map(source => source.name + (source.revokedAt ? '（已撤销）' : '')).join('、') || '未取得' }}</dd></div><div><dt>实际鉴权与内容</dt><dd class="rw-unknown">契约变更本身不提供功能验证结论</dd></div></dl><a class="button button-secondary" :href="home + '/api-security/runtime'">核对运行时来源</a></aside></div><p class="rw-boundary"><Icon name="warning" />未再次观测不能判断接口已下线；契约字段候选不能替代实际数据内容。</p></section>
+      <section v-if="selectedRoute" class="rw-panel rw-lifecycle-primary" aria-labelledby="rw-lifecycle-title"><div class="rw-section-heading"><div><h2 id="rw-lifecycle-title">契约变更对比</h2><p>仅比较准确服务别名下最近前一版与当前契约。</p></div><div class="field rw-route-picker"><label for="rw-lifecycle-route">核对接口</label><select id="rw-lifecycle-route" v-model="selectedKey"><option v-for="item in page.items" :key="item.service + item.method + item.routeKey" :value="item.service + ':' + item.method + ':' + item.routeKey">{{ item.service }} · {{ item.method }} {{ item.route }}</option></select></div></div><div class="rw-scope-bar"><strong>{{ selectedRoute.service }} · {{ selectedRoute.method }} {{ selectedRoute.route }}</strong><span>{{ lifecycleStateLabels[selectedRoute.state] }}</span><span>采用生成时间 {{ formatDate(page.generatedAt) }}</span></div><div class="rw-version-layout"><div class="rw-version-pair"><article v-for="version in [{ label: '上一契约', id: selectedComparison?.previousScanId, at: selectedComparison?.previousCreatedAt, operation: selectedChange?.before }, { label: '当前契约', id: selectedComparison?.scanId, at: selectedComparison?.createdAt, operation: selectedChange?.after ?? (!selectedChange && selectedRoute.registered ? selectedRoute : undefined) }]" :key="version.label" class="rw-version-card"><header><h3>{{ version.label }} <a v-if="version.id" :href="home + '/api-security/' + version.id">#{{ version.id }}</a></h3><small>{{ version.at ? formatDate(version.at) : '尚无对应版本时间' }}</small></header><template v-if="version.operation"><dl><div><dt>接口</dt><dd class="mono">{{ selectedRoute.method }} {{ selectedRoute.route }}</dd></div><div><dt>鉴权声明</dt><dd>{{ version.operation.auth.map(value => lifecycleAuthLabels[value] || value).join(' / ') || '未提供' }}</dd></div><div><dt>弃用声明</dt><dd>{{ version.operation.deprecationMixed ? '部分参数变体弃用' : version.operation.deprecated ? '声明弃用' : '未声明弃用' }}</dd></div><div><dt>字段候选</dt><dd><ul v-if="version.operation.sensitiveFields.length" class="rw-compact-list"><li v-for="field in version.operation.sensitiveFields" :key="field.location + field.name + field.category"><code>{{ field.name }}</code> · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul><span v-else>此版未识别到字段声明候选</span></dd></div></dl></template><p v-else class="rw-version-gap">{{ selectedChange ? '该版本无此接口。' : selectedComparison?.initial ? '首个契约，尚无前版可比较。' : selectedComparison ? '最近两版在所支持维度未发现该接口变更；下方目录保留当前声明。' : '暂无匹配契约版本。' }}</p></article></div><aside class="rw-version-review"><h3>这次需要核对什么？</h3><ul v-if="selectedChange" class="rw-change-list"><li v-for="kind in selectedChange.kinds" :key="kind"><Icon name="warning" />{{ lifecycleChangeLabels[kind] }}</li></ul><p v-else>{{ selectedComparison?.initial ? '先核对初始登记范围与实际使用。' : '暂无该接口的已记录版本变化。' }}</p><dl><div><dt>最后来源观察</dt><dd>{{ selectedRoute.lastSeen ? formatDate(selectedRoute.lastSeen) : '尚无匹配观测' }}</dd></div><div><dt>实际观察来源</dt><dd>{{ selectedRoute.sources.map(source => source.name + (source.revokedAt ? '（已撤销）' : '')).join('、') || '未取得' }}</dd></div><div><dt>实际鉴权与内容</dt><dd class="rw-unknown">契约变更本身不提供功能验证结论</dd></div></dl><a class="button button-secondary" :href="home + '/api-security/runtime'">核对运行时来源</a></aside></div><p class="rw-boundary"><Icon name="warning" />未再次观测不能判断接口已下线；契约字段候选不能替代实际数据内容。</p></section>
       <div class="lifecycle-workbench"><section class="panel" aria-labelledby="lifecycle-directory-title">
         <div class="panel-heading"><div><h2 id="lifecycle-directory-title">统一接口目录</h2><p>最新契约与运行时路由的并集。计数按来源分别保留，包含已撤销来源的历史观测。</p></div></div>
-        <div v-if="page.items.length" class="table-scroll" role="region" tabindex="0" aria-labelledby="lifecycle-directory-title">
+        <div v-if="page.items.length" class="table-scroll" role="region" tabindex="0" aria-label="接口目录明细表">
           <table class="data-table lifecycle-table">
-            <thead><tr><th scope="col">服务与接口</th><th scope="col">生命周期状态</th><th scope="col">声明与字段候选</th><th scope="col">观测来源</th><th scope="col">相关记录</th></tr></thead>
+            <thead><tr><th scope="col">服务与接口</th><th scope="col">生命周期状态</th><th scope="col">声明与字段候选</th><th scope="col">观测来源</th><th scope="col" class="table-actions">相关记录</th></tr></thead>
             <tbody>
               <tr v-for="item in page.items.slice(0, visibleCount)" :key="item.service + item.method + item.routeKey" :class="{'lifecycle-selected': selectedRoute === item}">
-                <th scope="row"><span class="table-secondary">{{ item.service }}</span><button type="button" class="table-link lifecycle-route-select" :aria-pressed="selectedRoute === item" @click="selectedKey = item.service + ':' + item.method + ':' + item.routeKey"><code>{{ item.method }} {{ item.route }}</code></button><span v-if="item.paths.length > 1" class="table-secondary">归一化合并 {{ item.paths.length }} 个参数命名变体</span></th>
-                <td>{{ lifecycleStateLabels[item.state] }}<span v-if="item.lastSeen" class="table-secondary">最后观测 {{ formatDate(item.lastSeen) }}</span></td>
+                <th scope="row"><span class="table-secondary">{{ item.service }}</span><button type="button" class="table-link lifecycle-route-select" :aria-pressed="selectedRoute === item" @click="selectedKey = item.service + ':' + item.method + ':' + item.routeKey"><code>{{ item.method }} {{ item.route }}</code></button><span v-if="item.paths.length > 1" class="table-secondary">归一化合并 {{ item.paths.length.toLocaleString('zh-CN') }} 个参数命名变体</span></th>
+                <td><span class="badge" :class="item.state === 'registered' ? 'status-verified' : item.state === 'retired_candidate' ? 'status-needs_work' : item.state === 'observed' ? 'status-in_review' : 'status-draft'">{{ lifecycleStateLabels[item.state] || item.state || '待核对' }}</span><span v-if="item.lastSeen" class="table-secondary">最后观测 {{ formatDate(item.lastSeen) }}</span></td>
                 <td>
                   <span>{{ item.auth.map(value => lifecycleAuthLabels[value] || value).join(' / ') || '无匹配契约声明' }}</span>
                   <span v-if="item.deprecated || item.deprecationMixed" class="table-secondary">{{ item.deprecationMixed ? '部分参数变体声明弃用' : '已声明弃用' }}</span>
-                  <details v-if="item.sensitiveFields.length"><summary>{{ item.sensitiveFields.length }} 项敏感字段声明候选</summary><ul class="lifecycle-records"><li v-for="field in item.sensitiveFields" :key="field.location + field.name + field.category">{{ lifecycleLocationLabels[field.location] || field.location }} · <code>{{ field.name }}</code> · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul></details>
+                  <details v-if="item.sensitiveFields.length"><summary>{{ item.sensitiveFields.length.toLocaleString('zh-CN') }} 项敏感字段声明候选</summary><ul class="lifecycle-records"><li v-for="field in item.sensitiveFields" :key="field.location + field.name + field.category">{{ lifecycleLocationLabels[field.location] || field.location }} · <code>{{ field.name }}</code> · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul></details>
                 </td>
                 <td>
-                  <ul v-if="item.sources.length" class="lifecycle-records"><li v-for="source in item.sources" :key="source.id"><strong>{{ source.name }}</strong>{{ source.revokedAt ? '（已撤销）' : '' }}<span class="table-secondary">{{ source.kind === 'otlp' ? '应用探针' : '网关 / Agent' }} · 已采集 {{ source.requests }} 次 · 4xx {{ source.responses4xx }} · 5xx {{ source.responses5xx }}</span></li></ul>
+                  <ul v-if="item.sources.length" class="lifecycle-records"><li v-for="source in item.sources" :key="source.id"><strong>{{ source.name }}</strong>{{ source.revokedAt ? '（已撤销）' : '' }}<span class="table-secondary">{{ source.kind === 'otlp' ? '应用探针' : '网关 / Agent' }} · 已采集 {{ source.requests.toLocaleString('zh-CN') }} 次 · 4xx {{ source.responses4xx.toLocaleString('zh-CN') }} · 5xx {{ source.responses5xx.toLocaleString('zh-CN') }}</span></li></ul>
                   <span v-else class="muted">尚无匹配观测</span>
                 </td>
-                <td class="lifecycle-links">
+                <td class="lifecycle-links table-actions">
                   <a v-if="item.scanId" class="table-link" :href="home + '/api-security/' + item.scanId">契约 #{{ item.scanId }}</a>
                   <a v-for="id in item.assetIds" :key="'asset' + id" class="table-link" :href="home + '/classification/' + id">资产 #{{ id }}</a>
                   <a v-for="id in item.checkIds" :key="'check' + id" class="table-link" :href="home + '/checks/' + id">检查 #{{ id }}</a>
@@ -171,9 +171,9 @@ onBeforeUnmount(() => active.abort())
           </table>
         </div>
         <p v-else class="empty-state">所选范围暂无接口。可先导入 OpenAPI 契约或连接运行时来源。</p>
-        <div v-if="page.items.length > visibleCount" class="lifecycle-more"><button type="button" class="button button-secondary" @click="visibleCount += 50">再显示 50 项（共 {{ page.items.length }} 项）</button></div>
+        <div v-if="page.items.length > visibleCount" class="lifecycle-more"><button type="button" class="button button-secondary" @click="visibleCount += 50">再显示 50 项（共 {{ page.items.length.toLocaleString('zh-CN') }} 项）</button></div>
       </section>
-      <aside class="context-rail lifecycle-context"><section class="panel"><div class="panel-heading"><div><h2>接口版本与依据</h2><p>选中目录中的接口查看真实版本对照。</p></div></div><div v-if="selectedRoute" class="lifecycle-context-body"><p class="eyebrow">{{ selectedRoute.service }}</p><h3><code>{{ selectedRoute.method }} {{ selectedRoute.route }}</code></h3><span class="badge">{{ lifecycleStateLabels[selectedRoute.state] }}</span><dl class="lifecycle-proof"><div><dt>当前契约</dt><dd><a v-if="selectedRoute.scanId" class="table-link" :href="home + '/api-security/' + selectedRoute.scanId">#{{ selectedRoute.scanId }}</a><span v-else>未登记</span></dd></div><div><dt>最后观测</dt><dd>{{ selectedRoute.lastSeen ? formatDate(selectedRoute.lastSeen) : '尚无匹配观测' }}</dd></div><div><dt>来源</dt><dd>{{ selectedRoute.sources.map(source => source.name).join('、') || '未接入匹配来源' }}</dd></div></dl><template v-if="selectedComparison"><h4>最近契约对照</h4><p class="lifecycle-version-strip"><span>{{ selectedComparison.previousScanId ? '#' + selectedComparison.previousScanId : '无前版' }}</span><Icon name="arrow" /><strong>#{{ selectedComparison.scanId }}</strong></p><template v-if="selectedChange"><p class="lifecycle-change-tags"><span v-for="kind in selectedChange.kinds" :key="kind" class="badge">{{ lifecycleChangeLabels[kind] }}</span></p><div class="lifecycle-selected-versions"><div v-for="version in [{label:'变更前',operation:selectedChange.before},{label:'变更后',operation:selectedChange.after}]" :key="version.label"><h4>{{ version.label }}</h4><template v-if="version.operation"><p>{{ version.operation.auth.map(value => lifecycleAuthLabels[value] || value).join(' / ') }}</p><p>{{ version.operation.deprecationMixed ? '部分变体弃用' : version.operation.deprecated ? '声明弃用' : '未声明弃用' }}</p><ul class="lifecycle-records"><li v-for="field in version.operation.sensitiveFields" :key="field.location + field.name + field.category"><code>{{ field.name }}</code> · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul><p v-if="!version.operation.sensitiveFields.length" class="muted">未识别字段声明候选</p></template><p v-else class="muted">该版本无此接口</p></div></div></template><p v-else class="muted">{{ selectedComparison.initial ? '首个契约版本，尚无前版可比较。' : '最近两版在已支持维度未发现该接口变化。' }}</p></template><p v-else class="muted">暂无匹配的契约版本。</p><p class="lifecycle-boundary">无运行时观测不能证明接口已下线；契约候选也不代表实际数据内容。</p></div><p v-else class="empty-state">当前范围暂无接口记录。</p></section></aside></div>
+      <aside class="context-rail lifecycle-context"><section class="panel"><div class="panel-heading"><div><h2>接口版本与依据</h2><p>选中目录中的接口查看真实版本对照。</p></div></div><div v-if="selectedRoute" class="lifecycle-context-body"><p class="eyebrow">{{ selectedRoute.service }}</p><h3><code>{{ selectedRoute.method }} {{ selectedRoute.route }}</code></h3><span class="badge" :class="selectedRoute.state === 'registered' ? 'status-verified' : selectedRoute.state === 'retired_candidate' ? 'status-needs_work' : selectedRoute.state === 'observed' ? 'status-in_review' : 'status-draft'">{{ lifecycleStateLabels[selectedRoute.state] || selectedRoute.state || '待核对' }}</span><dl class="lifecycle-proof"><div><dt>当前契约</dt><dd><a v-if="selectedRoute.scanId" class="table-link" :href="home + '/api-security/' + selectedRoute.scanId">#{{ selectedRoute.scanId }}</a><span v-else>未登记</span></dd></div><div><dt>最后观测</dt><dd>{{ selectedRoute.lastSeen ? formatDate(selectedRoute.lastSeen) : '尚无匹配观测' }}</dd></div><div><dt>来源</dt><dd>{{ selectedRoute.sources.map(source => source.name).join('、') || '未接入匹配来源' }}</dd></div></dl><template v-if="selectedComparison"><h4>最近契约对照</h4><p class="lifecycle-version-strip"><span>{{ selectedComparison.previousScanId ? '#' + selectedComparison.previousScanId : '无前版' }}</span><Icon name="arrow" /><strong>#{{ selectedComparison.scanId }}</strong></p><template v-if="selectedChange"><p class="lifecycle-change-tags"><span v-for="kind in selectedChange.kinds" :key="kind" class="badge status-in_review">{{ lifecycleChangeLabels[kind] || kind }}</span></p><div class="lifecycle-selected-versions"><div v-for="version in [{label:'变更前',operation:selectedChange.before},{label:'变更后',operation:selectedChange.after}]" :key="version.label"><h4>{{ version.label }}</h4><template v-if="version.operation"><p>{{ version.operation.auth.map(value => lifecycleAuthLabels[value] || value).join(' / ') }}</p><p>{{ version.operation.deprecationMixed ? '部分变体弃用' : version.operation.deprecated ? '声明弃用' : '未声明弃用' }}</p><ul class="lifecycle-records"><li v-for="field in version.operation.sensitiveFields" :key="field.location + field.name + field.category"><code>{{ field.name }}</code> · {{ lifecycleCategoryLabels[field.category] || field.category }}</li></ul><p v-if="!version.operation.sensitiveFields.length" class="muted">未识别字段声明候选</p></template><p v-else class="muted">该版本无此接口</p></div></div></template><p v-else class="muted">{{ selectedComparison.initial ? '首个契约版本，尚无前版可比较。' : '最近两版在已支持维度未发现该接口变化。' }}</p></template><p v-else class="muted">暂无匹配的契约版本。</p><p class="lifecycle-boundary">无运行时观测不能证明接口已下线；契约候选也不代表实际数据内容。</p></div><p v-else class="empty-state">当前范围暂无接口记录。</p></section></aside></div>
       <section class="panel" aria-labelledby="lifecycle-changes-title">
         <div class="panel-heading"><div><h2 id="lifecycle-changes-title">最近版本变更</h2><p>每个服务仅比较最近前一版与当前契约；参数名称变体归一化后匹配。字段候选来自契约声明。</p></div></div>
         <div v-for="comparison in page.comparisons" :key="comparison.service" class="lifecycle-comparison">
@@ -182,7 +182,7 @@ onBeforeUnmount(() => active.abort())
           <p v-if="comparison.initial" class="muted">首个契约版本，尚无前版可比较。</p>
           <p v-else-if="!comparison.changes.length" class="muted">本次对比未发现所支持维度的变化。</p>
           <details v-for="change in comparison.changes" :key="change.method + change.routeKey" class="lifecycle-change">
-            <summary><code>{{ change.method }} {{ change.route }}</code><span>{{ change.kinds.map(kind => lifecycleChangeLabels[kind]).join(' · ') }}</span></summary>
+            <summary><span class="lifecycle-change-summary"><code>{{ change.method }} {{ change.route }}</code><span class="lifecycle-change-meta">{{ change.kinds.map(kind => lifecycleChangeLabels[kind]).join(' · ') }}</span></span></summary>
             <div class="lifecycle-versions">
               <div v-for="version in [{ title: '变更前', operation: change.before }, { title: '变更后', operation: change.after }]" :key="version.title">
                 <h4>{{ version.title }}</h4>
@@ -204,28 +204,71 @@ onBeforeUnmount(() => active.abort())
 </template>
 
 <style scoped>
-.lifecycle-view { display: grid; gap: 1rem; min-width: 0; }
-.lifecycle-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; padding: 1rem 1.1rem; }
-.lifecycle-filters .field { flex: 1 1 14rem; min-width: 0; max-width: 24rem; margin: 0; }
+.lifecycle-view { display: grid; gap: 16px; min-width: 0; }
+.lifecycle-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 16px 18px; }
+.lifecycle-filters .field { flex: 1 1 14rem; min-width: 0; max-width: 300px; margin: 0; }
+.lifecycle-filters .button { min-height: var(--control-height, 38px); }
 .lifecycle-summary, .lifecycle-feedback { margin: 0; }
-.lifecycle-summary { padding: .8rem 1.1rem; }
-.lifecycle-summary p { margin: .25rem 0; }
-.lifecycle-table { min-width: 58rem; }
+.lifecycle-summary { display: flex; flex-wrap: wrap; gap: 12px 20px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface-subtle); font-size: var(--type-caption); align-items: center; font-variant-numeric: tabular-nums; }
+.lifecycle-summary p { margin: 0; }
+.lifecycle-summary p:last-child { flex: 1; }
+.lifecycle-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; align-items: start; }
+.lifecycle-workbench > * { min-width: 0; }
+.lifecycle-table { min-width: 720px; table-layout: fixed; font-size: var(--type-meta); }
+.lifecycle-table thead th:nth-child(1) { width: 25%; }
+.lifecycle-table thead th:nth-child(2) { width: 16%; }
+.lifecycle-table thead th:nth-child(3) { width: 23%; }
+.lifecycle-table thead th:nth-child(4) { width: 23%; }
+.lifecycle-table thead th:nth-child(5) { width: 13%; }
 .lifecycle-table th, .lifecycle-table td { vertical-align: top; }
 .lifecycle-table code, .lifecycle-change code { overflow-wrap: anywhere; white-space: normal; }
-.lifecycle-links .table-link { display: block; margin-bottom: .3rem; }
-.lifecycle-records { margin: .35rem 0; padding-inline-start: 1.1rem; }
-.lifecycle-records li + li { margin-top: .5rem; }
+.lifecycle-route-select { display: block; text-align: left; border: 0; padding: 4px 0; background: transparent; max-width: 100%; cursor: pointer; font-weight: 600; }
+.lifecycle-selected { background: var(--accent-soft); }
+.lifecycle-selected > th { box-shadow: inset 3px 0 var(--accent); }
+.lifecycle-links .table-link { display: block; margin-bottom: 4px; text-align: right; }
+.lifecycle-records { margin: 6px 0; padding-inline-start: 18px; }
+.lifecycle-records li + li { margin-top: 6px; }
 .lifecycle-table summary, .lifecycle-change summary { cursor: pointer; }
-.lifecycle-table summary { margin-top: .4rem; color: var(--accent); }
-.lifecycle-comparison { padding: 1rem 1.1rem; border-top: 1px solid var(--line); }
-.lifecycle-comparison h3, .lifecycle-versions h4 { margin: 0 0 .5rem; }
-.lifecycle-change { padding: .85rem 0; border-bottom: 1px solid var(--line); }
-.lifecycle-change summary { display: list-item; }
-.lifecycle-change summary span { display: block; margin: .4rem 0 0 1rem; color: var(--secondary); }
-.lifecycle-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
-.lifecycle-inline-links { display: flex; flex-wrap: wrap; gap: .6rem; }
-.lifecycle-more { padding: 1rem 1.1rem; }
-@media (max-width: 640px) { .lifecycle-versions { grid-template-columns: 1fr; } .lifecycle-filters .field { max-width: none; } }
-.lifecycle-workbench{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}.lifecycle-table{min-width:720px;font-size:12px}.lifecycle-route-select{display:block;text-align:left;border:0;padding:4px 0;background:transparent;max-width:100%;cursor:pointer;font-weight:600}.lifecycle-selected{background:var(--accent-soft)}.lifecycle-context-body{padding:18px;font-size:12px;line-height:1.7;overflow-wrap:anywhere}.lifecycle-context-body h3{font-size:var(--type-card-title);margin:8px 0 14px}.lifecycle-context-body h4{font-size:12px;margin:18px 0 8px}.lifecycle-context-body code{white-space:normal}.lifecycle-proof{display:grid;gap:12px;margin:18px 0;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.lifecycle-proof>div{display:grid;grid-template-columns:65px minmax(0,1fr);gap:10px}.lifecycle-proof dt{color:var(--secondary)}.lifecycle-proof dd{margin:0}.lifecycle-version-strip{display:flex;gap:16px;align-items:center;padding:12px;background:var(--violet-soft);color:var(--violet);border-radius:8px}.lifecycle-version-strip .icon{width:16px;height:16px}.lifecycle-change-tags{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.lifecycle-change-tags .badge{background:var(--violet-soft);color:var(--violet)}.lifecycle-selected-versions{display:grid;gap:12px}.lifecycle-selected-versions>div{padding:12px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px}.lifecycle-selected-versions h4{margin-top:0}.lifecycle-boundary{margin-top:18px;padding-top:14px;border-top:1px solid var(--line);color:var(--secondary);font-size:12px}.lifecycle-comparison h3{font-size:var(--type-card-title)}.lifecycle-changes-title{font-size:14px}.lifecycle-filters{padding:16px 18px}.lifecycle-filters .field{max-width:300px}.lifecycle-summary{display:flex;gap:20px;padding:12px 18px;border-top:1px solid var(--line);background:var(--surface-subtle);font-size:12px;align-items:center}.lifecycle-summary p:last-child{flex:1}.lifecycle-change summary{font-size:12px}.lifecycle-context .panel-heading h2{font-size:var(--type-section-title)}@media(min-width:1100px) and (max-width:1400px){.lifecycle-workbench{grid-template-columns:minmax(0,1fr) 280px}.lifecycle-table{min-width:650px}}
+.lifecycle-table summary { margin-top: 6px; color: var(--accent); }
+.lifecycle-comparison { padding: 16px 18px; border-top: 1px solid var(--line); }
+.lifecycle-comparison h3, .lifecycle-versions h4 { margin: 0 0 8px; font-size: var(--type-card-title); }
+.lifecycle-change { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.lifecycle-change summary { font-size: var(--type-meta); }
+.lifecycle-change-summary { display: grid; gap: 4px; min-width: 0; }
+.lifecycle-change-meta { color: var(--secondary); font-size: var(--type-caption); }
+.lifecycle-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
+.lifecycle-versions > div { padding: 14px 16px; border: 1px solid var(--card-border); border-radius: 12px; background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid)); box-shadow: var(--card-specular); }
+.lifecycle-inline-links { display: flex; flex-wrap: wrap; gap: 10px; }
+.lifecycle-more { padding: 14px 18px; }
+.lifecycle-context { position: sticky; top: var(--sticky-offset, 76px); max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px); overflow-y: auto; }
+.lifecycle-context-body { padding: 18px; font-size: var(--type-meta); line-height: 1.7; overflow-wrap: anywhere; }
+.lifecycle-context-body h3 { font-size: var(--type-card-title); margin: 8px 0 14px; }
+.lifecycle-context-body h4 { font-size: var(--type-caption); margin: 18px 0 8px; }
+.lifecycle-context-body code { white-space: normal; }
+.lifecycle-proof { display: grid; gap: 12px; margin: 18px 0; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.lifecycle-proof > div { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; }
+.lifecycle-proof dt { color: var(--secondary); }
+.lifecycle-proof dd { margin: 0; }
+.lifecycle-version-strip { display: flex; gap: 16px; align-items: center; padding: 12px 14px; background: var(--violet-soft); border: 1px solid color-mix(in srgb, var(--violet) 26%, transparent); color: var(--violet); border-radius: 12px; }
+.lifecycle-version-strip .icon { width: 16px; height: 16px; }
+.lifecycle-change-tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+.lifecycle-change-tags .badge { background: var(--violet-soft); color: var(--violet); }
+.lifecycle-selected-versions { display: grid; gap: 12px; }
+.lifecycle-selected-versions > div { padding: 12px 14px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 12px; }
+.lifecycle-selected-versions h4 { margin-top: 0; }
+.lifecycle-boundary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--secondary); font-size: var(--type-caption); max-width: 65ch; }
+.lifecycle-context .panel-heading h2 { font-size: var(--type-section-title); }
+
+@media (max-width: 1400px) {
+  .lifecycle-workbench { grid-template-columns: minmax(0, 1fr) 280px; }
+  .lifecycle-table { min-width: 650px; }
+}
+@media (max-width: 1099px) {
+  .lifecycle-workbench { grid-template-columns: minmax(0, 1fr); }
+  .lifecycle-context { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 640px) {
+  .lifecycle-versions { grid-template-columns: minmax(0, 1fr); }
+  .lifecycle-filters .field { max-width: none; }
+}
 </style>

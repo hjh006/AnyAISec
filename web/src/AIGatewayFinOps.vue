@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import GatewayReservations from './GatewayReservations.vue'
+import { isRequestReference } from './gateway-usage'
+import ResultReference from './ResultReference.vue'
 import PaginationBar from './PaginationBar.vue'
-import { ApiError, describeError, formatDate, mutationNeedsReadback, request, workspacePath } from './api'
-import { gatewayDollars, gatewayMicros } from './ai-gateway'
+import { ApiError, describeError, formatDate, request, workspacePath } from './api'
 
 const props = defineProps<{ workspaceSlug: string }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
-const base = workspacePath(props.workspaceSlug) + '/ai-gateway/finops'
+const base = workspacePath(props.workspaceSlug) + '/ai-gateway/usage'
 const abort = new AbortController()
 
 interface ProviderUsage {
@@ -14,17 +16,6 @@ interface ProviderUsage {
   inputTokens: number
   outputTokens: number
   totalTokens: number
-  responseIdHash?: string
-}
-interface InvoiceLine {
-  statementRef: string
-  lineRef: string
-  currency: string
-  amountMicros: number
-  documentSha256?: string
-  matchBasis: string
-  recordedBy: number
-  recordedAt: string
 }
 interface Call {
   reservationId: string
@@ -34,63 +25,39 @@ interface Call {
   applicationId: string
   modelId: string
   provider: string
-  providerId: string
   state: string
   createdAt: string
-  reservedMicros: number
-  chargedQuoteMicros: number | null
   attempted: boolean | null
   providerUsage: ProviderUsage | null
-  usagePriceEstimateMicros: number | null
-  invoice: InvoiceLine | null
-  reconciliation: string
-  invoiceDeltaMicros: number | null
 }
 interface Page { items: Call[]; nextCursor?: string }
 
 const page = ref<Page>()
+const heading = ref<HTMLElement>()
 const query = ref('')
 const appliedQuery = ref('')
 const cursor = ref('')
 const history = ref<string[]>([])
 const loading = ref(false)
-const saving = ref(false)
 const pageError = ref('')
-const formError = ref('')
-const feedback = ref('')
-const selected = ref<Call>()
-const invoice = ref(blankInvoice())
-
-function blankInvoice() {
-  return { statementRef: '', lineRef: '', currency: 'USD', amount: '', documentSha256: '', providerResponseId: '' }
+const tokenCount = new Intl.NumberFormat('zh-CN')
+const usageSources: Record<string, string> = {
+  fixed_bifrost_openai_chat: '固定 Bifrost 路由',
+  configured_openai_chat: '已配置模型路由',
 }
 
-function amount(micros: number, currency = 'USD') {
-  return currency + ' ' + (micros < 0 ? '−' : '') + gatewayDollars(Math.abs(micros))
-}
-function parseAmount(value: string) {
-  const negative = value.startsWith('-')
-  try {
-    const magnitude = gatewayMicros(negative ? value.slice(1) : value)
-    if (magnitude <= 1_000_000_000_000_000) return negative ? -magnitude : magnitude
-  } catch {
-    return undefined
-  }
-}
-
-const reconciliationLabel: Record<string, string> = {
-  invoice_missing: '未登记账单',
-  currency_not_comparable: '币种不同',
-  usage_missing: '缺少用量估算',
-  amount_difference: '金额有差异',
-  amount_match: '金额一致',
-}
-function handleError(cause: unknown) {
-  if (cause instanceof ApiError && cause.status === 401) emit('sessionExpired')
-  return describeError(cause)
+function receiptStatus(call: Call) {
+  if (call.attempted === false) return '未派发'
+  if (call.state === 'settled') return '回执已核对'
+  if (call.state === 'unknown') return '结果待核对'
+  return '等待终态回执'
 }
 async function load(before = cursor.value, requestID = appliedQuery.value) {
   if (loading.value) return false
+  if (!isRequestReference(requestID)) {
+    pageError.value = '请使用网关生成的请求编号或分组代号，也可使用 32 或 64 位小写十六进制引用。'
+    return false
+  }
   loading.value = true
   pageError.value = ''
   try {
@@ -101,77 +68,39 @@ async function load(before = cursor.value, requestID = appliedQuery.value) {
     page.value = latest
     cursor.value = before
     appliedQuery.value = requestID
-    const refreshed = latest.items.find(item => item.reservationId === selected.value?.reservationId)
-    if (refreshed?.invoice) {
-      clearSelection()
-      feedback.value = '已读取所选请求的登记账单。'
-    }
     return true
   } catch (cause) {
-    if (!abort.signal.aborted) pageError.value = handleError(cause)
+    if (!abort.signal.aborted) {
+      if (cause instanceof ApiError && cause.status === 401) emit('sessionExpired')
+      pageError.value = describeError(cause)
+    }
     return false
   } finally {
     loading.value = false
   }
 }
 async function search() {
-  clearSelection()
-  feedback.value = ''
   if (await load('', query.value)) history.value = []
+}
+async function inspect(id: string) {
+  if (loading.value) return
+  query.value = id
+  heading.value?.focus({preventScroll: true})
+  heading.value?.scrollIntoView({block: 'start'})
+  await search()
+}
+async function resetSearch() {
+  query.value = ''
+  await search()
 }
 async function next() {
   const target = page.value?.nextCursor
   const current = cursor.value
-  if (target && await load(target)) {
-    clearSelection()
-    history.value.push(current)
-  }
+  if (target && await load(target)) history.value.push(current)
 }
 async function previous() {
   const target = history.value.at(-1)
-  if (target !== undefined && await load(target)) {
-    clearSelection()
-    history.value.pop()
-  }
-}
-function select(call: Call) {
-  invoice.value = blankInvoice()
-  selected.value = call
-  formError.value = ''
-  feedback.value = ''
-}
-function clearSelection() {
-  selected.value = undefined
-  invoice.value = blankInvoice()
-  formError.value = ''
-}
-async function record() {
-  const call = selected.value
-  if (!call || saving.value) return
-  const { amount: input, ...fields } = invoice.value
-  const amountMicros = parseAmount(input)
-  if (amountMicros === undefined) {
-    formError.value = '请输入六位小数以内的账单金额，支持零金额及负数。'
-    return
-  }
-  saving.value = true
-  formError.value = ''
-  try {
-    await request(base + '/' + encodeURIComponent(call.reservationId) + '/invoice', {
-      method: 'PUT', body: JSON.stringify({ ...fields, amountMicros }), signal: abort.signal,
-    })
-    clearSelection()
-    feedback.value = '已登记账单行。'
-    await load()
-  } catch (cause) {
-    if (!abort.signal.aborted) {
-      formError.value = mutationNeedsReadback(cause)
-        ? '登记结果待核对。可使用同一账单行重试，或刷新列表读取服务端记录。'
-        : handleError(cause)
-    }
-  } finally {
-    saving.value = false
-  }
+  if (target !== undefined && await load(target)) history.value.pop()
 }
 
 onMounted(() => void load())
@@ -182,95 +111,68 @@ onUnmounted(() => abort.abort())
   <section class="panel">
     <div class="ai-security-heading">
       <div>
-        <h2>网关用量与账单对账</h2>
-        <p>核对预算占额、上游返回的用量、按调用时费率估算的金额，以及负责人从原始账单登记的金额。</p>
+        <h2 ref="heading" tabindex="-1">模型用量</h2>
+        <p>按调用尝试查看上游返回的输入、输出和总 Token。可按请求 ID 核对原调用和回退尝试。</p>
       </div>
-      <button type="button" class="button button-secondary" :disabled="loading || saving" @click="load()">刷新当前页</button>
+      <button type="button" class="button button-secondary" :disabled="loading" @click="load()">刷新当前页</button>
     </div>
     <form class="ai-security-filter" @submit.prevent="search">
-      <label class="field">请求 ID<input v-model.trim="query" maxlength="128" placeholder="留空查看最近模型调用"></label>
-      <div class="filter-actions"><button class="button button-primary" :disabled="loading || saving">查询</button></div>
+      <label class="field">请求 ID<input v-model.trim="query" type="search" autocomplete="off" maxlength="64" placeholder="请求编号或分组代号" spellcheck="false"></label>
+      <div class="filter-actions">
+        <button class="button button-primary" :disabled="loading">查询</button>
+        <button v-if="query || appliedQuery" type="button" class="button button-secondary" :disabled="loading" @click="resetSearch">重置筛选</button>
+      </div>
     </form>
     <p v-if="pageError" class="message message-error" role="alert">{{ pageError }}</p>
-    <p v-if="feedback" class="ai-security-body" role="status">{{ feedback }}</p>
-    <p v-if="loading" class="ai-security-body" role="status">正在读取调用及账单…</p>
+    <p v-if="loading" class="ai-security-body" role="status">正在读取模型用量…</p>
     <p v-if="page && appliedQuery" class="ai-security-body table-secondary">当前查询 {{ appliedQuery }}</p>
-    <div v-if="page?.items.length" class="table-scroll" role="region" aria-label="模型用量与账单" tabindex="0">
-      <table class="data-table">
+    <div v-if="page?.items.length" class="table-scroll" role="region" aria-label="模型调用与用量" tabindex="0">
+      <table class="data-table gateway-usage-table">
         <thead>
           <tr>
-            <th scope="col">调用</th>
-            <th scope="col">占额报价</th>
-            <th scope="col">上游用量</th>
-            <th scope="col">费率估算</th>
-            <th scope="col">账单金额</th>
-            <th scope="col">对账</th>
+            <th scope="col">请求</th>
+            <th scope="col">模型与渠道</th>
+            <th scope="col" class="table-number">上游用量</th>
+            <th scope="col">回执状态</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="item in page.items" :key="item.reservationId">
             <th scope="row">
-              {{ item.requestId }}
-              <span v-if="item.parentRequestId && item.parentRequestId !== item.requestId" class="table-secondary">原请求 {{ item.parentRequestId }} · 第 {{ item.attempt + 1 }} 次尝试</span>
-              <span class="table-secondary">{{ item.applicationId }} · {{ item.modelId }}</span>
-              <span class="table-secondary">{{ item.provider }} · {{ item.providerId }} · {{ formatDate(item.createdAt) }}</span>
+              <ResultReference label="请求编号" :value="item.requestId" />
+              <span v-if="item.parentRequestId && item.parentRequestId !== item.requestId" class="table-secondary mono">原请求 {{ item.parentRequestId }} · 第 {{ item.attempt + 1 }} 次尝试</span>
+              <time class="table-secondary table-date" :datetime="item.createdAt" :title="item.createdAt">{{ formatDate(item.createdAt) }}</time>
             </th>
-            <td>
-              {{ amount(item.chargedQuoteMicros ?? item.reservedMicros) }}
-              <span class="table-secondary">{{ item.state === 'settled' ? '占额已结算' : '仍为预留' }}</span>
+            <td><span class="mono">{{ item.modelId }}</span><span class="table-secondary">{{ item.applicationId }} · {{ item.provider }}</span></td>
+            <td v-if="item.providerUsage" class="table-number">
+              <strong>{{ tokenCount.format(item.providerUsage.totalTokens) }} Token</strong>
+              <span class="table-secondary">输入 {{ tokenCount.format(item.providerUsage.inputTokens) }} · 输出 {{ tokenCount.format(item.providerUsage.outputTokens) }}</span>
+              <span v-if="usageSources[item.providerUsage.source]" class="table-secondary">{{ usageSources[item.providerUsage.source] }}</span>
             </td>
-            <td v-if="item.providerUsage">
-              {{ item.providerUsage.totalTokens }} token
-              <span class="table-secondary">输入 {{ item.providerUsage.inputTokens }} · 输出 {{ item.providerUsage.outputTokens }}</span>
-              <span class="table-secondary">{{ item.providerUsage.source === 'fixed_bifrost_openai_chat' ? '固定 Bifrost 路由' : '已配置模型路由' }}</span>
-            </td>
-            <td v-else>{{ item.attempted === false ? '未派发' : '未知' }}</td>
-            <td>{{ item.usagePriceEstimateMicros === null ? '未知' : amount(item.usagePriceEstimateMicros) }}</td>
+            <td v-else class="table-number">{{ item.attempted === false ? '—' : '用量未知' }}</td>
             <td>
-              <template v-if="item.invoice">
-                {{ amount(item.invoice.amountMicros, item.invoice.currency) }}
-                <span class="table-secondary">{{ item.invoice.statementRef }} · 行 {{ item.invoice.lineRef }}</span>
-                <span class="table-secondary">{{ item.invoice.matchBasis === 'provider_response_id' ? '响应编号匹配' : '负责人匹配' }} · {{ formatDate(item.invoice.recordedAt) }}</span>
-              </template>
-              <span v-else>待登记</span>
-            </td>
-            <td>
-              {{ reconciliationLabel[item.reconciliation] }}
-              <span v-if="item.invoiceDeltaMicros !== null" class="table-secondary">账单 − 估算 {{ amount(item.invoiceDeltaMicros) }}</span>
-              <button v-if="!item.invoice && item.attempted === true" type="button" class="button button-secondary table-secondary"
-                :disabled="loading || saving" :aria-expanded="selected?.reservationId === item.reservationId"
-                @click="select(item)">登记账单行</button>
+              <span class="badge" :class="item.attempted === false ? 'status-draft' : item.state === 'settled' ? 'status-verified' : item.state === 'unknown' ? 'status-needs_work' : 'status-in_review'">{{ receiptStatus(item) }}</span>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p v-else-if="page && !loading" class="empty-state">当前范围没有模型调用预留记录。</p>
-    <PaginationBar v-if="page" label="模型账单分页" previous-label="较新一页" next-label="较早一页"
-      :previous-disabled="loading || saving || history.length === 0"
-      :next-disabled="loading || saving || !page.nextCursor" @previous="previous" @next="next">
-      本页 {{ page.items.length }} 条调用
+    <p v-else-if="page && !loading" class="empty-state">当前范围没有模型调用记录。</p>
+    <PaginationBar v-if="page" label="模型用量分页" previous-label="较新一页" next-label="较早一页"
+      :previous-disabled="loading || history.length === 0"
+      :next-disabled="loading || !page.nextCursor" @previous="previous" @next="next">
+      本页 {{ page.items.length.toLocaleString('zh-CN') }} 条调用尝试
     </PaginationBar>
-    <form v-if="selected" class="ai-security-body" @submit.prevent="record">
-      <h3>登记请求 {{ selected.requestId }} 的账单行</h3>
-      <p>按原始账单核对调用与行号。登记后的行与调用一对一绑定。金额差异按 USD 账单与费率估算比较。</p>
-      <fieldset class="ai-security-fields" :disabled="saving || loading">
-        <label class="field">账单编号<input v-model.trim="invoice.statementRef" required maxlength="120" autocomplete="off"></label>
-        <label class="field">账单行号<input v-model.trim="invoice.lineRef" required maxlength="120" autocomplete="off"></label>
-        <label class="field">币种代码<input v-model.trim="invoice.currency" required pattern="[A-Za-z]{3}" maxlength="3"></label>
-        <label class="field">账单金额<input v-model.trim="invoice.amount" required inputmode="decimal" autocomplete="off" maxlength="18"></label>
-        <label v-if="selected.providerUsage?.responseIdHash" class="field">供应商响应编号（选填）
-          <input v-model.trim="invoice.providerResponseId" maxlength="255" autocomplete="off">
-        </label>
-        <label class="field">原始账单 SHA-256（选填）
-          <input v-model.trim="invoice.documentSha256" pattern="[a-f0-9]{64}" maxlength="64" spellcheck="false">
-        </label>
-      </fieldset>
-      <p v-if="formError" class="message message-error" role="alert">{{ formError }}</p>
-      <div class="ai-security-actions">
-        <button class="button button-primary" :disabled="saving || loading">{{ saving ? '正在登记…' : '确认登记' }}</button>
-        <button type="button" class="button button-secondary" :disabled="saving" @click="clearSelection">关闭</button>
-      </div>
-    </form>
   </section>
+  <GatewayReservations :workspace-slug="workspaceSlug" can-inspect :inspecting="loading" @inspect="inspect" @session-expired="emit('sessionExpired')" />
 </template>
+
+<style scoped>
+h2 { scroll-margin-top: 112px; }
+.gateway-usage-table { min-width: 780px; table-layout: fixed; }
+.gateway-usage-table th:first-child { width: 31%; }
+.gateway-usage-table th:nth-child(2) { width: 25%; }
+.gateway-usage-table th:nth-child(3) { width: 27%; }
+.gateway-usage-table th:last-child { width: 17%; }
+.gateway-usage-table :is(th, td) { overflow-wrap: anywhere; }
+</style>

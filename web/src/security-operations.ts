@@ -1,3 +1,6 @@
+import { ApiError, describeError } from './api.ts'
+import type { Check } from './workflow'
+
 export const operationsSourceKinds = { security_events: '安全事件集成', postgres_control: 'PostgreSQL 权限执行器' }
 export type OperationsSourceKind = keyof typeof operationsSourceKinds
 export interface OperationsSource {
@@ -23,12 +26,14 @@ const hostProtectionRuleLabels = new Map([
   ['kernel-obs.file', '监测到文件以写入模式打开'],
 ])
 
-export function securityEventRuleLabel(rule: string) {
+export function securityEventRuleLabel(rule?: string) {
+  if (!rule) return '安全信号'
   if (!rule.startsWith('shirudo:')) return rule
   return hostProtectionRuleLabels.get(rule.slice('shirudo:'.length)) ?? '主机防护信号'
 }
 
-export function securityEventReferenceLabel(reference: string) {
+export function securityEventReferenceLabel(reference?: string) {
+  if (!reference) return '—'
   return /^shirudo:(?:status|kernel-obs):([a-f0-9]{64})$/.exec(reference)?.[1] ?? reference
 }
 
@@ -86,4 +91,384 @@ const controlResultLabels: Record<string, string> = {
 }
 export function controlResultLabel(code: string) { return controlResultLabels[code] || '查看来源回执与执行记录（' + code + '）' }
 export function controlEventNote(note: string, automated: boolean) { return automated ? controlResultLabels[note] || note : note }
-import type { Check } from './workflow'
+
+export interface OperationsPage<T> {
+  items: T[]
+  limit?: number
+  hasMore?: boolean
+  nextCursor?: string
+}
+
+export interface OperationsEventsFilter {
+  sourceId?: number
+  category?: string
+  severity?: string
+  openOnly?: boolean
+  before?: string
+  limit?: number
+}
+
+export function operationsEventsQuery(filter: OperationsEventsFilter) {
+  const params = new URLSearchParams()
+  const limit = Number.isInteger(filter.limit) && (filter.limit as number) >= 1 && (filter.limit as number) <= 100 ? filter.limit! : 25
+  params.set('limit', String(limit))
+  if (filter.before) params.set('before', filter.before)
+  if (filter.sourceId && Number.isSafeInteger(filter.sourceId) && filter.sourceId > 0) params.set('sourceId', String(filter.sourceId))
+  if (filter.category) params.set('category', filter.category)
+  if (filter.severity) params.set('severity', filter.severity)
+  if (filter.openOnly) params.set('openOnly', 'true')
+  return params.toString()
+}
+
+export function operationsControlsQuery(filter: { status?: string; before?: string; limit?: number }) {
+  const params = new URLSearchParams()
+  const limit = Number.isInteger(filter.limit) && (filter.limit as number) >= 1 && (filter.limit as number) <= 100 ? filter.limit! : 25
+  params.set('limit', String(limit))
+  if (filter.before) params.set('before', filter.before)
+  if (filter.status) params.set('status', filter.status)
+  return params.toString()
+}
+
+export interface EvidenceDeliveryTarget {
+  id: number
+  name: string
+  endpoint: string
+  enabled: boolean
+  revision: number
+  createdAt: string
+  hasToken: boolean
+  autoEvents?: boolean
+  minSeverity?: string
+}
+
+export interface EvidenceDeliveryRecord {
+  id: number
+  publicationId?: number
+  resourceKind?: string
+  resourceId?: number
+  targetId: number
+  targetName: string
+  status: string
+  attempts: number
+  payloadDigest: string
+  remoteRef: string
+  errorCode: string
+  createdAt: string
+  deliveredAt?: string
+}
+
+export const deliveryStatusLabels: Record<string, string> = {
+  queued: '已排队 · 等待客户侧执行器',
+  delivering: '客户侧交付中',
+  accepted: '接收方已确认接收',
+  failed: '交付失败 · 可重试',
+  cancelled: '已取消',
+}
+
+export type AsyncResourceStatus = 'idle' | 'loading' | 'ready' | 'error' | 'session_expired'
+
+export interface AsyncResourceState<T> {
+  status: AsyncResourceStatus
+  items: T[]
+  loaded: boolean
+  error: string
+  requestId: number
+}
+
+export interface RequestFailure {
+  sessionExpired: boolean
+  message: string
+}
+
+export function classifyRequestFailure(caught: unknown): RequestFailure {
+  const sessionExpired = caught instanceof ApiError && caught.status === 401
+  return { sessionExpired, message: describeError(caught) }
+}
+
+export function createAsyncResourceState<T>(): AsyncResourceState<T> {
+  return { status: 'idle', items: [], loaded: false, error: '', requestId: 0 }
+}
+
+export function beginAsyncResourceLoad<T>(state: AsyncResourceState<T>): AsyncResourceState<T> {
+  return {
+    ...state,
+    status: 'loading',
+    error: '',
+    requestId: state.requestId + 1,
+  }
+}
+
+export function completeAsyncResourceLoad<T>(
+  state: AsyncResourceState<T>,
+  requestId: number,
+  items: T[],
+): { state: AsyncResourceState<T>; applied: boolean } {
+  if (requestId !== state.requestId) return { state, applied: false }
+  return {
+    state: {
+      status: 'ready',
+      items,
+      loaded: true,
+      error: '',
+      requestId,
+    },
+    applied: true,
+  }
+}
+
+export function failAsyncResourceLoad<T>(
+  state: AsyncResourceState<T>,
+  requestId: number,
+  failure: RequestFailure,
+): { state: AsyncResourceState<T>; applied: boolean; sessionExpired: boolean } {
+  if (requestId !== state.requestId) return { state, applied: false, sessionExpired: false }
+  if (failure.sessionExpired) {
+    return {
+      state: {
+        ...state,
+        status: 'session_expired',
+        error: failure.message || '登录已失效，请重新登录。',
+      },
+      applied: true,
+      sessionExpired: true,
+    }
+  }
+  return {
+    state: {
+      ...state,
+      status: 'error',
+      error: failure.message || '服务暂时无法完成请求，请稍后重试。',
+    },
+    applied: true,
+    sessionExpired: false,
+  }
+}
+
+export interface DeliveryTargetPanelView {
+  kind: 'loading' | 'ready' | 'empty' | 'error' | 'session_expired'
+  enabledTargets: EvidenceDeliveryTarget[]
+  staleError: string
+}
+
+export function deliveryTargetPanelView(state: AsyncResourceState<EvidenceDeliveryTarget>): DeliveryTargetPanelView {
+  const enabledTargets = state.items.filter(target => target.enabled)
+  if (state.status === 'session_expired') return { kind: 'session_expired', enabledTargets: [], staleError: '' }
+  if (state.status === 'error') {
+    if (state.loaded && enabledTargets.length > 0) return { kind: 'ready', enabledTargets, staleError: state.error }
+    return { kind: 'error', enabledTargets: [], staleError: '' }
+  }
+  if (state.status === 'idle' || (state.status === 'loading' && (!state.loaded || enabledTargets.length === 0))) {
+    return { kind: 'loading', enabledTargets: [], staleError: '' }
+  }
+  if (enabledTargets.length > 0) return { kind: 'ready', enabledTargets, staleError: '' }
+  return { kind: 'empty', enabledTargets: [], staleError: '' }
+}
+
+export function resourceCountTag(state: AsyncResourceState<unknown>): string {
+  if (state.status === 'session_expired') return '登录已失效'
+  if (state.status === 'error') return '加载失败'
+  if (state.status === 'idle' || (state.status === 'loading' && !state.loaded)) return '加载中…'
+  return state.items.length.toLocaleString('zh-CN')
+}
+
+export function reconcileEnabledDeliveryTargetId(currentId: string, targets: EvidenceDeliveryTarget[]): string {
+  const enabled = targets.filter(target => target.enabled)
+  if (!enabled.length) return ''
+  if (currentId && enabled.some(target => String(target.id) === currentId)) return currentId
+  return String(enabled[0].id)
+}
+
+export function reconcileSelectedRecordId<T extends { id: number | string }>(currentId: string, items: T[]): string {
+  if (!currentId) return ''
+  return items.some(item => String(item.id) === currentId) ? currentId : ''
+}
+
+export interface EventDeliveryScope {
+  eventId: number
+  targetId: number
+}
+
+export interface ScopedEventDeliveryReceipt {
+  eventId: number
+  targetId: number
+  targetName: string
+  receipt: EvidenceDeliveryRecord
+}
+
+export interface EventDeliveryState {
+  inFlight: Record<string, number>
+  latestSeq: Record<string, number>
+  receipts: Record<string, ScopedEventDeliveryReceipt>
+  errors: Record<string, string>
+  nextSeq: number
+}
+
+export interface EventDeliverySelectionView {
+  busy: boolean
+  receipt: ScopedEventDeliveryReceipt | null
+  error: string
+}
+
+function positiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+export function eventDeliveryKey(eventId: number, targetId: number): string {
+  return `${eventId}:${targetId}`
+}
+
+export function createEventDeliveryState(): EventDeliveryState {
+  return { inFlight: {}, latestSeq: {}, receipts: {}, errors: {}, nextSeq: 0 }
+}
+
+export function receiptMatchesEventDeliveryScope(
+  entry: ScopedEventDeliveryReceipt | null | undefined,
+  selection: { eventId?: number | null; targetId?: number | null },
+): boolean {
+  if (!entry || !positiveSafeInt(selection.eventId) || !positiveSafeInt(selection.targetId)) return false
+  if (entry.eventId !== selection.eventId || entry.targetId !== selection.targetId) return false
+  if (entry.receipt.resourceKind && entry.receipt.resourceKind !== 'security_event') return false
+  if (entry.receipt.resourceId !== undefined && entry.receipt.resourceId !== selection.eventId) return false
+  return entry.receipt.targetId === selection.targetId
+}
+
+export function beginEventDelivery(
+  state: EventDeliveryState,
+  scope: EventDeliveryScope,
+): { state: EventDeliveryState; requestSeq: number; started: boolean } {
+  if (!positiveSafeInt(scope.eventId) || !positiveSafeInt(scope.targetId)) {
+    return { state, requestSeq: 0, started: false }
+  }
+  const key = eventDeliveryKey(scope.eventId, scope.targetId)
+  if (state.inFlight[key] !== undefined) return { state, requestSeq: 0, started: false }
+  const requestSeq = state.nextSeq + 1
+  const errors = { ...state.errors }
+  delete errors[key]
+  return {
+    state: {
+      ...state,
+      inFlight: { ...state.inFlight, [key]: requestSeq },
+      latestSeq: { ...state.latestSeq, [key]: requestSeq },
+      errors,
+      nextSeq: requestSeq,
+    },
+    requestSeq,
+    started: true,
+  }
+}
+
+export function completeEventDelivery(
+  state: EventDeliveryState,
+  params: { scope: EventDeliveryScope; targetName: string; requestSeq: number; receipt: EvidenceDeliveryRecord },
+): { state: EventDeliveryState; applied: boolean; mismatched: boolean; toastTitle: string } {
+  const key = eventDeliveryKey(params.scope.eventId, params.scope.targetId)
+  const inFlight = { ...state.inFlight }
+  if (inFlight[key] === params.requestSeq) delete inFlight[key]
+
+  if (state.latestSeq[key] !== params.requestSeq) {
+    return { state: { ...state, inFlight }, applied: false, mismatched: false, toastTitle: '' }
+  }
+
+  const kindOk = !params.receipt.resourceKind || params.receipt.resourceKind === 'security_event'
+  const receiptEventId = params.receipt.resourceId ?? params.scope.eventId
+  const matchesScope = kindOk && receiptEventId === params.scope.eventId && params.receipt.targetId === params.scope.targetId
+
+  if (!matchesScope) {
+    return {
+      state: {
+        ...state,
+        inFlight,
+        errors: {
+          ...state.errors,
+          [key]: '返回的交付回执与所选事件或接收方不一致，请前往全部回执核对。',
+        },
+      },
+      applied: false,
+      mismatched: true,
+      toastTitle: '',
+    }
+  }
+
+  const resolvedTargetName = params.receipt.targetName || params.targetName
+  const errors = { ...state.errors }
+  delete errors[key]
+  const toastTitle = resolvedTargetName
+    ? `已提交事件 #${receiptEventId} 至「${resolvedTargetName}」的交付任务`
+    : `已提交事件 #${receiptEventId} 的交付任务`
+
+  return {
+    state: {
+      ...state,
+      inFlight,
+      errors,
+      receipts: {
+        ...state.receipts,
+        [key]: {
+          eventId: receiptEventId,
+          targetId: params.receipt.targetId,
+          targetName: resolvedTargetName,
+          receipt: params.receipt,
+        },
+      },
+    },
+    applied: true,
+    mismatched: false,
+    toastTitle,
+  }
+}
+
+export function failEventDelivery(
+  state: EventDeliveryState,
+  params: { scope: EventDeliveryScope; targetName: string; requestSeq: number; failure: RequestFailure },
+): { state: EventDeliveryState; applied: boolean; sessionExpired: boolean; toastTitle: string; errorMessage: string } {
+  const key = eventDeliveryKey(params.scope.eventId, params.scope.targetId)
+  const inFlight = { ...state.inFlight }
+  if (inFlight[key] === params.requestSeq) delete inFlight[key]
+
+  if (state.latestSeq[key] !== params.requestSeq) {
+    return { state: { ...state, inFlight }, applied: false, sessionExpired: false, toastTitle: '', errorMessage: '' }
+  }
+
+  if (params.failure.sessionExpired) {
+    return {
+      state: { ...state, inFlight },
+      applied: true,
+      sessionExpired: true,
+      toastTitle: '',
+      errorMessage: params.failure.message,
+    }
+  }
+
+  const errorMessage = params.failure.message || '无法完成交付请求，请稍后重试。'
+  const toastTitle = params.targetName
+    ? `事件 #${params.scope.eventId} 至「${params.targetName}」交付提交失败`
+    : `事件 #${params.scope.eventId} 交付提交失败`
+
+  return {
+    state: {
+      ...state,
+      inFlight,
+      errors: { ...state.errors, [key]: errorMessage },
+    },
+    applied: true,
+    sessionExpired: false,
+    toastTitle,
+    errorMessage,
+  }
+}
+
+export function selectEventDeliveryView(
+  state: EventDeliveryState,
+  selection: { eventId?: number | null; targetId?: number | null },
+): EventDeliverySelectionView {
+  if (!positiveSafeInt(selection.eventId) || !positiveSafeInt(selection.targetId)) {
+    return { busy: false, receipt: null, error: '' }
+  }
+  const key = eventDeliveryKey(selection.eventId, selection.targetId)
+  const entry = state.receipts[key]
+  return {
+    busy: state.inFlight[key] !== undefined,
+    receipt: receiptMatchesEventDeliveryScope(entry, selection) ? entry : null,
+    error: state.errors[key] || '',
+  }
+}

@@ -2,6 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { aiConfigHasDuplicateIds, aiFieldValue, aiList, aiRecordDraft, buildAIRequest, buildAIWireRequest, validateAIModelPayload, validateAIToolProtocol, validateAIToolRequest, validateAIAuthorizationExpiry, validateAIConfigurationExtensions, aiMediaDraft, validateAIMedia, aiMaxModelWireBytes, validateAIDataUse, validateAIDataHandling, aiMediaInspectionVersion, aiLegacyMediaInspectionVersion, aiMediaVersionLabel } from './ai-security-editor.ts'
 
+test('配置 JSON 拒绝重复字段，错误不会带出粘贴的内容', () => {
+  const field = { key: 'policy', label: '规则', type: 'json' }
+  assert.throws(() => aiFieldValue(field, '{"enabled":false,"enabled":true}'), /重复字段/)
+  assert.throws(() => aiFieldValue(field, 'private-placeholder'), {message: 'JSON 格式无效，请检查引号、逗号和括号。'})
+  assert.deepEqual(aiFieldValue(field, '{"count":2}'), {count:2})
+})
+
 test('versioned classification requires adopted detector version and bounded supported rules',()=>{
   const inspection={version:'scarlet-detectors-v1',builtinPacks:['credential-v1','cn-business-v1'],rules:[{id:'invoice-code',version:'v1',category:'business',pattern:'INV-[0-9]{6}'}]}
   const config={policy:{requiredInspectionVersion:'scarlet-detectors-v1',inspection}}

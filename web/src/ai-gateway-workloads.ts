@@ -1,3 +1,5 @@
+import { parseResultJSON } from './result-fields.ts'
+
 export interface GatewayWorkloadBinding {id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwks:{keys:Record<string,unknown>[]};maxTtlSeconds:number;enabled:boolean;createdAt:string;updatedAt:string}
 export interface GatewayWorkloadPage {items:GatewayWorkloadBinding[];hasMore:boolean;nextCursor:string}
 export interface GatewayWorkloadDraft {id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwksJSON:string;maxTtlSeconds:number;enabled:boolean}
@@ -7,7 +9,7 @@ export function workloadDraft(binding?:GatewayWorkloadBinding):GatewayWorkloadDr
 export function workloadPublicKeys(input:string):{keys:Record<string,unknown>[]} {
   if(new TextEncoder().encode(input).length>16384)throw new Error('公钥 JWKS 超过 16 KiB，请缩小到本绑定实际需要的公钥。')
   let jwks:unknown
-  try{jwks=JSON.parse(input)}catch{throw new Error('请导入合法的公钥 JWKS JSON。')}
+  try{jwks=parseResultJSON(input)}catch{throw new Error('请导入合法的公钥 JWKS JSON。')}
   if(!jwks || typeof jwks!=='object' || Array.isArray(jwks) || Object.keys(jwks).some(key=>key!=='keys') || !Array.isArray((jwks as {keys?:unknown}).keys))throw new Error('JWKS 仅接受包含 keys 数组的对象。')
   const keys=(jwks as {keys:unknown[]}).keys
   if(!keys.length || keys.length>8)throw new Error('每个绑定需要 1—8 个明确公钥。')

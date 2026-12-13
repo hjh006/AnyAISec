@@ -32,6 +32,8 @@ export interface AssessmentDetail extends Assessment {
   checks: { id: number; requirementCode: string; status: string; ownerTeam: string }[]
   gaps: { key: string; title: string; reason: string }[]; risks: { key: string; title: string; reason: string }[]
   events: { id: number; action: string; actor: string; note: string; createdAt: string }[]
+  refreshMode: 'automatic' | 'interval'; autoReassessment: boolean; reassessmentDays: number
+  reassessesId?: number; nextRefreshAt?: string
   applicability: string; reassessmentPending: boolean; factsRefreshedAt: string; refreshMinutes: number
   canEdit: boolean; canReview: boolean; canApprove: boolean; basis: string
 }

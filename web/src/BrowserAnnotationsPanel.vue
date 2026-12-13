@@ -1,63 +1,164 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ApiError, describeError, formatDate, request, workspacePath, type Workspace } from './api'
-import { readScenarioContext, scenarioContextHref } from './scenario-context'
-import type { WorkbenchItem, ClassificationWorkbenchPage } from './classification-workbench'
-import { parseBrowserAnnotation, type BrowserAnnotation, type BrowserAnnotationInput, type BrowserAnnotationCandidate } from './browser-annotations'
-const props=defineProps<{workspace:Workspace}>();const emit=defineEmits<{sessionExpired:[]}>()
-const base=workspacePath(props.workspace.slug),canEdit=computed(()=>['owner','operator'].includes(props.workspace.role))
-const assetId=ref(readScenarioContext(props.workspace.slug).assetId||''),query=ref(''),assets=ref<WorkbenchItem[]>([]),items=ref<BrowserAnnotation[]>([]),next=ref<number|null>(null),selected=ref<BrowserAnnotation|null>(null)
-const candidates=ref<BrowserAnnotationCandidate[]>([])
-const draft=ref<Omit<BrowserAnnotationInput,'assetId'>|null>(null),accepted=ref(false),busy=ref(false),loading=ref(false),error=ref(''),notice=ref('');const controller=new AbortController();let loadSequence=0,findSequence=0
-const href=(page:string,asset?:number)=>scenarioContextHref(props.workspace.slug,page,asset?{assetId:String(asset)}:{})
-function failed(e:unknown){if(controller.signal.aborted)return;if(e instanceof ApiError&&e.status===401)emit('sessionExpired');else error.value=e instanceof Error&&!(e instanceof ApiError)&&!(e instanceof TypeError)?e.message:describeError(e)}
-async function findAssets(){const seq=++findSequence;try{const result=await request<ClassificationWorkbenchPage>(base+'/classification/workbench?pageSize=50&q='+encodeURIComponent(query.value),{signal:controller.signal});if(seq!==findSequence)return;assets.value=result.items;if(assetId.value&&!assets.value.some(a=>String(a.asset.id)===assetId.value)){const result=await request<WorkbenchItem>(base+'/classification/assets/'+encodeURIComponent(assetId.value),{signal:controller.signal});if(seq===findSequence)assets.value.unshift(result)}}catch(e){failed(e)}}
-async function load(append=false){const seq=++loadSequence;loading.value=true;error.value='';try{const q=new URLSearchParams();if(assetId.value)q.set('assetId',assetId.value);if(append&&next.value)q.set('before',String(next.value));const result=await request<{items:BrowserAnnotation[];nextCursor:number|null}>(base+'/browser-annotations?'+q,{signal:controller.signal});if(seq!==loadSequence)return;items.value=append?[...items.value,...result.items]:result.items;next.value=result.nextCursor;selected.value=null}catch(e){failed(e)}finally{if(seq===loadSequence)loading.value=false}}
-function receive(value:unknown){candidates.value=[];draft.value=parseBrowserAnnotation(value);accepted.value=false;notice.value='标签已载入预览，尚未保存。请核对来源、关联资产及每项字段。'}
-async function fileChanged(event:Event){error.value='';const input=event.target as HTMLInputElement;try{const file=input.files?.[0];if(!file)return;if(file.size>96*1024)throw new Error('标签文件不得超过96KiB。');receive(JSON.parse(await file.text()))}catch(e){failed(e)}finally{input.value=''}}
-async function match(){if(!draft.value||!assetId.value||!canEdit.value||busy.value)return;busy.value=true;error.value='';candidates.value=[];try{const r=await request<{candidates:BrowserAnnotationCandidate[]}>(base+'/browser-annotations/match',{method:'POST',body:JSON.stringify({assetId:Number(assetId.value),...draft.value}),signal:controller.signal});candidates.value=r.candidates;notice.value=r.candidates.length?'已形成真实OpenAPI字段同名候选。请逐项选择是否关联；这不证明已观察到页面与接口血缘。':'未找到同名契约字段。范围仅为所选资产已导入OpenAPI中已识别字段，无匹配保持未知。'}catch(e){failed(e)}finally{busy.value=false}}
-function assetChanged(){candidates.value=[];if(draft.value)for(const field of draft.value.fields)delete field.apiCandidate;void load()}
-async function save(){if(!draft.value||!canEdit.value||!accepted.value||!assetId.value||busy.value)return;busy.value=true;error.value='';try{const item=await request<BrowserAnnotation>(base+'/browser-annotations',{method:'POST',body:JSON.stringify({assetId:Number(assetId.value),...draft.value}),signal:controller.signal});draft.value=null;accepted.value=false;await load();selected.value=item;notice.value=item.replayed?'相同标注已保存，已返回原始记录。':'人工字段标注已保存。正式分类结果保持独立认定。'}catch(e){failed(e)}finally{busy.value=false}}
-onMounted(async()=>{const url=new URL(location.href),[path,qs='']=url.hash.split('?'),params=new URLSearchParams(qs);const encoded=params.get('annotation');if(encoded){params.delete('annotation');url.hash=path+(params.size?'?'+params:'');history.replaceState(history.state,'',url);try{if(encoded.length>132000)throw new Error('导入片段过大。');const binary=atob(encoded.replace(/-/g,'+').replace(/_/g,'/'));receive(JSON.parse(new TextDecoder().decode(Uint8Array.from(binary,c=>c.charCodeAt(0)))))}catch(e){failed(e)}}await Promise.all([findAssets(),load()])})
-onBeforeUnmount(()=>{controller.abort();draft.value=null})
-</script>
-<template>
-<div class="annotation-panel">
-  <div class="panel-heading">
-    <div><h2>业务页面字段标注</h2><p>用户主动授权当前页，采集可见字段标识，再明确关联实际资产。每次保存形成独立人工标注快照。</p></div>
-    <div class="annotation-downloads">
-      <a class="button button-secondary" href="/extensions/browser-field-labeler.zip" download>Chrome / Edge 扩展</a>
-      <a class="button button-secondary" href="/extensions/browser-field-labeler-firefox.zip" download>Firefox 临时安装包</a>
-    </div>
-  </div>
-  <p v-if="error" class="message message-error" role="alert">{{error}}</p><p v-if="notice" class="message" role="status">{{notice}}</p>
-  <details class="annotation-help"><summary>授权与操作说明</summary><ol><li>Chrome 或 Edge 解压后在扩展管理页选择“加载已解压的扩展程序”。Firefox 在 <code>about:debugging#/runtime/this-firefox</code> 选择 ZIP 临时加载，正式安装需要签名包。其他浏览器可在平台导入同格式 JSON。</li><li>在已获授权的业务页面打开表单或弹窗，点击扩展确认授权并读取当前可见字段。扩展使用当前页权限。</li><li>逐项预览，粘贴已登录的平台工作区地址并前往平台。也可导入同格式 JSON。</li><li>选择已登记资产（可选 API 或字段资产），核对人工标识与字段映射，再保存。</li></ol><p>不读取输入值、密码、页面正文或后台流量，不自动翻页，不按 DOM 推断血缘。跨域 iframe、关闭弹窗和未渲染列表未覆盖。字段标签也可能包含业务信息，请在传递前核对。</p></details>
-  <form class="annotation-scope" @submit.prevent="findAssets"><label>查找实际资产<input v-model="query" type="search" maxlength="100" placeholder="资产名称或系统"></label><button class="button" type="submit">查询资产</button><label>关联资产<select v-model="assetId" :disabled="busy" @change="assetChanged"><option value="">请选择资产</option><option v-for="a in assets" :key="a.asset.id" :value="String(a.asset.id)">{{a.asset.name}} · {{a.catalog?.kind||a.asset.system}} · #{{a.asset.id}}</option></select></label><label v-if="canEdit" class="button annotation-upload">导入标签 JSON<input type="file" :disabled="busy" accept="application/json,.json" @change="fileChanged"></label></form>
-  <section v-if="draft" class="panel annotation-preview"><div class="panel-heading"><div><h3>待保存标签 · {{draft.fields.length}}项</h3><p>页面路径可先清理；所有关联由当前用户明确确认。</p></div><div class="actions"><button class="button" :disabled="!assetId||busy||!canEdit" @click="match">匹配所选资产OpenAPI字段</button><button class="button" :disabled="busy" @click="draft=null;candidates=[]">取消导入</button></div></div>
-    <form @submit.prevent="save"><div class="annotation-scope"><label>来源域名<input v-model="draft.page.origin" :disabled="busy" type="url" maxlength="240" required></label><label>页面路径（不含参数）<input v-model="draft.page.path" :disabled="busy" maxlength="400" required></label><label>页面说明<input v-model="draft.page.title" :disabled="busy" maxlength="120"></label></div>
-    <div class="table-wrap table-scroll" role="region" tabindex="0" aria-label="待提交字段标注"><table><thead><tr><th scope="col">字段标识</th><th scope="col">人工数据标识</th><th scope="col">人工声明字段映射</th><th scope="col">备注</th><th scope="col">操作</th></tr></thead><tbody><tr v-for="(field,index) in draft.fields" :key="index"><th scope="row">{{field.label||field.name}}<small>{{field.name}} · {{field.elementKind}}</small></th><td><input v-model="field.category" :disabled="busy" maxlength="80" :aria-label="`${field.label||field.name}的数据标识`" placeholder="如：经营收入"></td><td><input v-model="field.targetField" :disabled="busy" maxlength="160" :aria-label="`${field.label||field.name}的字段映射`" placeholder="可选，人工关联"><select v-if="candidates.some(c=>c.index===index)" v-model="field.apiCandidate" :disabled="busy" :aria-label="`${field.label||field.name}的同名契约候选`"><option :value="undefined">不采用接口候选</option><option v-for="c in candidates.filter(c=>c.index===index)" :key="c.scanId+':'+c.field+':'+c.location" :value="c">同名候选：{{c.method}} {{c.route}} · {{c.location}} / {{c.field}}</option></select><small v-if="field.apiCandidate">已人工选择契约候选 · 扫描 #{{field.apiCandidate.scanId}}；未验证血缘</small></td><td><input v-model="field.note" :disabled="busy" maxlength="240" :aria-label="`${field.label||field.name}的备注`"></td><td><button type="button" class="button" :disabled="busy" @click="draft.fields.splice(index,1);candidates=[]">移除</button></td></tr></tbody></table></div>
-    <footer class="annotation-footer"><label><input v-model="accepted" type="checkbox">已核对授权、页面标识及人工关联；不含输入值或秘密</label><button class="button button-primary" :disabled="busy||!canEdit||!assetId||!accepted||!draft.fields.length">{{busy?'保存中…':'保存人工标注'}}</button></footer></form>
-  </section>
-  <section class="panel"><div class="panel-heading"><div><h3>已保存标注</h3><p>{{assetId?'所选资产':'工作区'}}的人工标注记录；与源端自动观察和正式分类分开保留。</p></div><button class="button" :disabled="loading" @click="load()">刷新</button></div><p v-if="loading" class="message" role="status">正在读取标注…</p><p v-else-if="!items.length" class="message">当前范围还没有人工字段标注。</p><div v-else class="table-wrap table-scroll" role="region" tabindex="0" aria-label="已保存浏览器标注"><table><thead><tr><th scope="col">关联资产</th><th scope="col">页面标识</th><th scope="col" class="table-number">字段</th><th scope="col">记录人 / 时间</th><th scope="col">操作</th></tr></thead><tbody><tr v-for="item in items" :key="item.id"><th scope="row"><a :href="href('classification/'+item.assetId,item.assetId)">{{item.assetName}}</a></th><td>{{item.page.title||item.page.origin}}<small>{{item.page.path}}</small></td><td class="table-number">{{item.fields.length}}项</td><td>{{item.actor}}<small>{{formatDate(item.createdAt)}}</small></td><td><button class="button" @click="selected=item">查看快照</button></td></tr></tbody></table></div><div v-if="next" class="annotation-footer"><button class="button" :disabled="loading" @click="load(true)">加载更早标注</button></div></section>
-  <section v-if="selected" class="panel"><div class="panel-heading"><div><h3>标注快照 #{{selected.id}}</h3><p>{{selected.page.origin}}{{selected.page.path}} · {{selected.actor}} · {{formatDate(selected.createdAt)}}</p></div><a class="button" :href="base+'/browser-annotations/'+selected.id" download="browser-annotations.json">导出 JSON</a></div><div class="table-wrap table-scroll" role="region" tabindex="0" aria-label="冻结字段标注快照"><table><thead><tr><th scope="col">页面字段</th><th scope="col">人工数据标识</th><th scope="col">人工字段映射</th><th scope="col">备注</th></tr></thead><tbody><tr v-for="(field,i) in selected.fields" :key="i"><th scope="row">{{field.label||field.name}}<small>{{field.name}} · {{field.locator}}</small></th><td>{{field.category||'未标注'}}</td><td>{{field.targetField||'仅关联资产'}}<small v-if="field.apiCandidate">人工采用同名候选：{{field.apiCandidate.method}} {{field.apiCandidate.route}} · {{field.apiCandidate.location}} / {{field.apiCandidate.field}} · 扫描 #{{field.apiCandidate.scanId}}；未验证血缘</small></td><td>{{field.note||'—'}}</td></tr></tbody></table></div><p class="annotation-digest">快照摘要 {{selected.snapshotDigest}}</p></section>
-</div>
-</template>
-<style scoped>
-.annotation-downloads { display: flex; flex-wrap: wrap; gap: 8px; }
-.annotation-panel{display:grid;gap:18px;min-width:0}.annotation-panel>.panel-heading{padding:0}.annotation-panel h2{font-size:18px}.annotation-panel h3{font-size:15px}.annotation-panel p{font-size:12px;line-height:1.8;color:var(--secondary)}.annotation-scope{display:flex;flex-wrap:wrap;gap:12px;align-items:end;padding:16px 18px}.annotation-panel>.annotation-scope{padding:0}.annotation-scope label{display:grid;gap:7px;font-size:var(--type-meta);flex:1;min-width:180px}.annotation-panel input:not([type=checkbox]),.annotation-panel select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--input-line);border-radius:6px;padding:9px 10px;min-width:0;max-width:100%}.annotation-upload{cursor:pointer;flex:none!important;min-width:0!important}.annotation-upload:focus-within{outline:2px solid var(--accent);outline-offset:3px}.annotation-help{padding:14px 18px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.9}.annotation-help summary{cursor:pointer;font-weight:700;color:var(--ink)}.annotation-help ol{padding-left:20px}.annotation-panel table{border-collapse:collapse;width:100%;min-width:760px}.annotation-panel th,.annotation-panel td{text-align:left;padding:12px 14px;font-size:12px;border-bottom:1px solid var(--line);vertical-align:top}.annotation-panel th{font-weight:600}.annotation-panel th small,.annotation-panel td small{display:block;color:var(--secondary);font-size:11px;font-weight:400;margin-top:4px;overflow-wrap:anywhere}.annotation-panel td input{width:100%;min-width:120px}.annotation-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:14px;padding:15px 18px}.annotation-footer label{font-size:var(--type-meta);display:flex;align-items:center;gap:8px;margin-right:auto}.annotation-digest{padding:0 18px 14px;overflow-wrap:anywhere}.annotation-panel a{color:var(--accent)}
-.annotation-upload { position: relative; }
-.annotation-panel .annotation-upload input[type='file'] {
-  position: absolute;
-  opacity: 0;
-  inset-block-start: 0;
-  inset-inline-start: 0;
-  width: 1px;
-  height: 1px;
-  min-height: 0;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  clip-path: inset(50%);
-  overflow: hidden;
+import { parseResultJSON } from './result-fields'
+import { computed, onMounted, ref, shallowRef } from 'vue'
+import { formatDate, type Workspace } from './api'
+import { useWorkspaceTask } from './useWorkspaceTask'
+import { readScenarioContext } from './scenario-context'
+import { categoryNames, fieldTypes, parseBrowserAnnotation, type BrowserAnnotation, type BrowserAnnotationCandidate, type BrowserAnnotationInput } from './browser-annotations'
+import './automation-center.css'
+
+const props = defineProps<{workspace: Workspace; initial?: BrowserAnnotationInput}>()
+const emit = defineEmits<{sessionExpired: []}>()
+const { read, send, run, error, notice, busy } = useWorkspaceTask(props.workspace, () => emit('sessionExpired'))
+const canEdit = computed(() => ['owner','operator'].includes(props.workspace.role))
+const scope = readScenarioContext(props.workspace.slug).assetId
+const asset = ref(scope || '')
+const endpoint = '/browser-annotations'
+const home = '#/' + encodeURIComponent(props.workspace.slug) + '/'
+const draft = ref<BrowserAnnotationInput>()
+const candidates = shallowRef<BrowserAnnotationCandidate[]>([])
+const after = ref(0)
+const accepted = ref(false)
+const next = ref<number | null>(null)
+const items = shallowRef<BrowserAnnotation[]>([])
+const selected = ref<number>()
+const record = computed(() => items.value.find(item => item.id === selected.value))
+
+async function load(append = false) {
+  const query = new URLSearchParams()
+  if (asset.value) query.set('assetId',String(asset.value))
+  if (append && next.value) query.set('before',String(next.value))
+  const result = await read<{ items: BrowserAnnotation[]; nextCursor: number | null }>(endpoint + '?' + query)
+  items.value = [...(append ? items.value : []), ...(result.items || [])]
+  next.value = result.nextCursor
+  if (!append) selected.value = undefined
 }
-</style>
+function clear() {
+  draft.value = undefined
+  candidates.value = []
+  after.value = 0
+  accepted.value = false
+}
+function receive(value: unknown) {
+  const data = parseBrowserAnnotation(value)
+  if (asset.value && data.assetId !== Number(asset.value)) {
+    error.value = '登记结果与当前资产不一致。请核对资产范围。'
+    return
+  }
+  draft.value = data
+  notice.value = '已在本地校验结果，请核对资产和字段槽号。'
+}
+function fileChanged(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !canEdit.value) return
+  return run(async () => {
+    clear()
+    try {
+      if (file.size > 16384 || !/\.json$/i.test(file.name)) throw new Error()
+      receive(parseResultJSON(await file.text()))
+    } catch {
+      error.value = '文件未发送。请使用不超过 16 KB 的字段结果 JSON，文件中不能包含页面内容、网址或标签文本。'
+    }
+  })
+}
+function match(append = false) {
+  if (!draft.value?.scanId || !canEdit.value) return
+  const data = parseBrowserAnnotation(draft.value)
+  const cursor = append ? after.value : 0
+  return run(async () => {
+    const result = await send<{ candidates: BrowserAnnotationCandidate[]; nextCursor: number; hasMore: boolean }>(
+      endpoint + '/results/match?after=' + cursor + '&limit=200',
+      { ...data, fields: data.fields.map(({slot, elementKind, category}) => ({slot, elementKind, category})) })
+    candidates.value = [...(append ? candidates.value : []), ...(result.candidates || [])]
+    after.value = result.hasMore && result.nextCursor > cursor ? result.nextCursor : 0
+    accepted.value = false
+    notice.value = '已读取 ' + candidates.value.length + ' 个类别匹配候选。请逐项确认实际对应关系。'
+  })
+}
+function save() {
+  if (!draft.value || !canEdit.value || !accepted.value) return
+  return run(async () => {
+    const data = parseBrowserAnnotation(draft.value)
+    const result = await send<BrowserAnnotation>(endpoint + '/results', data)
+    clear()
+    notice.value = result.replayed ? '该结果已登记，沿用原快照。' : '字段结果已登记。'
+    await load()
+    selected.value = result.id
+  })
+}
+onMounted(() => run(async () => {
+  if (canEdit.value && props.initial) receive(props.initial)
+  await load()
+}))
+</script>
+
+<template>
+  <div class="ac-workbench ac-stack" :aria-busy="busy">
+    <section class="ac-sheet ac-pad ac-stack" v-if="canEdit">
+      <div class="ac-row"><h2>导入字段结果</h2><a class="ac-link" :href="home + 'assets'">查看资产编号</a></div>
+      <p>在客户侧将页面映射为随机代号和字段槽号。保留类别，网址、字段值和页面标签留在本地。</p>
+      <details>
+        <summary>查看客户侧转换命令</summary>
+        <pre class="ac-code"><code>scarlet-result-projector -kind browser_annotation -asset-id &lt;资产编号&gt; -scan-id &lt;契约扫描编号&gt; &lt; fields.json &gt; result.json</code></pre>
+        <p class="ac-note">无需匹配 API 时可省略扫描编号。请先在客户节点替换两个编号参数。</p>
+      </details>
+      <label class="field">字段结果文件<input type="file" accept=".json,application/json" :disabled="busy" @change="fileChanged" /></label>
+    </section>
+    <p v-if="notice" class="message message-success" role="status">{{ notice }}</p>
+    <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
+    <section v-if="draft && canEdit" class="ac-sheet">
+      <header class="ac-bar">
+        <div><h2>资产 #{{ draft.assetId }} · {{ draft.fields.length }} 个字段</h2><p>页面代号 {{ draft.pageRef }} · {{ draft.scanId ? '扫描 #' + draft.scanId : '未关联扫描' }}</p></div>
+        <div class="ac-actions">
+          <button type="button" class="ac-link" :disabled="busy" @click="clear">移除</button>
+          <button type="button" v-if="draft.scanId" class="button button-secondary" :disabled="busy" @click="match(Boolean(after))">{{ after ? '加载更多候选' : '匹配 API 字段' }}</button>
+        </div>
+      </header>
+      <div class="ac-scroll" role="region" tabindex="0" aria-label="字段结果预览">
+        <table class="ac-table"><thead><tr><th>字段槽号</th><th>控件类型</th><th>类别</th><th>API 字段槽号</th></tr></thead>
+          <tbody><tr v-for="f in draft.fields" :key="f.slot">
+            <th scope="row">#{{ f.slot }}</th><td>{{ fieldTypes[f.elementKind] }}</td><td>{{ categoryNames[f.category] }}</td>
+            <td><select v-if="draft.scanId" :aria-label="'字段 #' + f.slot + ' 的候选'" v-model="f.apiFieldSlot" :disabled="busy" @change="accepted=false">
+              <option :value="undefined">暂不关联</option>
+              <option v-for="id in new Set([...(f.apiFieldSlot ? [f.apiFieldSlot] : []), ...candidates.filter(c => c.slot === f.slot && c.category === f.category).map(c => c.apiFieldSlot)])" :key="id" :value="id">接口字段 #{{ id }}</option>
+            </select><span v-else>无关联</span></td>
+          </tr></tbody>
+        </table>
+      </div>
+      <footer class="ac-foot">
+        <label class="ac-check"><input type="checkbox" v-model="accepted" :disabled="busy" />已核对资产、字段类别及选定的关系。</label>
+        <button type="button" class="button button-primary" :disabled="!accepted || busy" @click="save">登记字段结果</button>
+      </footer>
+    </section>
+    <section class="ac-sheet">
+      <header class="ac-bar"><h2>已登记的字段映射</h2>
+        <form class="ac-actions" @submit.prevent="run(() => load())">
+          <label class="field ac-compact">资产编号<input v-model="asset" type="text" inputmode="numeric" maxlength="16" pattern="[1-9][0-9]*" :disabled="!!scope || busy || !!draft" placeholder="全部资产" /></label>
+          <button class="button button-secondary" :disabled="busy" type="submit">查询</button>
+        </form>
+      </header>
+      <div v-if="items.length" class="ac-scroll ac-expandable" role="region" aria-label="已登记的字段映射" tabindex="0">
+        <table class="ac-table">
+          <thead><tr><th>记录 / 资产</th><th>页面代号</th><th>字段数</th><th>登记时间</th><th>操作</th></tr></thead>
+          <tbody><template v-for="item in items" :key="item.id">
+            <tr>
+              <th scope="row">#{{ item.id }}<small>资产 #{{ item.assetId }}</small></th>
+              <td>{{ item.page.pageRef || '历史记录' }}</td><td>{{ item.fields?.length || 0 }}</td><td class="ac-time">{{ formatDate(item.createdAt) }}</td>
+              <td><button type="button" class="ac-link" :aria-expanded="selected === item.id" @click="selected = selected === item.id ? undefined : item.id">{{ selected === item.id ? '收起' : '详情' }}</button></td>
+            </tr>
+            <tr v-if="record?.id === item.id"><td colspan="5">
+              <div class="ac-stack ac-row-detail">
+                <p v-if="!record.fields?.length">仅保留历史关联信息。</p>
+                <p v-for="f in record.fields" :key="f.slot">字段 #{{ f.slot }} · {{ fieldTypes[f.elementKind] }} · {{ categoryNames[f.category] }}{{ f.apiFieldSlot ? ' · 扫描 #' + record.page.scanId + ' 的字段 #' + f.apiFieldSlot : '' }}</p>
+              </div>
+            </td></tr>
+          </template></tbody>
+        </table>
+      </div>
+      <p v-else-if="!error" class="ac-empty" role="status">{{ busy ? '正在读取结果…' : '当前范围没有标注记录。' }}</p>
+      <div v-if="next" class="ac-foot"><button class="ac-link" type="button" :disabled="busy" @click="run(() => load(true))">加载更多记录</button></div>
+    </section>
+  </div>
+</template>

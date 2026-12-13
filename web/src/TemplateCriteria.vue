@@ -12,4 +12,47 @@ defineProps<{ item: TemplateItem }>()
   </dl>
 </template>
 
-<style scoped>.template-criteria{display:grid;gap:14px;margin:16px 0 0}.template-criteria>div{display:grid;grid-template-columns:74px minmax(0,1fr);gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line)}.template-criteria>div:last-child{border:0;padding:0}.template-criteria dt{font-size:12px;color:var(--blue);line-height:1.9;padding-left:0;font-weight:600}.template-criteria dd{margin:0;font-size:12px;line-height:1.9;white-space:pre-wrap;overflow-wrap:anywhere}.template-criteria dd:empty:after{content:'待填写';color:var(--secondary)}</style>
+<style scoped>
+.template-criteria {
+  display: grid;
+  gap: 12px;
+  margin: 14px 0 0;
+}
+.template-criteria > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+}
+.template-criteria > div:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.template-criteria dt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  font-size: 12px;
+  color: var(--accent);
+  line-height: 1.5;
+  font-weight: 640;
+}
+.template-criteria dd {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.72;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.template-criteria dd:empty::after {
+  content: '待填写';
+  color: var(--secondary);
+}
+</style>

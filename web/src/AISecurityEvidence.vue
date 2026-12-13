@@ -32,9 +32,9 @@ function outcome(value:unknown) {
   <div class="ai-frozen-evidence">
     <p class="ai-evidence-context">当前选中证据记录 {{aiString(record,'id')?'#'+aiString(record,'id'):'（本次返回）'}}；独立于上方当前分页。核对时以此记录实际保存的配置和绑定为准。</p>
     <dl v-if="hasDecision" class="ai-security-facts">
-      <div><dt>实际决策</dt><dd>{{ aiDecisionLabel(record) }}</dd></div>
-      <div><dt>决策代码</dt><dd>{{ aiString(decision,'code') || '未提供' }}</dd></div>
-      <div><dt>采用目录版本</dt><dd>{{ aiString(decision,'catalogVersion') || '未提供' }}</dd></div>
+      <div><dt>实际决策</dt><dd><span class="badge" :class="decision.outcome==='allow'?'status-verified':decision.outcome==='deny'?'status-danger':'status-in_review'">{{ aiDecisionLabel(record) }}</span></dd></div>
+      <div><dt>决策代码</dt><dd class="mono">{{ aiString(decision,'code') || '未提供' }}</dd></div>
+      <div><dt>采用目录版本</dt><dd class="mono">{{ aiString(decision,'catalogVersion') || '未提供' }}</dd></div>
       <div v-if="decision.catalogDigest"><dt>采用目录摘要</dt><dd class="mono">{{ aiString(decision,'catalogDigest') }}</dd></div>
       <div v-if="decision.requestDigest"><dt>绑定请求摘要</dt><dd class="mono">{{ aiString(decision,'requestDigest') }}</dd></div>
       <div><dt>主体与应用</dt><dd>{{ aiString(decision,'principalId') }} / {{ aiString(decision,'applicationId') }}</dd></div>
@@ -48,16 +48,63 @@ function outcome(value:unknown) {
       <div v-if="contextFindings.length"><dt>内容防护</dt><dd><span v-for="item in contextFindings" :key="item.key" class="table-secondary">{{ item.label }}</span></dd></div>
       <div v-if="mediaDigests.length"><dt>媒体检测绑定摘要</dt><dd><span v-for="digest in mediaDigests" :key="digest" class="table-secondary mono">{{ digest }}</span></dd></div>
       <div v-if="mediaDigests.length"><dt>媒体检测版本</dt><dd>{{ mediaVersion }}</dd></div>
-      <div><dt>独立批准</dt><dd>{{ decision.requiresApproval===true?'需要批准':decision.requiresApproval===false?'本次未要求':'未提供' }}</dd></div>
+      <div><dt>独立批准</dt><dd><span class="badge" :class="decision.requiresApproval===true?'status-needs_work':decision.requiresApproval===false?'status-verified':'status-draft'">{{ decision.requiresApproval===true?'需要批准':decision.requiresApproval===false?'本次未要求':'未提供' }}</span></dd></div>
     </dl>
     <div v-if="cases.length" class="table-scroll" role="region" aria-label="冻结用例的预期及实际结果" tabindex="0">
       <table class="data-table"><thead><tr><th scope="col">用例</th><th scope="col">预期</th><th scope="col">实际</th><th scope="col">核对结果</th></tr></thead><tbody><tr v-for="(item,index) in cases" :key="index"><th scope="row">{{ aiString(item,'name') || '用例 '+(index+1) }}<span v-if="item.catalogScope==='derived_engine_contract'" class="table-secondary">派生目录契约，不调用真实上游</span></th><td>{{ outcome(item.expected) }}</td><td>{{ outcome(item.actual) }}<span v-if="item.code" class="table-secondary">{{ aiString(item,'code') }}</span></td><td><span class="badge" :class="item.status==='not_applicable'?'status-draft':item.passed===true?'status-verified':item.passed===false?'status-critical':'status-draft'">{{ item.status==='not_applicable'?'当前范围不适用':item.passed===true?'通过':item.passed===false?'未通过':'待核对' }}</span></td></tr></tbody></table>
     </div>
     <p v-if="Array.isArray(decision.coverage) && decision.coverage.length" class="ai-security-note">{{ aiText(decision.coverage) }}</p>
-    <details class="ai-security-evidence-json"><summary>查看完整冻结证据 JSON</summary><pre class="ai-security-code" tabindex="0" role="region" aria-label="当前选中记录的完整冻结证据 JSON">{{ JSON.stringify(record,null,2) }}</pre></details>
+    <details class="ai-security-evidence-json"><summary>查看完整冻结证据 JSON</summary><pre class="ai-security-code" data-copy-enhanced="true" tabindex="0" role="region" aria-label="当前选中记录的完整冻结证据 JSON">{{ JSON.stringify(record,null,2) }}</pre></details>
   </div>
 </template>
 
 <style scoped>
-.ai-frozen-evidence{min-width:0}.ai-evidence-context{margin:0 0 16px;color:var(--secondary);font-size:13px;line-height:1.8}.ai-frozen-evidence .data-table{min-width:700px;table-layout:fixed}.ai-frozen-evidence .data-table th:first-child{width:30%}.ai-frozen-evidence .data-table :is(th,td){overflow-wrap:anywhere}.ai-frozen-evidence .ai-security-facts dd{white-space:pre-wrap}.ai-frozen-evidence pre:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.ai-frozen-evidence {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+.ai-evidence-context {
+  margin: 0;
+  padding: 12px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.ai-frozen-evidence .data-table {
+  min-width: 720px;
+  table-layout: fixed;
+}
+.ai-frozen-evidence .data-table th:first-child { width: 30%; }
+.ai-frozen-evidence .data-table th:nth-child(2) { width: 22%; }
+.ai-frozen-evidence .data-table th:nth-child(3) { width: 30%; }
+.ai-frozen-evidence .data-table th:last-child { width: 18%; }
+.ai-frozen-evidence .data-table :is(th, td) { overflow-wrap: anywhere; vertical-align: top; }
+.ai-frozen-evidence .ai-security-facts dd { white-space: pre-wrap; }
+.ai-frozen-evidence .ai-security-evidence-json {
+  padding: 12px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  transition: border-color 160ms var(--ease-apple);
+}
+.ai-frozen-evidence .ai-security-evidence-json:hover { border-color: var(--spot-border); }
+.ai-frozen-evidence .ai-security-evidence-json > summary {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 150ms var(--ease-apple);
+}
+.ai-frozen-evidence .ai-security-evidence-json > summary:hover { color: var(--accent-hover); }
+.ai-frozen-evidence .ai-security-evidence-json[open] > summary {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.ai-frozen-evidence pre:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 </style>

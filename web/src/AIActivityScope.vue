@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { activityKindLabels, type Activity, type ActivityPage } from './activity'
+import { activityOption, type Activity, type ActivityPage } from './activity'
 import AIActivityApplication from './AIActivityApplication.vue'
 import type { AIWorkflowEvidenceScope, AIWorkflowKind } from './ai-workflows'
 import { ApiError, describeError, request, workspacePath, type Workspace } from './api'
@@ -89,10 +89,6 @@ function selectActivity(event: Event) {
   setScope({ assetId: String(activity.assetId), activityId: String(activity.id) })
 }
 
-function activityLabel(activity: Activity) {
-  return `${activity.name} · ${activityKindLabels[activity.kind]} · #${activity.id}`
-}
-
 onMounted(() => void loadActivities())
 onBeforeUnmount(() => listRequest.abort())
 </script>
@@ -114,8 +110,8 @@ onBeforeUnmount(() => listRequest.abort())
             <option v-if="context.activityId && !selectedActivity" :value="context.activityId" disabled>
               活动 #{{ context.activityId }} · {{ detailError ? '待核实' : '正在读取' }}
             </option>
-            <option v-if="selectedDetail && !listedActivity" :value="selectedDetail.id">{{ activityLabel(selectedDetail) }}</option>
-            <option v-for="item in activities" :key="item.id" :value="item.id">{{ activityLabel(item) }}</option>
+            <option v-if="selectedDetail && !listedActivity" :value="selectedDetail.id">{{ activityOption(selectedDetail) }}</option>
+            <option v-for="item in activities" :key="item.id" :value="item.id">{{ activityOption(item) }}</option>
           </select>
         </div>
         <button v-if="nextCursor" class="button button-secondary" type="button" :disabled="listLoading" @click="loadActivities(nextCursor)">加载更多活动</button>
@@ -124,14 +120,14 @@ onBeforeUnmount(() => listRequest.abort())
       </div>
       <p v-if="listLoading" class="field-hint" role="status">正在读取 AI 使用活动…</p>
       <div v-if="listError" class="activity-scope-feedback">
-        <p class="field-hint" role="alert">{{ listError }}</p>
+        <p class="message message-error" role="alert">{{ listError }}</p>
         <button v-if="!nextCursor" class="button button-secondary" type="button" @click="loadActivities()">重新读取活动</button>
       </div>
       <p v-else-if="listReady && !activities.length" class="field-hint">当前工作区尚未登记 AI 使用活动。</p>
-      <p v-if="detailError" class="field-hint" role="alert">{{ detailError }}</p>
-      <p v-if="assetMismatch" class="field-hint" role="alert">链接中的资产与所选活动关联的资产不一致，请重新选择活动。</p>
+      <p v-if="detailError" class="message message-error" role="alert">{{ detailError }}</p>
+      <p v-if="assetMismatch" class="message message-error" role="alert">链接中的资产与所选活动关联的资产不一致，请重新选择活动。</p>
       <p v-else-if="context.assetId" class="field-hint" role="status">
-        资产 #{{ context.assetId }}<template v-if="selectedActivity"> · {{ selectedActivity.assetName }}</template>
+        资产 #{{ context.assetId }}<template v-if="selectedActivity?.assetName"> · {{ selectedActivity.assetName }}</template>
       </p>
     </div>
     <AIActivityApplication v-if="selectedActivity?.kind === 'ai' && !assetMismatch" :key="selectedActivity.id + '/' + selectedActivity.revision"
@@ -141,10 +137,10 @@ onBeforeUnmount(() => listRequest.abort())
 </template>
 
 <style scoped>
-.activity-scope { display: grid; gap: 10px; padding: 14px 18px 18px; }
-.activity-scope-controls, .activity-scope-feedback { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
-.activity-scope-field { flex: 1 1 14rem; min-width: 0; max-width: 24rem; }
+.activity-scope { display: grid; gap: 12px; padding: 16px 20px 20px; }
+.activity-scope-controls, .activity-scope-feedback { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
+.activity-scope-field { flex: 1 1 14rem; min-width: 0; max-width: 26rem; margin: 0; }
 .activity-scope-field select { width: 100%; }
-.activity-scope-controls :is(.button, select), .activity-scope-feedback .button { min-height: 44px; }
+.activity-scope-controls :is(.button, select), .activity-scope-feedback .button { min-height: var(--control-height, 38px); }
 .activity-scope p { margin: 0; overflow-wrap: anywhere; }
 </style>

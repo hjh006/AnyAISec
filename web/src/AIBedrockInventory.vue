@@ -40,10 +40,10 @@ function stage() {
 </script>
 
 <template>
-  <details class="panel ai-security-body">
+  <details class="panel ai-security-body bedrock-disclosure">
     <summary>导入 Amazon Bedrock 模型清单</summary>
     <p class="table-secondary">读取 AWS 区域模型清单，核对上游标识后加入停用草稿。目录声明与网关实测分别记录。</p>
-    <div class="ai-security-fields">
+    <div class="ai-security-fields bedrock-fields">
       <label class="field">区域模型清单<input type="file" accept=".json,application/json" @change="importInventory"></label>
       <template v-if="models.length">
         <label class="field">选择基础模型<select v-model="selection">
@@ -52,10 +52,30 @@ function stage() {
             {{ model.name }} · {{ model.region }}{{ model.lifecycle === 'LEGACY' ? ' · 旧版本' : '' }}{{ known.includes(model.arn) ? ' · 已在目录' : '' }}
           </option>
         </select></label>
-        <button v-if="canStage" class="button button-secondary" type="button" :disabled="!selection || known.includes(selection)" @click="stage">加入停用草稿</button>
+        <div v-if="canStage" class="bedrock-stage-action">
+          <button class="button button-secondary" type="button" :disabled="!selection || known.includes(selection)" @click="stage">加入停用草稿</button>
+        </div>
       </template>
     </div>
-    <p v-if="state" class="table-secondary" role="status">{{ state }}</p>
+    <p v-if="state" :class="models.length ? 'message message-success' : 'table-secondary'" role="status">{{ state }}</p>
     <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
   </details>
 </template>
+
+<style scoped>
+.bedrock-disclosure > summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 640;
+  transition: color 150ms var(--ease-apple);
+}
+.bedrock-disclosure > summary:hover { color: var(--accent); }
+.bedrock-disclosure[open] > summary {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.bedrock-fields { align-items: end; }
+.bedrock-stage-action { display: flex; align-items: flex-end; }
+.bedrock-disclosure .message { margin-top: 12px; }
+</style>

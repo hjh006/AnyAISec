@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {networkHistoryQuery,networkRecordId,networkScopeIds} from './security-network.ts'
+import {networkHistoryQuery,networkRecordId,networkScopeIds,networkBindingResult,networkChangeResult,validNetworkSearch} from './security-network.ts'
 
 test('network scope accepts only exact positive safe record identifiers',()=>{
   assert.deepEqual(networkScopeIds('12, 34，12\n56'),[12,34,56])
@@ -28,4 +28,42 @@ test('snapshot time windows retain instants and reject reversed or invalid range
   assert.equal(query.searchParams.get('createdTo'),'2026-11-17T00:00:00.000Z')
   assert.throws(()=>networkHistoryQuery('snapshots',{q:'',status:'',bindingId:'',createdFrom:'invalid'}))
   assert.throws(()=>networkHistoryQuery('snapshots',{q:'',status:'',bindingId:'',createdFrom:'2026-11-17T00:00:00Z',createdTo:'2026-11-16T00:00:00Z'}))
+})
+
+const alias = 'ref-' + 'ab'.repeat(16)
+const approved = n => '~' + n.repeat(37) + 'A'
+const record = {
+  id:14, revision:3, site:approved('a'), circuit:approved('b'), vrf:'', region:'CN', receiver:approved('c'),
+  purpose:approved('d'), applicationRef:approved('e'), evidenceRef:approved('f'), assetIds:[4], activityIds:[7,8],
+}
+const edit = {...record,assetIds:'4',activityIds:'7, 8'}
+
+test('binding updates preserve only signed references for the original field and revision', () => {
+  const {revision, ...unchanged} = record
+  assert.deepEqual(networkBindingResult({...edit,extra:'text'},record),{...unchanged,expectedRevision:3})
+  assert.equal(networkBindingResult(edit),undefined)
+  for (const patch of [{id:2},{revision:4},{receiver:edit.circuit},{site:'internal-site'},{region:'region description'},
+    {purpose:'raw text'},{purpose:'__proto__'},{applicationRef:'host.example'},{vrf:'raw'},{evidenceRef:'url'}]) {
+    assert.equal(networkBindingResult({...edit,...patch},record),undefined)
+  }
+  assert.throws(()=>networkScopeIds(Array.from({length:101},(_,i)=>i+1).join(',')))
+})
+test('network entries accept controlled categories, evidence digests and pseudonymous identifiers', () => {
+  const input = {...edit,id:0,revision:0,site:alias,circuit:alias,receiver:'processor',purpose:'inference',applicationRef:'',evidenceRef:'ab'.repeat(32)}
+  const payload = networkBindingResult(input)
+  assert.deepEqual(payload.assetIds,[4])
+  assert.equal(Object.hasOwn(payload,'id'),false)
+  assert.equal(payload.receiver,'processor')
+  assert.equal(payload.evidenceRef,input.evidenceRef)
+  assert.equal(networkBindingResult({...input,evidenceRef:'abc'}),undefined)
+})
+test('network changes bind to the current row and history search excludes free text before transport', () => {
+  const change = {proposedRegion:'DE',proposedApplicationRef:record.applicationRef}
+  assert.deepEqual(networkChangeResult(record,{...change,reason:'extra'}),{
+    ...change,reason:'network_binding_change',bindingId:record.id,expectedRevision:record.revision,
+  })
+  assert.equal(networkChangeResult(record,{...change,proposedApplicationRef:record.site}),undefined)
+  assert.equal(networkChangeResult(record,{...change,proposedRegion:'site example'}),undefined)
+  for (const value of ['CN','de','',record.site,record.circuit.slice(0,8)]) assert.equal(validNetworkSearch(value),true)
+  for (const value of ['city name','https://example.org','~a','name@example.org']) assert.equal(validNetworkSearch(value),false)
 })

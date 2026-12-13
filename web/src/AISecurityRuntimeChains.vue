@@ -24,18 +24,17 @@ function investigate(value:unknown,event:MouseEvent) {
   </div>
   <div v-if="requests.length" class="table-scroll" role="region" aria-label="AI 请求执行链" tabindex="0">
     <table class="data-table ai-runtime-chains">
-      <thead><tr><th scope="col">来源与请求</th><th scope="col">阶段与结果</th><th scope="col">执行器与检测版本</th><th scope="col">证据范围</th></tr></thead>
+      <thead><tr><th scope="col">来源与请求</th><th scope="col">阶段与结果</th><th scope="col">执行器与检测版本</th><th scope="col">证据范围</th><th scope="col" class="table-actions">操作</th></tr></thead>
       <tbody>
         <tr v-for="item in requests" :key="JSON.stringify([item.sourceId,item.requestId,item.requestDigest,item.catalogDigest,item.attemptId])">
           <th scope="row">
-            {{ aiString(item,'requestId') }}
+            <span class="mono">{{ aiString(item,'requestId') }}</span>
             <span class="table-secondary">来源 #{{ aiString(item,'sourceId') }} · {{ aiString(item,'applicationId') }}</span>
             <span class="table-secondary">主体 {{ aiString(item,'principalId') }}</span>
             <span class="table-secondary mono">{{ item.attemptId?'尝试 '+aiString(item,'attemptId'):'旧回执未提供尝试引用' }}</span>
-            <button v-if="receiptIds(item.eventIds).length" class="button button-secondary" type="button" @click="investigate(item.eventIds,$event)">核对完整请求链</button>
           </th>
           <td>
-            <strong>{{ runtimeChainLabels[aiString(item,'status')] || aiString(item,'status') }}</strong>
+            <span class="badge" :class="['completed','complete','policy_allow'].includes(aiString(item,'status')) ? 'status-verified' : aiString(item,'status').includes('deny') || aiString(item,'status').includes('block') || aiString(item,'status').includes('fail') ? 'status-danger' : aiString(item,'status').includes('missing') || aiString(item,'status').includes('incomplete') ? 'status-needs_work' : 'status-in_review'">{{ runtimeChainLabels[aiString(item,'status')] || aiString(item,'status') }}</span>
             <span v-if="aiString(item,'status').startsWith('policy_')" class="table-secondary">决策阶段结束，无须出现准备和执行回执。</span>
             <span v-else-if="runtimeStringList(item.missingStages).length" class="table-secondary">本页未收到：{{ runtimeStringList(item.missingStages).map(stage=>runtimeStageLabels[stage] || stage).join('、') }}</span>
             <ul v-if="runtimeStringList(item.issues).length" class="ai-runtime-issues"><li v-for="issue in runtimeStringList(item.issues)" :key="issue">{{ runtimeIssueLabels[issue] || issue }}</li></ul>
@@ -47,16 +46,20 @@ function investigate(value:unknown,event:MouseEvent) {
             <span v-if="item.mcpProtocolVersion" class="table-secondary mono">MCP {{ aiString(item,'mcpProtocolVersion') }}</span>
           </td>
           <td>
-            {{ item.current?'当前目录绑定':'历史目录或历史来源' }}
+            <span class="badge" :class="item.current ? 'status-verified' : 'status-draft'">{{ item.current?'当前目录绑定':'历史目录或来源' }}</span>
             <time class="table-secondary table-date" :datetime="aiString(item,'lastObservedAt')" :title="aiString(item,'lastObservedAt')">{{ formatDate(aiString(item,'lastObservedAt')) }}</time>
             <details>
               <summary>核对关联证据</summary>
-              <p v-if="receiptIds(item.eventIds).length" class="table-secondary">关联来源回执 · {{ receiptIds(item.eventIds).length }} 条</p>
+              <p v-if="receiptIds(item.eventIds).length" class="table-secondary">关联来源回执 · {{ receiptIds(item.eventIds).length.toLocaleString('zh-CN') }} 条</p>
               <p v-else class="table-secondary">未提供关联回执编号。</p>
               <ul v-if="receiptIds(item.eventIds).length" class="ai-runtime-receipts"><li v-for="id in receiptIds(item.eventIds)" :key="id"><code>{{ id }}</code></li></ul>
               <p class="table-secondary mono">目录 {{ aiString(item,'catalogDigest') }}</p>
               <p class="table-secondary mono">请求 {{ aiString(item,'requestDigest') }}</p>
             </details>
+          </td>
+          <td class="table-actions">
+            <button v-if="receiptIds(item.eventIds).length" class="button button-secondary" type="button" @click="investigate(item.eventIds,$event)">核对完整请求链</button>
+            <span v-else class="table-secondary">无可核对回执</span>
           </td>
         </tr>
       </tbody>
@@ -67,11 +70,17 @@ function investigate(value:unknown,event:MouseEvent) {
 </template>
 
 <style scoped>
-.ai-runtime-chains { min-width: 880px; table-layout:fixed; }
-.ai-runtime-chains th:first-child{width:25%}.ai-runtime-chains th:nth-child(2){width:29%}.ai-runtime-chains th:nth-child(3){width:25%}.ai-runtime-chains td{vertical-align:top}
-.ai-runtime-chains details{margin-top:10px}.ai-runtime-chains details p{white-space:pre-wrap}
-.ai-runtime-chains :is(th,td) { overflow-wrap: anywhere; }
-.ai-runtime-issues { margin: .4rem 0 0; padding-left: 1.2rem; }
-.ai-runtime-receipts { margin: .4rem 0; padding-left: 1.2rem; }
-summary { cursor: pointer; padding-block: .35rem; }
+.ai-runtime-chains { min-width: 980px; table-layout: fixed; }
+.ai-runtime-chains th:first-child { width: 22%; }
+.ai-runtime-chains th:nth-child(2) { width: 24%; }
+.ai-runtime-chains th:nth-child(3) { width: 20%; }
+.ai-runtime-chains th:nth-child(4) { width: 19%; }
+.ai-runtime-chains th:last-child { width: 15%; }
+.ai-runtime-chains td { vertical-align: top; }
+.ai-runtime-chains details { margin-top: 10px; }
+.ai-runtime-chains details p { white-space: pre-wrap; }
+.ai-runtime-chains :is(th, td) { overflow-wrap: anywhere; }
+.ai-runtime-issues { margin: 6px 0 0; padding-left: 1.2rem; }
+.ai-runtime-receipts { margin: 6px 0; padding-left: 1.2rem; }
+summary { cursor: pointer; padding-block: 4px; color: var(--accent); font-weight: 600; }
 </style>

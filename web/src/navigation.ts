@@ -38,6 +38,7 @@ export const toolGroups = [
     { id: 'audit', label: '平台操作审计', icon: 'audit', description: '查看平台配置、授权和处置操作。' },
   ] },
   { label: '技术接入与配置', items: [
+    { id: 'automation-center', label: '自动化中心', icon: 'automation', description: '查看运行待办、巡检与监听状态，配置自动采集和 AI 接入。' },
     { id: 'capabilities', label: '接入与调查工具', icon: 'classification', description: '授权文件识别、指纹溯源、外发调查、事件投递和调查报告。' },
     { id: 'discovery', label: '多源自动发现', icon: 'integrations', description: '配置发现来源与任务，核对运行和识别规则。' },
     { id: 'automation', label: '自动采集', icon: 'automation', description: '配置采集来源与周期，查看运行及归档。' },
@@ -103,6 +104,7 @@ const scenarioMenu = productScenarios.map(scene => nav(
 export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   navGroup('workspace', '概览', 'overview', [
     productNavigation[0],
+    nav('automation-center', '自动化中心', 'automation', '运行待办 AI 巡检 技术控制 市场复核 监听策略 接入准备 采集计划 证据 复评 制品核验'),
   ]),
   navGroup('security', 'AI 安全', 'shield', [
     productNavigation[1],
@@ -127,6 +129,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
         nav('asset-catalog', '业务资产目录', 'assets', '业务归属 责任 来源'),
         nav('classification', '分类分级', 'classification', '数据标准 分类候选 分级结果 文件分类结果 内容识别'),
         nav('classification/standards', '分类分级标准库', 'templates', '标准版本 分类规则'),
+        nav('classification/tools', '分类辅助工具', 'classification', '字段映射 标注 知识引用 分类训练 模型评估'),
       ]),
     navBranch('数据来源与采集', 'automation',
       nav('discovery', '多源自动发现', 'integrations', '数据库 来源 任务 识别规则'), [
@@ -155,6 +158,8 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
       ]),
     nav('ai-gateway?tab=nodes', '节点与健康', 'api-security', '运行健康 节点版本'),
     nav('ai-gateway?tab=audit', '调用审计', 'audit', '网关调用 导出 运行证据'),
+    nav('ai-gateway?tab=results', '统一结果', 'reports', '客户侧上报 结果留存 扫描 规则校准 分类 统计'),
+    nav('ai-gateway?tab=usage', '用量与预留', 'data-flows', '模型用量 令牌预留 上游回执 Token 限流'),
     nav('ai-gateway?tab=tasks', 'Agent 任务与委托', 'activities', '租约 授权 停止 子任务'),
     nav('ai-gateway?tab=identity', '企业身份', 'user', 'OIDC SCIM SSO 单点登录', ['owner']),
   ]),
@@ -177,6 +182,31 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   ], 'security'),
 ]
 
+// Shortcuts lead directly to a nested tab without adding another sidebar level.
+export const workspaceSearchShortcuts: NavigationEntry[] = [
+  ...[
+    nav('automation-center?tab=monitor', 'AI 巡检', 'shield', '自动检查 技术控制 缺口 巡检计划 AI巡检'),
+    nav('automation-center?tab=markets', '市场复核', 'checks', '国家 地区 适用范围 市场覆盖'),
+    nav('automation-center?tab=setup', 'AI 接入', 'integrations', '目录与证据 租约 版本 AI接入'),
+    nav('automation-center?tab=setup&section=intake', '回执登记', 'audit', '接收来源 运行回执 AI 接入', ['owner']),
+    nav('automation-center?tab=setup&section=gateway', '网关接入', 'ai', 'AI 网关准备 访问主体 用量上限', ['owner']),
+    nav('automation-center?tab=listeners', '监听策略', 'api-security', '业务活动 静默监听 心跳 来源'),
+    nav('automation-center?tab=schedules', '采集计划', 'automation', '定时采集 批量调度 执行时间'),
+    nav('automation-center?tab=artifacts', '制品检查', 'checks', '采集器版本 签名 制品核验'),
+    nav('automation-center?tab=integrations', '接入目录', 'integrations', '集成 来源 CMDB 连接器'),
+  ].map(item => ({ ...item, group: '自动化中心' })),
+  ...[
+    nav('classification/tools?tab=knowledge', '标准引用', 'classification', '分类知识库 参考标准 依据'),
+    nav('classification/tools?tab=models', '模型与评估', 'ai', '分类训练 模型评估'),
+  ].map(item => ({ ...item, group: '分类辅助工具' })),
+  ...[
+    nav('security-platform?tab=network', '网络与业务关联', 'data-flows', '网络关联 CIDR 区域'),
+    nav('security-platform?tab=changes', '变更影响与复核', 'checks', '网络变更 独立复核'),
+    nav('security-platform?tab=snapshots', '冻结与导出', 'reports', '证据快照 版本'),
+  ].map(item => ({ ...item, group: '数据风险与证据' })),
+  { ...nav('ai-security/inventory?tab=endpoints&section=skills', '端侧技能与基线', 'shield', 'Skill Skills 基线 端侧', ['owner']), group: '端侧 AI 发现' },
+]
+
 export function workspaceNavigationEntries(group: WorkspaceNavGroup) {
   return group.items.flatMap(item => 'children' in item ? item.children : [item])
 }
@@ -185,12 +215,59 @@ export function canOpenNavigationEntry(item: NavigationEntry, role: string): boo
   return !item.roles || item.roles.includes(role)
 }
 
+export function highlightSearchTerms(text: string, words: readonly string[]): { text: string; hit: boolean }[] {
+  if (!words.length || !text) return [{ text, hit: false }]
+  const lower = text.toLowerCase()
+  const ranges: [number, number][] = []
+  for (const word of new Set(words)) {
+    if (!word) continue
+    let pos = 0
+    while (pos < lower.length) {
+      const idx = lower.indexOf(word, pos)
+      if (idx < 0) break
+      ranges.push([idx, idx + word.length])
+      pos = idx + word.length
+    }
+  }
+  if (!ranges.length) return [{ text, hit: false }]
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: [number, number][] = []
+  for (const [start, end] of ranges) {
+    const prev = merged.at(-1)
+    if (prev && start <= prev[1]) prev[1] = Math.max(prev[1], end)
+    else merged.push([start, end])
+  }
+  const parts: { text: string; hit: boolean }[] = []
+  let cursor = 0
+  for (const [start, end] of merged) {
+    if (start > cursor) parts.push({ text: text.slice(cursor, start), hit: false })
+    parts.push({ text: text.slice(start, end), hit: true })
+    cursor = end
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), hit: false })
+  return parts
+}
+
+
+export function navigationRank(entry: NavigationEntry, query: string, extra = '') {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const label = entry.label.toLowerCase()
+  const phrase = words.join(' ')
+  if (label === phrase) return 0
+  const module = productNavigation.find(root => root.path === entry.path)?.group.toLowerCase()
+  if (module && (module.replace(/\s/g, '') === words.join('') || module.replace(/^ai\s+/, '') === phrase)) return 0
+  const text = [label, entry.group, entry.path, entry.keywords, extra].join(' ').toLowerCase()
+  if (!words.every(word => text.includes(word))) return -1
+  if (label.startsWith(phrase)) return 1
+  return words.every(word => label.includes(word)) ? 2 : 3
+}
+
 export function mergeNavigationEntries(entries: NavigationEntry[]): NavigationEntry[] {
   const merged = new Map<string, NavigationEntry>()
   for (const item of entries) {
     const destination = item.destination ?? item.path
     if (workspaceProductPath(destination) !== destination) continue
-    const { path, modes } = menuRoute(destination)
+    const { path, modes } = menuRoute(destination, false)
     for (const key of ['scene', 'workflow', 'navScenario']) modes.delete(key)
     modes.sort()
     const key = `${path}?${modes}`
@@ -257,7 +334,7 @@ export function workspaceProductPath(value: string) {
   return value
 }
 
-function menuRoute(value: string) {
+function menuRoute(value: string, forSidebar = true) {
   const [path = '', query = ''] = value.split('?')
   const modes = new URLSearchParams(query)
   if (path === 'ai-security') {
@@ -266,8 +343,8 @@ function menuRoute(value: string) {
     if (tab === 'configuration' && !modes.has('section')) modes.set('section', 'applications')
   } else if (path === 'ai-gateway') {
     const tab = modes.get('tab') || 'overview'
-    modes.set('tab', tab === 'models' ? 'providers' : tab)
-  } else if (path === 'security-platform') {
+    modes.set('tab', tab === 'models' ? 'providers' : tab === 'finops' ? 'usage' : tab)
+  } else if (path === 'security-platform' && forSidebar) {
     modes.set('tab', 'risks')
   }
   return { path: path === 'tools' ? 'ai-data-security' : path, modes }

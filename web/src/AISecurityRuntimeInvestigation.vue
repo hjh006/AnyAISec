@@ -57,9 +57,9 @@ onUnmounted(()=>controller.abort())
     <template v-if="result">
       <div class="runtime-request-summary">
         <strong>{{ result.truncated ? '调查达到接收记录上限' : result.legacy ? '旧回执，执行尝试待核对' : (runtimeChainLabels[status] || status) }}</strong>
-        <span class="badge status-draft">{{ result.request.current ? '当前发布目录' : '历史来源或目录' }}</span>
+        <span class="badge" :class="result.request.current ? 'status-verified' : 'status-draft'">{{ result.request.current ? '当前发布目录' : '历史来源或目录' }}</span>
       </div>
-      <p v-if="result.truncated" class="message message-warning" role="status">以下仅显示 {{ result.events.length }} 条记录，无法据此确认整次调用的结果。</p>
+      <p v-if="result.truncated" class="message message-warning" role="status">以下仅显示 {{ result.events.length.toLocaleString('zh-CN') }} 条记录，无法据此确认整次调用的结果。</p>
       <p v-if="result.legacy" class="message message-warning" role="status">旧回执缺少尝试引用。以下为同一来源和请求的候选记录，是否来自同一次执行仍需核对。</p>
       <p v-if="missingStages.length" class="table-secondary">未收到阶段：{{ missingStages.map(stage=>runtimeStageLabels[stage] || stage).join('、') }}。</p>
       <ul v-if="issues.length" class="runtime-request-issues"><li v-for="issue in issues" :key="issue">{{ runtimeIssueLabels[issue] || issue }}</li></ul>
@@ -73,7 +73,7 @@ onUnmounted(()=>controller.abort())
         <div v-if="sourceDigests.length"><dt>来源摘要</dt><dd><ul><li v-for="digest in sourceDigests" :key="digest" class="mono">{{ digest }}</li></ul></dd></div>
       </dl>
       <ol class="runtime-request-timeline" aria-label="请求阶段时间线">
-        <li v-for="event in result.events" :key="event.id">
+        <li v-for="event in result.events" :key="event.id" :data-outcome="event.outcome">
           <div class="runtime-request-summary">
             <strong>{{ runtimeStageLabels[event.stage] || event.stage }} · #{{ event.id }}</strong>
             <span class="runtime-outcome" :data-outcome="event.outcome">{{ aiDecisionLabel({outcome:event.outcome}) }}</span>
@@ -96,13 +96,68 @@ onUnmounted(()=>controller.abort())
 </template>
 
 <style scoped>
-.runtime-request-detail { display:grid; gap:12px; min-width:0; border-block:1px solid var(--line); overflow-wrap:anywhere; }
-.runtime-request-detail :is(h3,p,ul,ol) { margin:0; }
-.runtime-request-heading { justify-content:space-between; align-items:start; }
-.runtime-request-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.runtime-request-timeline { display:grid; gap:10px; padding:0; list-style:none; }
-.runtime-request-timeline > li { min-width:0; padding:14px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
-.runtime-request-timeline > li > p { margin-top:7px; }
-.runtime-request-issues { padding-inline-start:1.35rem; }
-@media(max-width:560px) { .runtime-request-detail .ai-security-facts > div { grid-template-columns:minmax(0,1fr); gap:5px; } }
+.runtime-request-detail {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border-block: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-subtle) 32%, transparent);
+  overflow-wrap: anywhere;
+}
+.runtime-request-detail :is(h3, p, ul, ol) { margin: 0; }
+.runtime-request-heading { justify-content: space-between; align-items: start; }
+.runtime-request-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.runtime-request-timeline {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  padding: 0 0 0 22px;
+  list-style: none;
+}
+.runtime-request-timeline::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--violet) 55%, var(--line)));
+  opacity: 0.45;
+}
+.runtime-request-timeline > li {
+  --stage-dot: var(--secondary);
+  position: relative;
+  min-width: 0;
+  padding: 15px 18px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: var(--surface-solid);
+  box-shadow: var(--card-specular);
+  transition: border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.runtime-request-timeline > li:hover {
+  border-color: var(--spot-border);
+  box-shadow: var(--card-specular), var(--card-shadow);
+}
+.runtime-request-timeline > li[data-outcome="allow"] { --stage-dot: var(--state-good); }
+.runtime-request-timeline > li[data-outcome="deny"] { --stage-dot: var(--coral); }
+.runtime-request-timeline > li[data-outcome="require_approval"] { --stage-dot: var(--state-warn); }
+.runtime-request-timeline > li::before {
+  content: '';
+  position: absolute;
+  left: -20px;
+  top: 20px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--surface-solid);
+  background: var(--stage-dot);
+  box-shadow: 0 0 10px var(--stage-dot);
+}
+.runtime-request-timeline > li > p { margin-top: 7px; }
+.runtime-request-issues { padding-inline-start: 1.35rem; color: var(--warning); }
+@media (max-width: 560px) {
+  .runtime-request-detail .ai-security-facts > div { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+}
 </style>

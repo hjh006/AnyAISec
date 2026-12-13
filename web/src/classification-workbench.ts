@@ -1,4 +1,4 @@
-import { isReferencePublication, type ClassificationRecord, type ClassificationStandards } from './classification-standards'
+import { isReferencePublication, type ClassificationRecord, type ClassificationStandards } from './classification-standards.ts'
 
 export interface ClassificationTaxonomy {
   id: number | string
@@ -69,6 +69,27 @@ export const emptyClassificationFilters = (): ClassificationFilters => ({ q: '',
 export const taxonomyPath = (item?: { path: string; name: string }) => item ? item.path || item.name : '未指定业务分类'
 export const publicationStateLabels = { unpublished: '尚未发布', published: '与已发布版本一致', changed: '发布后已变化' }
 export const publicationStatusLabels = { submitted: '待独立复核', published: '已发布', rejected: '已退回' }
+
+// A move changes the depth of the entire subtree. Match the five levels enforced by the API.
+export function taxonomyParents(nodes: ClassificationTaxonomy[], editing?: ClassificationTaxonomy) {
+  const byId = new Map(nodes.map(item => [String(item.id), item]))
+  function lineage(node: ClassificationTaxonomy) {
+    const ids: string[] = []
+    let current: ClassificationTaxonomy | undefined = node
+    while (current && ids.length < 5) {
+      const key = String(current.id)
+      if (ids.includes(key)) return []
+      ids.push(key)
+      if (current.parentId == null) return ids
+      current = byId.get(String(current.parentId))
+    }
+    return []
+  }
+  const paths = nodes.map(lineage)
+  const branch = editing ? String(editing.id) : ''
+  const height = Math.max(1, ...paths.map(path => path.indexOf(branch) + 1))
+  return nodes.filter((_, i) => paths[i].length && !paths[i].includes(branch) && paths[i].length + height <= 5)
+}
 
 export function availableClassificationStandards(catalog?: ClassificationStandards) {
   return catalog?.items.filter(item => item.status === 'effective' || isReferencePublication(item)) ?? []

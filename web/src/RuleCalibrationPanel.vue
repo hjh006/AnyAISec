@@ -49,18 +49,18 @@ onBeforeUnmount(() => controller?.abort())
     <p v-if="!editor" class="field-hint">当前身份可查看规则；测试和校准由负责人或经办人执行。</p>
     <form v-else @submit.prevent="test">
       <div class="calibration-examples">
-        <label class="field">预期命中的合成正例<textarea v-model="positive" rows="4" maxlength="60000" placeholder="每行一条，不要填写真实客户数据或凭据。"></textarea></label>
-        <label class="field">预期不命中的合成反例<textarea v-model="negative" rows="4" maxlength="60000" placeholder="每行一条，可留空。"></textarea></label>
+        <label class="field">预期命中的合成正例<textarea v-model="positive" class="mono" rows="4" maxlength="60000" spellcheck="false" placeholder="每行一条，不要填写真实客户数据或凭据。"></textarea></label>
+        <label class="field">预期不命中的合成反例<textarea v-model="negative" class="mono" rows="4" maxlength="60000" spellcheck="false" placeholder="每行一条，可留空。"></textarea></label>
       </div>
       <div class="calibration-actions"><button class="button button-secondary" type="button" @click="loadExamples">载入邮箱合成示例</button><button class="button button-primary" type="submit" :disabled="busy || !rule || sampleCount < 1 || sampleCount > 100">{{ busy ? '正在校准…' : '测试当前规则' }}</button><span>{{ sampleCount }} / 100 条</span></div>
       <p class="field-hint">示例用于演示格式，请按实际规则调整样本和预期。单条最多 1,000 字符，总请求最多 64 KiB；内容采样按采集器限制跳过超过 256 字节的值。</p>
     </form>
     <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
     <div v-if="result" class="calibration-result" aria-live="polite">
-      <dl class="calibration-metrics"><div><dt>命中 / 已测试</dt><dd>{{ result.matched }} / {{ result.scanned }}</dd></div><div><dt>精确率</dt><dd>{{ percent(result.precision) }}</dd></div><div><dt>召回率</dt><dd>{{ percent(result.recall) }}</dd></div><div><dt>准确率</dt><dd>{{ percent(result.accuracy) }}</dd></div></dl>
-      <p>正例命中 {{ result.truePositive }} · 误报 {{ result.falsePositive }} · 漏报 {{ result.falseNegative }} · 反例未命中 {{ result.trueNegative }}</p>
+      <dl class="calibration-metrics"><div class="glass-spotlight"><dt>命中 / 已测试</dt><dd>{{ result.matched.toLocaleString('zh-CN') }} / {{ result.scanned.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>精确率</dt><dd>{{ percent(result.precision) }}</dd></div><div class="glass-spotlight"><dt>召回率</dt><dd>{{ percent(result.recall) }}</dd></div><div class="glass-spotlight"><dt>准确率</dt><dd>{{ percent(result.accuracy) }}</dd></div></dl>
+      <p>正例命中 {{ result.truePositive.toLocaleString('zh-CN') }} · 误报 {{ result.falsePositive.toLocaleString('zh-CN') }} · 漏报 {{ result.falseNegative.toLocaleString('zh-CN') }} · 反例未命中 {{ result.trueNegative.toLocaleString('zh-CN') }}</p>
       <p class="field-hint">以上统计仅适用于本次合成样本，不代表生产数据识别准确率。测试不会修改或发布规则。</p>
-      <div class="table-scroll" role="region" aria-label="合成样本逐项测试结果" tabindex="0"><table class="data-table"><thead><tr><th scope="col">样本序号</th><th scope="col">预期</th><th scope="col">实际结果</th></tr></thead><tbody><tr v-for="outcome in result.outcomes" :key="outcome.index"><th scope="row">{{ outcome.index + 1 }}</th><td>{{ outcome.expected === true ? '应命中' : outcome.expected === false ? '不应命中' : '未设置' }}</td><td>{{ outcome.skipped ? '超过内容采样长度，已跳过' : outcome.matched ? '命中' : '未命中' }}</td></tr></tbody></table></div>
+      <div class="table-scroll" role="region" aria-label="合成样本逐项测试结果" tabindex="0"><table class="data-table calibration-outcomes-table"><thead><tr><th scope="col" class="table-number">样本序号</th><th scope="col">预期</th><th scope="col">实际结果</th></tr></thead><tbody><tr v-for="outcome in result.outcomes" :key="outcome.index"><th scope="row" class="table-number">{{ outcome.index + 1 }}</th><td><span class="badge" :class="outcome.expected === true ? 'status-in_review' : 'status-draft'">{{ outcome.expected === true ? '应命中' : outcome.expected === false ? '不应命中' : '未设置' }}</span></td><td><span class="badge" :class="outcome.skipped ? 'status-draft' : outcome.expected === undefined ? 'status-in_review' : outcome.matched === outcome.expected ? 'status-verified' : 'status-danger'">{{ outcome.skipped ? '超过内容采样长度，已跳过' : outcome.matched ? '命中' : '未命中' }}</span></td></tr></tbody></table></div>
     </div>
   </section>
 </template>
@@ -73,10 +73,40 @@ onBeforeUnmount(() => controller?.abort())
 .calibration-examples .field { display: grid; gap: 8px; margin: 0; font-size: 12px; }
 .calibration-examples textarea { width: 100%; resize: vertical; }
 .calibration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.calibration-actions span { color: var(--secondary); font-size: 12px; }
-.calibration-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
-.calibration-metrics dt { color: var(--secondary); font-size: 12px; }
-.calibration-metrics dd { margin: 5px 0 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.calibration-result > p { font-size: 12px; line-height: 1.8; }
+.calibration-actions span { color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.calibration-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
+.calibration-metrics > div {
+  padding: 14px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular);
+  background:
+    linear-gradient(90deg, var(--accent), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.calibration-metrics > div:nth-child(2) {
+  background:
+    linear-gradient(90deg, var(--teal), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+}
+.calibration-metrics > div:nth-child(3) {
+  background:
+    linear-gradient(90deg, var(--violet), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+}
+.calibration-metrics > div:nth-child(4) {
+  background:
+    linear-gradient(90deg, var(--state-good), transparent) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    var(--surface-solid);
+}
+.calibration-metrics > div:hover { transform: translateY(-1px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow); }
+.calibration-metrics dt { color: var(--secondary); font-size: 12px; font-weight: 560; }
+.calibration-metrics dd { margin: 6px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.calibration-result > p { font-size: 12px; line-height: 1.8; font-variant-numeric: tabular-nums; }
+.calibration-outcomes-table { min-width: 460px; table-layout: fixed; }
+.calibration-outcomes-table th:first-child { width: 20%; }
+.calibration-outcomes-table th:nth-child(2) { width: 34%; }
+.calibration-outcomes-table th:last-child { width: 46%; }
 @media (max-width: 1100px) { .calibration-examples { grid-template-columns: minmax(0, 1fr); }.calibration-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

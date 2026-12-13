@@ -129,28 +129,28 @@
   }
   .desktop-design .main-content .workflow-header p { max-width: 52ch; }
 
-  .desktop-design .main-content :is(.ai-security-tabs, .inventory-tabs, .capability-tabs, .api-context-tabs, .check-detail-tabs, .scenario-check-task-nav, .audit-tabs, .flow-tabs, .operations-tabs) {
+  .desktop-design .main-content :is(.capability-tabs, .check-detail-tabs, .scenario-check-task-nav, .operations-tabs) {
     gap: 5px;
     padding: 6px;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--surface);
   }
-  .desktop-design .main-content :is(.ai-security-tabs, .inventory-tabs, .capability-tabs, .api-context-tabs, .check-detail-tabs, .scenario-check-task-nav, .audit-tabs, .flow-tabs, .operations-tabs) > :is(a, button) {
+  .desktop-design .main-content :is(.capability-tabs, .check-detail-tabs, .scenario-check-task-nav, .operations-tabs) > :is(a, button) {
     min-height: var(--control-height);
     border-radius: calc(var(--control-radius) - 2px);
   }
-  .desktop-design .main-content :is(.audit-tabs, .flow-tabs, .operations-tabs) > .button {
+  .desktop-design .main-content :is(.operations-tabs) > .button {
     border-color: transparent;
     color: var(--secondary);
     background: transparent;
     box-shadow: none;
   }
-  .desktop-design .main-content :is(.audit-tabs, .flow-tabs, .operations-tabs) > .button:hover {
+  .desktop-design .main-content :is(.operations-tabs) > .button:hover {
     color: var(--accent-hover);
     background: var(--surface-subtle);
   }
-  .desktop-design .main-content :is(.ai-security-tabs, .inventory-tabs, .capability-tabs, .api-context-tabs, .check-detail-tabs, .scenario-check-task-nav, .audit-tabs, .flow-tabs, .operations-tabs) > :is([aria-pressed='true'], [aria-current='page'], [aria-selected='true']) {
+  .desktop-design .main-content :is(.capability-tabs, .check-detail-tabs, .scenario-check-task-nav, .operations-tabs) > :is([aria-pressed='true'], [aria-current='page'], [aria-selected='true']) {
     border-color: transparent;
     color: var(--accent);
     background: var(--accent-soft);
@@ -167,22 +167,20 @@
   }
 
   .desktop-design .main-content :is(.report-document, .assessment-question, .check-create-summary > .panel, .template-editor-heading) {
-    border-top: 2px solid color-mix(in srgb, var(--report-edge) 55%, var(--line));
+    background:
+      linear-gradient(90deg, color-mix(in srgb, var(--report-edge) 78%, transparent), color-mix(in srgb, var(--report-edge) 18%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+      var(--surface-solid);
   }
   .desktop-design .main-content .report-document-header {
     border-bottom: 1px solid var(--line);
-    background: linear-gradient(95deg, var(--surface-subtle), var(--surface));
+    background: linear-gradient(95deg, var(--surface-subtle), var(--surface-solid));
   }
   .desktop-design .main-content :is(.report-contents, .assessment-directory, .question-evidence-inspector) {
     border-inline-start-color: var(--report-edge);
   }
 
-  .desktop-design .main-content :is(.runtime-stage-rail, .assessment-workflow) {
-    border-radius: var(--radius);
-    background: var(--surface);
-  }
-
   .desktop-design .main-content .overview-heading { margin-bottom: 20px; }
+  .desktop-design .main-content .workspace-overview .overview-heading { margin-bottom: 0; }
 
   .public-main .workspace-picker-header {
     display: grid;
@@ -206,24 +204,11 @@
   .workspace-list > .workspace-row:hover { border-color: var(--masthead-edge); }
   .workspace-list > .empty-state { grid-column: 1 / -1; }
   .workspace-row .workspace-row-name { overflow-wrap: anywhere; }
-  .public-main-login .login-intro {
-    background: radial-gradient(ellipse at 72% 70%, var(--masthead-end), var(--paper) 67%);
-  }
-  .public-main-login .login-intro::before {
-    position: absolute;
-    inset: 28% 0 0;
-    display: block;
-    content: '';
-    background: var(--art-overview) center / cover no-repeat;
-    mask-image: radial-gradient(ellipse 55% 54% at 50% 50%, #000 44%, transparent 94%);
-  }
-  .public-main-login .login-form-region { background: var(--paper); }
-  .public-main-login .login-panel {
-    max-width: 420px;
-    padding: clamp(20px, 3vw, 36px);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    background: var(--surface);
+}
+
+@media screen and (max-width: 1099px) {
+  .desktop-design .main-content :is(.api-scan-layout, .api-detail-layout, .runtime-route-workbench, .operations-master-detail, .overview-primary-grid, .overview-secondary-grid) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -247,9 +232,5 @@
     min-height: 105px;
   }
   .desktop-design .main-content .overview-heading { flex-direction: column; align-items: flex-start; }
-  .public-main-login .login-intro::before { inset: 0 0 0 42%; opacity: .56; }
-  .desktop-design .main-content :is(.api-scan-layout, .api-detail-layout, .runtime-route-workbench, .operations-master-detail, .overview-primary-grid, .overview-secondary-grid) {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .workspace-list { grid-template-columns: minmax(0, 1fr); }
 }

@@ -114,14 +114,14 @@ onBeforeUnmount(() => controller.abort())
     <p>关联用于查询指定发布版本的应用回执。单条调用涉及的资料以回执内容为准。</p>
     <p v-if="busy && !state" role="status">正在读取应用关联…</p>
     <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="notice" class="message message-success" role="status">{{ notice }}</p>
     <div v-if="needsReadback" class="page-actions">
       <p>重新读取服务端关联后再继续。</p>
       <button type="button" class="button button-secondary" :disabled="busy" @click="load">重新读取关联</button>
     </div>
     <template v-if="state && !needsReadback">
       <div v-if="binding" class="page-actions">
-        <p><strong>{{ bindingName }}</strong> · 活动 v{{ binding.activityRevision }} · {{ binding.current ? '当前关联' : '历史关联，需重新确认' }}</p>
+        <p class="binding-summary"><strong>{{ bindingName }}</strong> · 活动 v{{ binding.activityRevision }} <span class="badge" :class="binding.current ? 'status-verified' : 'status-needs_work'">{{ binding.current ? '当前关联' : '历史关联，需重新确认' }}</span></p>
         <a class="button button-secondary" :href="evidenceHref">{{ binding.current ? '查看应用运行回执' : '查看历史版本回执' }}</a>
       </div>
       <p v-else>{{ state.catalogDigest ? '尚未选择应用。' : '发布 AI 运行目录后可关联应用。' }}</p>
@@ -141,12 +141,33 @@ onBeforeUnmount(() => controller.abort())
 </template>
 
 <style scoped>
-.activity-application { display: grid; gap: 10px; min-width: 0; padding: 16px 18px; border-top: 1px solid var(--line); }
+.activity-application {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 20px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
+  background: color-mix(in srgb, var(--surface-subtle) 42%, transparent);
+}
 .activity-application h3, .activity-application p { margin: 0; overflow-wrap: anywhere; }
-.activity-application h3 { font-size: 14px; }
-.activity-application p { color: var(--secondary); }
-.binding-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
-.binding-controls .field { flex: 1 1 14rem; min-width: 0; max-width: 25rem; }
+.activity-application h3 { font-size: 14.5px; font-weight: 650; letter-spacing: -0.012em; }
+.activity-application p { color: var(--secondary); font-size: 13px; line-height: 1.65; }
+.activity-application .page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--surface-solid);
+  box-shadow: var(--card-specular);
+}
+.activity-application .page-actions p strong { color: var(--ink); }
+.binding-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.binding-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.binding-controls .field { flex: 1 1 14rem; min-width: 0; max-width: 26rem; margin: 0; }
 .binding-controls select { width: 100%; }
-.activity-application :is(select, .button) { min-height: 44px; }
+.activity-application :is(select, .button) { min-height: var(--control-height, 38px); }
 </style>

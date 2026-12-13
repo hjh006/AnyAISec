@@ -10,5 +10,11 @@ async function load(){const seq=++sequence;busy.value=true;error.value='';try{co
 function change(){emit('change',items.value.find(a=>String(a.asset.id)===id.value))}
 onMounted(load);onBeforeUnmount(()=>controller.abort())
 </script>
-<template><div class="capability-asset"><form @submit.prevent="load"><label>查找资产<input v-model="query" type="search" maxlength="100" placeholder="资产名称或系统"></label><button class="button" :disabled="busy">查询</button><label>选择实际资产<select v-model="id" @change="change"><option value="">请选择资产</option><option v-for="item in items" :key="item.asset.id" :value="String(item.asset.id)">{{item.asset.name}} · #{{item.asset.id}} · 分类修订{{item.revision}}</option></select></label></form><p v-if="error" class="message message-error" role="alert">{{error}}</p></div></template>
-<style scoped>.capability-asset form{display:flex;flex-wrap:wrap;gap:12px;align-items:end}.capability-asset label{display:grid;gap:7px;font-size:12px;flex:1;min-width:180px}.capability-asset input,.capability-asset select{padding:9px 10px;border:1px solid var(--input-line);border-radius:6px;font:inherit;color:var(--ink);background:var(--surface);min-width:0;max-width:100%}</style>
+<template><div class="capability-asset"><form @submit.prevent="load"><label>查找资产<input v-model="query" type="search" maxlength="100" autocomplete="off" placeholder="资产名称或系统"></label><button class="button button-secondary" :disabled="busy">查询</button><label>选择实际资产<select v-model="id" @change="change"><option value="">请选择资产</option><option v-for="item in items" :key="item.asset.id" :value="String(item.asset.id)">{{item.asset.name}} · #{{item.asset.id}} · 分类修订{{item.revision}}</option></select></label></form><p v-if="error" class="message message-error" role="alert">{{error}}</p></div></template>
+<style scoped>
+.capability-asset { display: grid; gap: 10px; min-width: 0; }
+.capability-asset form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.capability-asset label { display: grid; gap: 7px; font-size: var(--type-meta); font-weight: 600; color: var(--secondary); flex: 1; min-width: 180px; }
+.capability-asset input, .capability-asset select { min-width: 0; max-width: 100%; }
+.capability-asset .button { min-height: var(--control-height, 38px); }
+</style>

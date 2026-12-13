@@ -6,9 +6,9 @@ export const apiValidationRules = {
   weak_credential: '显式弱凭据验证',
 }
 export const apiValidationRuleDescriptions = {
-  auth_required:'先确认A自有对象，再匿名请求同一路径；同对象成功才为风险，明确401/403才为本用例未观测。',
-  sensitive_exposure:'先确认A对象存在指定格式，再对照匿名响应；完整检查已批准字段，不上传字段值。',
-  response_headers:'仅对已确认的A对象响应，核对独立批准的明确响应头和值；不是所有接口的通用法律基线。',
+  auth_required:'先确认 A 自有对象，再匿名请求同一路径；同对象成功才为风险，明确 401/403 才为本用例未观测。',
+  sensitive_exposure:'先确认 A 对象存在指定格式，再对照匿名响应；完整检查已批准字段，不上传字段值。',
+  response_headers:'仅对已确认的 A 对象响应，核对独立批准的明确响应头和值；不是所有接口的通用法律基线。',
   bola: '由 Agent 在本地确认对象归属，并对照两个已授权测试账号是否获得同一测试对象。仅 HTTP 200 不构成越权证据。',
   weak_credential: '只使用清单中明确授权的测试凭据，核对是否被接受及是否命中所选弱规则。',
 }
@@ -45,7 +45,7 @@ export interface APIValidationRun {
 export interface APIValidationSource { id: number; name: string; kind: string; ownerTeam: string; revokedAt?: string; lastSeen?: string }
 export function validationStatusCode(code?: number) { return code && code >= 100 && code <= 599 ? 'HTTP ' + code : '未取得响应状态' }
 const validationGapLabels: Record<string, string> = {
-  probe_policy_mismatch:'本地策略与已批准基线不一致',anonymous_response_unexpected:'匿名响应没有同一对象证明或明确拒绝',sensitive_control_missing:'A对象未提供所选敏感格式的正向对照',field_shape_unknown:'字段形态超出本次有界标量检查范围',
+  probe_policy_mismatch:'本地策略与已批准基线不一致',anonymous_response_unexpected:'匿名响应没有同一对象证明或明确拒绝',sensitive_control_missing:'A 对象未提供所选敏感格式的正向对照',field_shape_unknown:'字段形态超出本次有界标量检查范围',
   plan_changed: '任务版本已变化，旧运行结果不能用于当前范围',
   lease_expired: '运行领取期限已过',
   lease_lost: '运行领取状态已失效',

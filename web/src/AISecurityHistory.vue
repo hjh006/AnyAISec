@@ -36,12 +36,28 @@ onUnmounted(()=>{controller.abort();pending?.abort()})
     <p v-if="error" class="message message-error" role="alert">{{ error }}{{ page?' 下方保留上次成功载入的历史范围，本次查询未更新。':'' }}<button class="button button-secondary" :disabled="loading" @click="load()">重试读取此页</button></p><p v-if="feedback" class="message message-success" role="status">{{ feedback }}</p><p v-if="loading" class="ai-security-body" role="status">正在读取{{ aiHistoryLabels[collection] }}…</p>
     <div v-if="page" class="ai-security-body history-scope"><p>已应用：{{ aiHistoryScopeLabel(collection,applied) }} · 读取于 <time :datetime="readAt" :title="readAt">{{formatDate(readAt,true)}}</time>。</p><p v-if="filterDraft" role="status">上方筛选尚未应用；下方记录、分页与导出保留已读取范围。</p></div>
     <slot v-if="page?.items.length" :items="page.items" :page="page"></slot><div v-else-if="page && !loading && !error" class="ai-security-empty"><h3>当前筛选范围没有历史记录</h3><p>可重置筛选或返回最新一页。没有记录不表示控制已接入或实际执行成功。</p><button class="button button-secondary" @click="reset">重置并读取最新历史</button></div>
-    <PaginationBar v-if="page" label="AI 配置历史分页" previous-label="较新一页" next-label="较早一页"
+    <PaginationBar v-if="page" :label="aiHistoryLabels[collection] + '分页'" previous-label="较新一页" next-label="较早一页"
   :previous-disabled="loading || exporting || !history.length" :next-disabled="loading || exporting || !page.hasMore || !page.nextCursor"
-  @previous="previous" @next="load(page.nextCursor,true)"><strong>第 {{ history.length+1 }} 页</strong> · 本页 {{ page.items.length }} 条 · 每页最多 {{ page.limit || 100 }} 条 · {{ page.hasMore?'仍有较早记录':'当前筛选已到最早记录' }}<span class="table-secondary">已应用：{{ aiHistoryScopeLabel(collection,applied) }}。分页与导出都保留该范围。</span></PaginationBar>
+  @previous="previous" @next="load(page.nextCursor,true)"><strong>第 {{ (history.length+1).toLocaleString('zh-CN') }} 页</strong> · 本页 {{ page.items.length.toLocaleString('zh-CN') }} 条 · 每页最多 {{ (page.limit || 100).toLocaleString('zh-CN') }} 条 · {{ page.hasMore?'仍有较早记录':'当前筛选已到最早记录' }}<span class="table-secondary">已应用：{{ aiHistoryScopeLabel(collection,applied) }}。分页与导出都保留该范围。</span></PaginationBar>
   </div>
 </template>
 
 <style scoped>
-.history-scope{border-bottom:1px solid var(--line);background:var(--surface-subtle)}.history-scope p{margin:0;font-size:13px;color:var(--secondary)}.history-scope p+p{margin-top:8px}.ai-security-history .message button{display:block;margin-top:10px}
+.history-scope {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-subtle) 68%, transparent);
+}
+.history-scope p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.history-scope p + p {
+  margin-top: 8px;
+}
+.ai-security-history .message button {
+  display: block;
+  margin-top: 10px;
+}
 </style>

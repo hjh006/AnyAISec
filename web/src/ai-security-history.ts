@@ -1,3 +1,4 @@
+import { InputError } from './api.ts'
 import type { AIRecord } from './ai-security-editor'
 export type AIHistoryCollection='decisions'|'approvals'|'evaluations'|'regression-packs'
 export interface AIHistoryFilters {kind:string;outcome:string;status:string}
@@ -8,17 +9,17 @@ export function aiHistoryQuery(collection:AIHistoryCollection,filters:AIHistoryF
   const query=new URLSearchParams({limit:'100'})
   if(before)query.set('before',before)
   if(collection==='decisions') {
-    if(filters.kind){if(!['rag','model','tool','unknown'].includes(filters.kind))throw new Error('决策类型筛选无效。');query.set('kind',filters.kind)}
-    if(filters.outcome){if(!['allow','deny','approval_required'].includes(filters.outcome))throw new Error('决策结果筛选无效。');query.set('outcome',filters.outcome)}
+    if(filters.kind){if(!['rag','model','tool','unknown'].includes(filters.kind))throw new InputError('决策类型筛选无效。');query.set('kind',filters.kind)}
+    if(filters.outcome){if(!['allow','deny','approval_required'].includes(filters.outcome))throw new InputError('决策结果筛选无效。');query.set('outcome',filters.outcome)}
   } else if(collection!=='regression-packs' && filters.status) {
-    if(!Object.prototype.hasOwnProperty.call(aiHistoryStatuses[collection] || {},filters.status))throw new Error('历史状态筛选无效。')
+    if(!Object.prototype.hasOwnProperty.call(aiHistoryStatuses[collection] || {},filters.status))throw new InputError('历史状态筛选无效。')
     query.set('status',filters.status)
   }
   return query.toString()
 }
 export function aiHistoryRecordId(value:string|number):string {
   const id=String(value)
-  if(!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))throw new Error('历史记录编号应为安全范围内的正整数。')
+  if(!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))throw new InputError('历史记录编号应为安全范围内的正整数。')
   return id
 }
 

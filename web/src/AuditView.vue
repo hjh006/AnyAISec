@@ -57,8 +57,17 @@ const selectedIndex = ref(0)
 const selectedRequest = computed(() => runtime.value?.items[selectedIndex.value] ?? runtime.value?.items[0])
 const selectedAction = computed(() => actions.value?.items[selectedIndex.value] ?? actions.value?.items[0])
 const timelineRecords = computed(() => actionsTab
-  ? (actions.value?.items ?? []).map((entry, index) => ({ key: 'action-' + index, index, at: entry.at, title: actionLabels[entry.action] || entry.action, source: entry.automated ? '平台自动登记' : '平台操作', detail: entry.actor + ' · ' + (targetLabels[entry.targetType] || entry.targetType) + ' #' + entry.targetId, sourceRef: '对象 #' + entry.targetId }))
-  : (runtime.value?.items ?? []).map((entry, index) => ({ key: 'request-' + entry.id, index, at: entry.observedAt, title: entry.method + ' ' + entry.route, source: entry.source, detail: entry.service + ' · HTTP ' + entry.status + ' · ' + kindLabels[entry.kind], sourceRef: '来源 #' + entry.sourceId + ' / 审计 #' + entry.id })))
+  ? (actions.value?.items ?? []).map((entry, index) => {
+      const targetDesc = [targetLabels[entry.targetType] || entry.targetType, entry.targetId != null ? '#' + entry.targetId : ''].filter(Boolean).join(' ')
+      return {
+        key: 'action-' + index, index, at: entry.at, method: '', route: '',
+        title: actionLabels[entry.action] || entry.action,
+        source: entry.automated ? '平台自动登记' : '平台操作',
+        detail: [entry.actor, targetDesc].filter(Boolean).join(' · '),
+        sourceRef: entry.targetId != null ? '对象 #' + entry.targetId : '工作区记录',
+      }
+    })
+  : (runtime.value?.items ?? []).map((entry, index) => ({ key: 'request-' + entry.id, index, at: entry.observedAt, method: entry.method, route: entry.route, title: entry.method + ' ' + entry.route, source: entry.source, detail: [entry.service, 'HTTP ' + entry.status, kindLabels[entry.kind]].filter(Boolean).join(' · '), sourceRef: '来源 #' + entry.sourceId + ' / 审计 #' + entry.id })))
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE']
 const actionLabels: Record<string, string> = {
   'check.created': '创建检查',
@@ -163,7 +172,7 @@ onBeforeUnmount(() => active.abort())
         </button>
       </div>
     </header>
-    <nav class="audit-tabs" aria-label="审计范围">
+    <nav class="workspace-tabs audit-tabs" aria-label="审计范围">
       <a class="button" :href="home + '/audit'"
          :aria-current="actionsTab ? undefined : 'page'">请求审计</a>
       <a class="button" :href="home + '/audit/actions'"
@@ -203,12 +212,12 @@ onBeforeUnmount(() => active.abort())
           </div>
           <div class="field">
             <label for="audit-status">HTTP 状态码</label>
-            <input id="audit-status" v-model.number="status" type="number" min="100" max="599" step="1" placeholder="例如 410">
+            <input id="audit-status" v-model.number="status" class="mono" type="number" min="100" max="599" step="1" placeholder="例如 410">
           </div>
           <div class="field">
             <label for="audit-route">路由模板</label>
-            <input id="audit-route" v-model="routeTemplate" maxlength="240" placeholder="/v1/items/{id}" title="支持按路由模板片段查询"
-                   spellcheck="false" autocapitalize="none">
+            <input id="audit-route" v-model="routeTemplate" class="mono" maxlength="240" placeholder="/v1/items/{id}" title="支持按路由模板片段查询"
+                   spellcheck="false" autocapitalize="none" autocomplete="off">
           </div>
         </template>
         <button ref="queryButton" type="submit" class="button button-secondary" :disabled="loading || exporting">{{ loading ? '正在查询…' : '查询' }}</button>
@@ -220,29 +229,29 @@ onBeforeUnmount(() => active.abort())
       <p v-if="loading" class="empty-state" role="status">正在读取审计记录…</p>
       <template v-if="runtime || actions">
         <p v-if="runtime" class="field-hint audit-note">
-          保留最近 {{ runtime.retentionDays }} 天的记录<span v-if="runtime.retentionLimitPerSource">，每个来源最多 {{ runtime.retentionLimitPerSource }} 条</span>。
+          保留最近 {{ runtime.retentionDays.toLocaleString('zh-CN') }} 天的记录<span v-if="runtime.retentionLimitPerSource">，每个来源最多 {{ runtime.retentionLimitPerSource.toLocaleString('zh-CN') }} 条</span>。
         </p>
         <p v-if="runtime?.truncated || actions?.truncated" class="message message-warning audit-note" role="status">
-          当前查询仅展示最近 {{ runtime?.limit ?? actions?.limit }} 条，导出采用相同上限。可缩小时间范围继续查询。
+          当前查询仅展示最近 {{ (runtime?.limit ?? actions?.limit ?? 0).toLocaleString('zh-CN') }} 条，导出采用相同上限。可缩小时间范围继续查询。
         </p>
-        <section v-if="timelineRecords.length" class="rw-audit-timeline" aria-label="本次查询来源时间线"><div class="rw-timeline-caption"><strong>{{ actionsTab ? '平台操作时间线' : '来源观察时间线' }}</strong><span>展示本次返回记录前 8 条，按来源分别标识。</span></div><ol><li v-for="entry in timelineRecords.slice(0, 8)" :key="entry.key"><time :datetime="entry.at">{{ formatDate(entry.at) }}</time><button type="button" :aria-pressed="selectedIndex === entry.index" @click="selectedIndex = entry.index"><span class="rw-timeline-source"><Icon :name="actionsTab ? 'user' : 'integrations'" />{{ entry.source }}<small>{{ entry.sourceRef }}</small></span><strong>{{ entry.title }}</strong><span>{{ entry.detail }}</span><span class="rw-record-link">查看记录依据 <Icon name="chevron" /></span></button></li></ol><p class="rw-boundary">时间相邻不建立跨来源因果；请求观察、平台操作与来源执行回执分别核对。</p></section>
+        <section v-if="timelineRecords.length" class="rw-audit-timeline" aria-label="本次查询来源时间线"><div class="rw-timeline-caption"><strong>{{ actionsTab ? '平台操作时间线' : '来源观察时间线' }}</strong><span>展示本次返回记录前 8 条，按来源分别标识。</span></div><ol><li v-for="entry in timelineRecords.slice(0, 8)" :key="entry.key"><time :datetime="entry.at">{{ formatDate(entry.at) }}</time><button type="button" class="glass-spotlight" :aria-pressed="selectedIndex === entry.index" @click="selectedIndex = entry.index"><span class="rw-timeline-source"><Icon :name="actionsTab ? 'user' : 'integrations'" />{{ entry.source }}<small>{{ entry.sourceRef }}</small></span><strong><template v-if="entry.method"><span class="audit-method" :data-method="entry.method">{{ entry.method }}</span><span class="mono">{{ entry.route }}</span></template><template v-else>{{ entry.title }}</template></strong><span>{{ entry.detail }}</span><span class="rw-record-link">查看记录依据 <Icon name="chevron" /></span></button></li></ol><p class="rw-boundary">时间相邻不建立跨来源因果；请求观察、平台操作与来源执行回执分别核对。</p></section>
         <p v-else class="empty-state">所选范围内暂无审计记录。</p>
-        <details v-if="timelineRecords.length" class="rw-ledger rw-audit-ledger"><summary>完整记录台账（{{ runtime?.items.length ?? actions?.items.length ?? 0 }} 条）</summary>
-        <div v-if="runtime?.items.length" class="table-scroll" role="region" tabindex="0" aria-labelledby="audit-title">
-          <table class="data-table audit-table">
-            <thead><tr><th scope="col" class="table-date">观测时间</th><th scope="col">来源与服务</th><th scope="col">方法</th><th scope="col">路由模板</th><th scope="col">状态码</th></tr></thead>
+        <details v-if="timelineRecords.length" class="rw-ledger rw-audit-ledger"><summary>完整记录台账（{{ (runtime?.items.length ?? actions?.items.length ?? 0).toLocaleString('zh-CN') }} 条）</summary>
+        <div v-if="runtime?.items.length" class="table-scroll" role="region" tabindex="0" aria-label="审计记录明细表">
+          <table class="data-table audit-table audit-runtime-table">
+            <thead><tr><th scope="col" class="table-date">观测时间</th><th scope="col">来源与服务</th><th scope="col" class="table-center">方法</th><th scope="col">路由模板</th><th scope="col" class="table-center">状态码</th></tr></thead>
             <tbody>
               <tr v-for="(entry,index) in runtime.items" :key="entry.id" :class="{selected: selectedRequest?.id === entry.id}">
                 <td class="table-date"><time :datetime="entry.observedAt">{{ formatDate(entry.observedAt) }}</time></td>
                 <th scope="row">{{ entry.source }}<span class="table-secondary">{{ kindLabels[entry.kind] }} · {{ entry.service }}</span></th>
-                <td class="mono">{{ entry.method }}</td>
+                <td class="mono table-center"><span class="audit-method" :data-method="entry.method">{{ entry.method }}</span></td>
                 <td class="mono"><button class="audit-record-link" @click="selectedIndex = index">{{ entry.route }}</button></td>
-                <td><span class="badge" :class="entry.status >= 500 ? 'status-critical' : entry.status >= 400 ? 'status-in_review' : 'status-draft'">{{ entry.status }}</span></td>
+                <td class="table-center"><span class="badge" :class="entry.status >= 500 ? 'status-critical' : entry.status >= 400 ? 'status-needs_work' : entry.status >= 200 && entry.status < 300 ? 'status-verified' : 'status-draft'">{{ entry.status }}</span></td>
               </tr>
             </tbody>
           </table>
         </div>
-        <div v-else-if="actions?.items.length" class="table-scroll" role="region" tabindex="0" aria-labelledby="audit-title">
+        <div v-else-if="actions?.items.length" class="table-scroll" role="region" tabindex="0" aria-label="审计记录明细表">
           <table class="data-table audit-table audit-actions-table">
             <thead><tr><th scope="col" class="table-date">操作时间</th><th scope="col">经办人</th><th scope="col">操作</th><th scope="col">对象</th></tr></thead>
             <tbody>
@@ -257,7 +266,8 @@ onBeforeUnmount(() => active.abort())
                   <a v-if="targetPaths[entry.targetType]" class="table-link" :href="home + targetPaths[entry.targetType] + entry.targetId">
                     {{ targetLabels[entry.targetType] }} #{{ entry.targetId }}
                   </a>
-                  <span v-else>{{ targetLabels[entry.targetType] || entry.targetType }} #{{ entry.targetId }}</span>
+                  <span v-else-if="entry.targetType || entry.targetId != null">{{ targetLabels[entry.targetType] || entry.targetType }}<template v-if="entry.targetId != null"> #{{ entry.targetId }}</template></span>
+                  <span v-else>—</span>
                 </td>
               </tr>
             </tbody>
@@ -266,22 +276,198 @@ onBeforeUnmount(() => active.abort())
         <p v-else class="empty-state">所选范围内暂无审计记录。</p>
         </details>
       </template>
-    </section><aside class="audit-detail-rail"><section class="panel"><p class="eyebrow">{{ actionsTab ? '操作详情' : '请求详情' }}</p><template v-if="selectedRequest && !actionsTab"><h2><span class="audit-method">{{ selectedRequest.method }}</span>{{ selectedRequest.route }}</h2><dl><div><dt>观察时间</dt><dd>{{ formatDate(selectedRequest.observedAt) }}</dd></div><div><dt>来源</dt><dd>{{ selectedRequest.source }} · #{{ selectedRequest.sourceId }}</dd></div><div><dt>服务</dt><dd>{{ selectedRequest.service }}</dd></div><div><dt>采集方式</dt><dd>{{ kindLabels[selectedRequest.kind] }}</dd></div><div><dt>状态码</dt><dd><span class="badge">{{ selectedRequest.status }}</span></dd></div><div><dt>审计编号</dt><dd>#{{ selectedRequest.id }}</dd></div></dl></template><template v-else-if="selectedAction"><h2>{{ actionLabels[selectedAction.action] || selectedAction.action }}</h2><dl><div><dt>操作时间</dt><dd>{{ formatDate(selectedAction.at) }}</dd></div><div><dt>经办人</dt><dd>{{ selectedAction.actor }}</dd></div><div><dt>对象</dt><dd>{{ targetLabels[selectedAction.targetType] || selectedAction.targetType }} #{{ selectedAction.targetId }}</dd></div><div><dt>登记方式</dt><dd>{{ selectedAction.automated ? '自动登记' : '平台操作' }}</dd></div></dl><a v-if="targetPaths[selectedAction.targetType]" class="button button-secondary" :href="home + targetPaths[selectedAction.targetType] + selectedAction.targetId">打开关联对象</a></template><p v-else>{{ appliedQuery ? '选择记录查看来源与审计标识。' : '尚未成功读取记录，详情未知。' }}</p></section><section class="panel"><h2>查询与留存</h2><p v-if="appliedQuery">当前列表 {{ runtime?.items.length ?? actions?.items.length ?? 0 }} 条。{{ runtime?.truncated || actions?.truncated ? '已达到本次查询上限，请缩小查询范围。' : '数量仅代表本次查询返回的记录。' }}</p><p v-else>记录数量尚未核实，请先完成一次成功查询。</p><p v-if="runtime">保留最近 {{ runtime.retentionDays }} 天<span v-if="runtime.retentionLimitPerSource">，每个来源最多 {{ runtime.retentionLimitPerSource }} 条</span>。</p><p>导出沿用最近一次成功查询的条件和展示上限。</p></section></aside></div>
+    </section><aside class="audit-detail-rail"><section class="panel"><p class="eyebrow">{{ actionsTab ? '操作详情' : '请求详情' }}</p><template v-if="selectedRequest && !actionsTab"><h2 class="audit-detail-route"><span class="audit-method" :data-method="selectedRequest.method">{{ selectedRequest.method }}</span><span class="mono">{{ selectedRequest.route }}</span></h2><dl><div><dt>观察时间</dt><dd>{{ formatDate(selectedRequest.observedAt) }}</dd></div><div><dt>来源</dt><dd>{{ selectedRequest.source }} · <span class="mono">#{{ selectedRequest.sourceId }}</span></dd></div><div><dt>服务</dt><dd>{{ selectedRequest.service }}</dd></div><div><dt>采集方式</dt><dd>{{ kindLabels[selectedRequest.kind] }}</dd></div><div><dt>状态码</dt><dd><span class="badge" :class="selectedRequest.status >= 500 ? 'status-critical' : selectedRequest.status >= 400 ? 'status-needs_work' : selectedRequest.status >= 200 && selectedRequest.status < 300 ? 'status-verified' : 'status-draft'">{{ selectedRequest.status }}</span></dd></div><div><dt>审计编号</dt><dd class="mono">#{{ selectedRequest.id }}</dd></div></dl></template><template v-else-if="selectedAction"><h2>{{ actionLabels[selectedAction.action] || selectedAction.action }}</h2><dl><div><dt>操作时间</dt><dd>{{ formatDate(selectedAction.at) }}</dd></div><div><dt>经办人</dt><dd>{{ selectedAction.actor }}</dd></div><div><dt>对象</dt><dd><template v-if="selectedAction.targetType || selectedAction.targetId != null">{{ targetLabels[selectedAction.targetType] || selectedAction.targetType }}<span v-if="selectedAction.targetId != null" class="mono"> #{{ selectedAction.targetId }}</span></template><template v-else>—</template></dd></div><div><dt>登记方式</dt><dd>{{ selectedAction.automated ? '自动登记' : '平台操作' }}</dd></div></dl><a v-if="targetPaths[selectedAction.targetType]" class="button button-secondary" :href="home + targetPaths[selectedAction.targetType] + selectedAction.targetId">打开关联对象</a></template><p v-else>{{ appliedQuery ? '选择记录查看来源与审计标识。' : '尚未成功读取记录，详情未知。' }}</p></section><section class="panel"><h2>查询与留存</h2><p v-if="appliedQuery">当前列表 {{ (runtime?.items.length ?? actions?.items.length ?? 0).toLocaleString('zh-CN') }} 条。{{ runtime?.truncated || actions?.truncated ? '已达到本次查询上限，请缩小查询范围。' : '数量仅代表本次查询返回的记录。' }}</p><p v-else>记录数量尚未核实，请先完成一次成功查询。</p><p v-if="runtime">保留最近 {{ runtime.retentionDays.toLocaleString('zh-CN') }} 天<span v-if="runtime.retentionLimitPerSource">，每个来源最多 {{ runtime.retentionLimitPerSource.toLocaleString('zh-CN') }} 条</span>。</p><p>导出沿用最近一次成功查询的条件和展示上限。</p></section></aside></div>
   </div>
 </template>
 
 <style scoped>
-.audit-tabs { display: flex; flex-wrap: wrap; gap: .55rem; margin-bottom: 1rem; }
-.audit-filter { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; padding: .85rem 1.1rem; border-bottom: 1px solid var(--line); }
-.audit-filter .field { flex: 1 1 8.5rem; min-width: 0; max-width: 16rem; margin: 0; }
-.audit-note { margin: .75rem 1.1rem; }
-.audit-applied-scope { overflow-wrap: anywhere; line-height: 1.8; }
-.audit-table { min-width: 39rem; }
-.audit-actions-table { min-width: 29rem; }
-.audit-table th, .audit-table td { overflow-wrap: anywhere; }
-@media (max-width: 43.99rem) {
-  .audit-filter .field { flex-basis: 7rem; }
+.audit-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-bottom: 1rem;
+}
+.audit-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 304px;
+  gap: 16px;
+  align-items: start;
+}
+.audit-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+  padding: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.audit-filter .field {
+  min-width: 0;
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  font-size: var(--type-caption);
+}
+.audit-filter > .button {
+  align-self: end;
+  justify-self: start;
+  width: auto;
+  min-width: 108px;
+  min-height: var(--control-height, 38px);
+}
+.audit-note {
+  margin: 0.75rem 1.25rem;
+}
+.audit-applied-scope {
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.audit-table {
+  min-width: 640px;
+  table-layout: fixed;
+}
+.audit-runtime-table thead th:nth-child(1) { width: 19%; }
+.audit-runtime-table thead th:nth-child(2) { width: 25%; }
+.audit-runtime-table thead th:nth-child(3) { width: 11%; }
+.audit-runtime-table thead th:nth-child(4) { width: 33%; }
+.audit-runtime-table thead th:nth-child(5) { width: 12%; }
+.audit-actions-table {
+  min-width: 604px;
+}
+.audit-actions-table thead th:nth-child(1) { width: 172px; }
+.audit-actions-table thead th:nth-child(2) { width: 22%; }
+.audit-actions-table thead th:nth-child(3) { width: auto; }
+.audit-actions-table thead th:nth-child(4) { width: 26%; }
+.audit-table th,
+.audit-table td {
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.audit-table tr.selected {
+  background: var(--accent-soft);
+}
+.audit-record-link {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.audit-record-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.audit-method {
+  --method-color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  margin-right: 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--method-color) 32%, transparent);
+  background: color-mix(in srgb, var(--method-color) 13%, transparent);
+  color: var(--method-color);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.45;
+  vertical-align: middle;
+}
+.audit-table td > .audit-method {
+  margin-right: 0;
+}
+.audit-method[data-method="POST"] {
+  --method-color: var(--state-good);
+}
+.audit-method:is([data-method="PUT"], [data-method="PATCH"]) {
+  --method-color: var(--state-warn);
+}
+.audit-method[data-method="DELETE"] {
+  --method-color: var(--state-bad);
+}
+.audit-detail-rail {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 16px);
+  overflow-y: auto;
+}
+.audit-detail-rail .panel {
+  padding: 20px;
+}
+.audit-detail-rail h2 {
+  font-size: var(--type-card-title);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  margin: 4px 0 16px;
+}
+.audit-detail-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.audit-detail-route .audit-method {
+  margin-right: 0;
+}
+.audit-detail-rail p {
+  font-size: 12.5px;
+  color: var(--secondary);
+  line-height: 1.8;
+}
+.audit-detail-rail dl {
+  display: grid;
+  gap: 0;
+  margin: 14px 0 16px;
+}
+.audit-detail-rail dl > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.audit-detail-rail dl > div:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.audit-detail-rail dt {
+  color: var(--secondary);
+}
+.audit-detail-rail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1400px) {
+  .audit-workbench {
+    grid-template-columns: minmax(0, 1fr) 270px;
+  }
+  .audit-filter {
+    gap: 12px;
+    padding: 16px;
+  }
+}
+@media (max-width: 1099px) {
+  .audit-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .audit-detail-rail {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+@media (max-width: 600px) {
+  .audit-filter {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>
-
-<style scoped>.audit-workbench{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}.audit-filter{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:20px}.audit-filter .field{max-width:none;width:100%;font-size:12px}.audit-filter>.button{align-self:end}.audit-table{min-width:640px}.audit-table tr.selected{background:var(--accent-soft)}.audit-record-link{border:0;background:none;color:var(--blue);font:inherit;text-align:left;cursor:pointer;padding:0;overflow-wrap:anywhere}.audit-detail-rail{display:grid;gap:16px;position:sticky;top:84px}.audit-detail-rail .panel{padding:20px}.audit-detail-rail h2{font-size:var(--type-card-title);line-height:1.8;overflow-wrap:anywhere;margin:0 0 16px}.audit-detail-rail p{font-size:12px;color:var(--muted);line-height:1.9}.audit-detail-rail dl{display:grid;gap:16px;margin:20px 0}.audit-detail-rail dl>div{display:grid;grid-template-columns:70px minmax(0,1fr);gap:9px;font-size:12px}.audit-detail-rail dt{color:var(--muted)}.audit-detail-rail dd{margin:0;overflow-wrap:anywhere}.audit-method{display:inline-block;color:var(--blue);font-size:12px;margin-right:8px}.audit-actions-table{min-width:560px}@media(max-width:1400px){.audit-workbench{grid-template-columns:minmax(0,1fr) 270px}.audit-filter{gap:12px;padding:16px}}</style>

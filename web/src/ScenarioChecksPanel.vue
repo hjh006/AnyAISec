@@ -92,7 +92,12 @@ const runEvidence = computed(() => {
 })
 const findingActions = computed(() => selected.value?.actions?.filter(item => item.findingId === finding.value?.id) ?? [])
 const actionFinding = ref<ScenarioCheckFinding>()
-const actionDraft = reactive({ reason: '', durationMinutes: 60 })
+const actionDraft = reactive({ confirmed: false, durationMinutes: 60 })
+watch(() => actionDraft.durationMinutes, () => { actionDraft.confirmed = false }, { flush: 'sync' })
+watch([() => finding.value?.id, view], () => {
+  actionFinding.value = undefined
+  actionDraft.confirmed = false
+}, { flush: 'sync' })
 const actionBusy = ref(false)
 const actionHeading = ref<HTMLElement>()
 let historyController: AbortController | undefined
@@ -173,18 +178,27 @@ async function exportRun(format: 'html' | 'json' | 'csv' | 'zip') {
   finally { exporting.value = false }
 }
 async function proposeRemediation(value: ScenarioCheckFinding) {
-  if (!editor.value || !value.remediation.executable || actionBusy.value) return
-  actionFinding.value = value; actionDraft.reason = Array.from(value.remediation.advice).slice(0, 300).join(''); actionDraft.durationMinutes = 60
-  await nextTick(); actionHeading.value?.focus({ preventScroll: true }); actionHeading.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  if (!editor.value || actionBusy.value || detailLoading.value || running.value) return
+  const target = selected.value?.findings?.find(item => item.id === value.id)
+  if (!target?.remediation.executable || target.actionId || selected.value?.actions?.some(item => item.findingId === target.id)) return
+  // The response list can start a request for a different finding than the detail panel.
+  if (outcomeFilter.value && target.outcome !== outcomeFilter.value) outcomeFilter.value = ''
+  selectedFindingId.value = target.id
+  actionFinding.value = target
+  actionDraft.confirmed = false
+  actionDraft.durationMinutes = 60
+  await nextTick()
+  actionHeading.value?.focus({ preventScroll: true })
+  actionHeading.value?.scrollIntoView({ block: 'nearest' })
 }
 async function submitRemediation() {
   if (!selected.value || !actionFinding.value || !editor.value || actionBusy.value) return
-  const reason = actionDraft.reason.trim()
-  if (!reason || Array.from(reason).length > 300) { error.value = '请填写 1 至 300 字的整改申请原因。'; return }
+  if (!actionDraft.confirmed || actionFinding.value.id !== finding.value?.id || detailLoading.value || running.value) return
+  actionDraft.confirmed = false
   if (!Number.isInteger(actionDraft.durationMinutes) || actionDraft.durationMinutes < 1 || actionDraft.durationMinutes > 1440) { error.value = '授权有效期应为 1 至 1440 分钟的整数。'; return }
   const operation = new AbortController(); actionController = operation; actionBusy.value = true; error.value = ''; notice.value = ''
   try {
-    const value = await request<ControlAction>(base + '/' + selected.value.id + '/findings/' + encodeURIComponent(actionFinding.value.id) + '/remediation', { method: 'POST', signal: operation.signal, body: JSON.stringify({ reason, durationMinutes: actionDraft.durationMinutes }) })
+    const value = await request<ControlAction>(base + '/' + selected.value.id + '/findings/' + encodeURIComponent(actionFinding.value.id) + '/remediation', { method: 'POST', signal: operation.signal, body: JSON.stringify({ reason: 'scenario_finding', durationMinutes: actionDraft.durationMinutes }) })
     if (!operation.signal.aborted) { actionFinding.value = undefined; await loadDetail(selected.value.id); notice.value = `受控整改申请 #${value.id} 已创建，等待独立审批及来源执行。执行回执与新来源复测分别核对。` }
   } catch (cause) { if (!operation.signal.aborted) failure(cause) }
   finally { if (!operation.signal.aborted) actionBusy.value = false }
@@ -246,7 +260,7 @@ defineExpose({ run, canRun, running, runtimeEnabled })
           <button v-if="!incident && editor" class="button button-secondary" type="button" :disabled="!canRun" @click="run(selected)">按本次范围复查</button>
         </div>
       </div>
-      <dl v-if="!workbench || view === 'findings'" class="scenario-check-counts"><div><dt>符合</dt><dd>{{ selected.counts.compliant }}</dd></div><div><dt>不符合</dt><dd>{{ selected.counts.nonCompliant }}</dd></div><div><dt>待核实</dt><dd>{{ selected.counts.needsVerification }}</dd></div><div v-if="!workbench"><dt>复测状态</dt><dd class="scenario-check-retest">{{ scenarioCheckRetestLabels[selected.retestState] || selected.retestState }}</dd></div></dl>
+      <dl v-if="!workbench || view === 'findings'" class="scenario-check-counts"><div class="glass-spotlight"><dt>符合</dt><dd>{{ selected.counts.compliant.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>不符合</dt><dd>{{ selected.counts.nonCompliant.toLocaleString('zh-CN') }}</dd></div><div class="glass-spotlight"><dt>待核实</dt><dd>{{ selected.counts.needsVerification.toLocaleString('zh-CN') }}</dd></div><div v-if="!workbench" class="glass-spotlight"><dt>复测状态</dt><dd class="scenario-check-retest">{{ scenarioCheckRetestLabels[selected.retestState] || selected.retestState }}</dd></div></dl>
       <component :is="workbench ? 'details' : 'div'" class="scenario-run-notes">
         <summary v-if="workbench">采用范围、检查说明与导出</summary>
         <p class="scenario-check-projection">{{ selected.engineVersion }}<template v-if="selected.assetId"> · 资产分类 v{{ selected.assetRevision }}</template><template v-if="selected.scope"> · 来源 #{{selected.scope.sourceId}} / {{selected.scope.service}} · {{formatDate(selected.scope.from)}} 至 {{formatDate(selected.scope.to)}}<template v-if="selected.scope.method || selected.scope.route"> · 接口 {{ selected.scope.method }} {{ selected.scope.route }}</template><template v-if="selected.scope.subjectRef"> · 主体 {{selected.scope.subjectRef}}</template><template v-if="selected.scope.clientIp"> · IP {{selected.scope.clientIp}}</template></template><template v-if="selected.activityId"> · 活动 #{{ selected.activityId }} / v{{ selected.activityRevision }}</template><template v-if="selected.previousRunId"> · 关联前次检查 #{{ selected.previousRunId }}</template>。本次依据已存来源事实完成检查；无新来源观察时不会标记源端复测完成。</p>
@@ -255,11 +269,11 @@ defineExpose({ run, canRun, running, runtimeEnabled })
       </component>
 
       <h2 v-if="workbench && view === 'findings'" class="workbench-findings-heading">检查发现</h2>
-      <div v-if="view === 'findings'" class="scenario-findings-layout"><div class="scenario-findings-main"><div class="scenario-findings-filter"><label>检查结果<select v-model="outcomeFilter"><option value="">全部结果</option><option v-for="(label,key) in scenarioCheckOutcomeLabels" :key="key" :value="key">{{ label }}</option></select></label><span>本次 {{ findings.length }} 项</span></div><div class="table-scroll" role="region" tabindex="0" aria-label="本次技术检查发现"><table class="data-table scenario-findings-table"><thead><tr><th scope="col">检查项与要求</th><th scope="col">结果</th><th scope="col">观察与范围</th><th scope="col">证据</th></tr></thead><tbody><tr v-for="item in findings" :key="item.id" :class="{selected:finding?.id === item.id}"><th scope="row"><button class="scenario-finding-select" type="button" :aria-pressed="finding?.id === item.id" @click="selectedFindingId = item.id">{{ item.title }}</button><span class="table-secondary">{{ item.requirementCode }} · {{ item.ruleVersion }}</span></th><td><span class="badge" :class="outcomeClass(item.outcome)">{{ outcomeLabel(item.outcome) }}</span></td><td>{{ item.observed }}<span class="table-secondary">{{ item.coverage }}</span></td><td>{{ item.evidenceRefs.length }} 项<span v-if="item.missingConditions.length" class="table-secondary">{{ item.missingConditions.length }} 项待核实条件</span></td></tr></tbody></table><p v-if="!findings.length" class="empty-state">当前筛选下没有检查项。</p></div></div>
-        <aside v-if="finding" class="scenario-finding-detail"><h3>{{ finding.title }}</h3><span class="badge" :class="outcomeClass(finding.outcome)">{{ outcomeLabel(finding.outcome) }}</span><dl><div><dt>核查要求</dt><dd>{{ finding.expected }}</dd></div><div><dt>本次观察</dt><dd>{{ finding.observed }}</dd></div><div><dt>采用依据</dt><dd><a v-if="documentationUrl(finding.basis.url)" class="table-link" :href="documentationUrl(finding.basis.url)" target="_blank" rel="noopener noreferrer">{{ finding.basis.title }}</a><span v-else>{{ finding.basis.title }}</span><span class="table-secondary">{{ finding.basis.clause }} · {{ finding.basis.version }}</span></dd></div><div><dt>观察覆盖</dt><dd>{{ finding.coverage }}</dd></div><div><dt>整改建议</dt><dd>{{ finding.remediation.advice }}</dd></div></dl><section v-if="finding.missingConditions.length" class="scenario-finding-gaps"><h4>尚待核实</h4><ul><li v-for="condition in finding.missingConditions" :key="condition">{{ condition }}</li></ul></section><details v-if="selectedEvidence.length" class="scenario-finding-evidence"><summary>采用证据（{{ selectedEvidence.length }}）</summary><ul><li v-for="evidence in selectedEvidence" :key="evidence.id"><strong>{{ assessmentFactSourceLabel(evidence.source) }}</strong><span>{{ evidence.record }}</span><time v-if="evidence.observedAt">{{ formatDate(evidence.observedAt) }}</time><span>{{ evidence.scope }}</span></li></ul></details><div class="scenario-finding-next"><a v-if="finding.checkId" class="button button-secondary" :href="href('checks/' + finding.checkId)">查看关联检查与复测</a><template v-for="action in findingActions" :key="action.actionId"><a class="button button-secondary" :href="href('operations/' + action.actionId)">处置 #{{ action.actionId }} · {{ action.status === 'applied' ? '来源回执已执行，待复测/复核' : controlStatusLabels[action.status] || action.status }}</a><p v-if="action.result">{{ controlResultLabel(action.result.code) }}；来源执行回执与新来源复测分别核对。</p></template><a v-if="finding.actionId && !findingActions.some(action => action.actionId === finding?.actionId)" class="button button-secondary" :href="href('operations/' + finding.actionId)">查看处置 #{{ finding.actionId }}</a><button v-if="editor && finding.remediation.executable && !findingActions.length && !finding.actionId" class="button button-primary" type="button" :disabled="actionBusy" @click="proposeRemediation(finding)">申请受控整改</button><p v-if="finding.outcome === 'compliant'" class="field-hint">本项技术检查符合，无需发起修复。</p><p v-else-if="!finding.remediation.executable" class="field-hint">{{ finding.remediation.reason || '此项暂无可执行的自动处置，按建议整改后取得同范围新来源事实再复查。' }}</p></div></aside>
+      <div v-if="view === 'findings'" class="scenario-findings-layout"><div class="scenario-findings-main"><div class="scenario-findings-filter"><label>检查结果<select v-model="outcomeFilter"><option value="">全部结果</option><option v-for="(label,key) in scenarioCheckOutcomeLabels" :key="key" :value="key">{{ label }}</option></select></label><span class="table-number">本次 {{ findings.length.toLocaleString('zh-CN') }} 项</span></div><div class="table-scroll" role="region" tabindex="0" aria-label="本次技术检查发现"><table class="data-table scenario-findings-table"><thead><tr><th scope="col">检查项与要求</th><th scope="col">结果</th><th scope="col">观察与范围</th><th scope="col" class="table-number">证据</th></tr></thead><tbody><tr v-for="item in findings" :key="item.id" :class="{selected:finding?.id === item.id}" :aria-selected="finding?.id === item.id"><th scope="row"><button class="scenario-finding-select" type="button" :aria-pressed="finding?.id === item.id" @click="selectedFindingId = item.id">{{ item.title }}</button><span class="table-secondary">{{ item.requirementCode }} · {{ item.ruleVersion }}</span></th><td><span class="badge" :class="outcomeClass(item.outcome)">{{ outcomeLabel(item.outcome) }}</span></td><td>{{ item.observed }}<span class="table-secondary">{{ item.coverage }}</span></td><td class="table-number">{{ item.evidenceRefs.length.toLocaleString('zh-CN') }} 项<span v-if="item.missingConditions.length" class="table-secondary">{{ item.missingConditions.length.toLocaleString('zh-CN') }} 项待核实条件</span></td></tr></tbody></table><p v-if="!findings.length" class="empty-state">当前筛选下没有检查项。</p></div></div>
+        <section v-if="finding" class="scenario-finding-detail" aria-labelledby="scenario-finding-title"><h3 id="scenario-finding-title">{{ finding.title }}</h3><span class="badge" :class="outcomeClass(finding.outcome)">{{ outcomeLabel(finding.outcome) }}</span><dl><div><dt>核查要求</dt><dd>{{ finding.expected }}</dd></div><div><dt>本次观察</dt><dd>{{ finding.observed }}</dd></div><div><dt>采用依据</dt><dd><a v-if="documentationUrl(finding.basis.url)" class="table-link" :href="documentationUrl(finding.basis.url)" target="_blank" rel="noopener noreferrer">{{ finding.basis.title }}</a><span v-else>{{ finding.basis.title }}</span><span class="table-secondary">{{ finding.basis.clause }} · {{ finding.basis.version }}</span></dd></div><div><dt>观察覆盖</dt><dd>{{ finding.coverage }}</dd></div><div><dt>整改建议</dt><dd>{{ finding.remediation.advice }}</dd></div></dl><section v-if="finding.missingConditions.length" class="scenario-finding-gaps"><h4>尚待核实</h4><ul><li v-for="condition in finding.missingConditions" :key="condition">{{ condition }}</li></ul></section><details v-if="selectedEvidence.length" class="scenario-finding-evidence"><summary>采用证据（{{ selectedEvidence.length.toLocaleString('zh-CN') }}）</summary><ul><li v-for="evidence in selectedEvidence" :key="evidence.id"><strong>{{ assessmentFactSourceLabel(evidence.source) }}</strong><span>{{ evidence.record }}</span><time v-if="evidence.observedAt">{{ formatDate(evidence.observedAt) }}</time><span>{{ evidence.scope }}</span></li></ul></details><div class="scenario-finding-next"><a v-if="finding.checkId" class="button button-secondary" :href="href('checks/' + finding.checkId)">查看关联检查与复测</a><template v-for="action in findingActions" :key="action.actionId"><a class="button button-secondary" :href="href('operations/' + action.actionId)">处置 #{{ action.actionId }} · {{ action.status === 'applied' ? '来源回执已执行，待复测/复核' : controlStatusLabels[action.status] || action.status }}</a><p v-if="action.result">{{ controlResultLabel(action.result.code) }}；来源执行回执与新来源复测分别核对。</p></template><a v-if="finding.actionId && !findingActions.some(action => action.actionId === finding?.actionId)" class="button button-secondary" :href="href('operations/' + finding.actionId)">查看处置 #{{ finding.actionId }}</a><button v-if="editor && finding.remediation.executable && !findingActions.length && !finding.actionId" class="button button-primary" type="button" :disabled="actionBusy || detailLoading || running" @click="proposeRemediation(finding)">申请受控整改</button><p v-if="finding.outcome === 'compliant'" class="field-hint">本项技术检查符合，无需发起修复。</p><p v-else-if="!finding.remediation.executable" class="field-hint">{{ finding.remediation.reason || '此项暂无可执行的自动处置，按建议整改后取得同范围新来源事实再复查。' }}</p></div></section>
       </div>
 
-      <section v-else-if="view === 'evidence'" class="scenario-check-evidence"><div class="scenario-check-section-title"><component :is="workbench ? 'h2' : 'h3'">本次采用的技术证据</component><span>{{ selected.evidence?.length ?? 0 }} 项 · 按本次范围冻结</span></div><article v-for="evidence in runEvidence" :key="evidence.id"><div><strong>{{ assessmentFactSourceLabel(evidence.source) }}</strong><span class="mono">{{ evidence.id }}</span></div><dl><div><dt>来源记录</dt><dd>{{ evidence.record }}</dd></div><div><dt>观察时点</dt><dd>{{ evidence.observedAt ? formatDate(evidence.observedAt) : '未提供' }}</dd></div><div><dt>实际范围</dt><dd>{{ evidence.scope }}</dd></div><div><dt>证据摘要</dt><dd class="mono">{{ evidence.digest }}</dd></div></dl><details><summary>查看冻结证据内容</summary><pre>{{ JSON.stringify(evidence.snapshot,null,2) }}</pre></details></article><p v-if="!selected.evidence?.length" class="empty-state">本次没有可采用的来源证据，检查项保持待核实并列出缺口。</p></section>
+      <section v-else-if="view === 'evidence'" class="scenario-check-evidence"><div class="scenario-check-section-title"><component :is="workbench ? 'h2' : 'h3'">本次采用的技术证据</component><span>{{ (selected.evidence?.length ?? 0).toLocaleString('zh-CN') }} 项 · 按本次范围冻结</span></div><article v-for="evidence in runEvidence" :key="evidence.id"><div><strong>{{ assessmentFactSourceLabel(evidence.source) }}</strong><span class="mono">{{ evidence.id }}</span></div><dl><div><dt>来源记录</dt><dd>{{ evidence.record }}</dd></div><div><dt>观察时点</dt><dd>{{ evidence.observedAt ? formatDate(evidence.observedAt) : '未提供' }}</dd></div><div><dt>实际范围</dt><dd>{{ evidence.scope }}</dd></div><div><dt>证据摘要</dt><dd class="mono">{{ evidence.digest }}</dd></div></dl><details><summary>查看冻结证据内容</summary><pre data-copy-enhanced="true">{{ JSON.stringify(evidence.snapshot,null,2) }}</pre></details></article><p v-if="!selected.evidence?.length" class="empty-state">本次没有可采用的来源证据，检查项保持待核实并列出缺口。</p></section>
 
       <IncidentRunStages v-else-if="incident && (view === 'response' || view === 'retest')"
         :slug="workspace.slug" :view="view" :run="selected" :editor="editor" :can-run="canRun"
@@ -275,7 +289,7 @@ defineExpose({ run, canRun, running, runtimeEnabled })
           <option v-for="item in workbenchTasks" :key="item.id" :value="item.id">{{ item.label }}</option>
         </select>
       </label>
-      <span>当前筛选最近 {{ historyLimit }} 次 · {{ history.length }} 条</span></div><p v-if="historyLoading" class="empty-state" role="status">正在读取历史结果…</p><div v-else-if="history.length" class="table-scroll" role="region" tabindex="0" aria-label="历史检查结果"><table class="data-table"><thead><tr><th scope="col">检查与资产</th><th scope="col">本次判定</th><th scope="col">观察与复查</th><th scope="col">执行人 / 时间</th><th scope="col">操作</th></tr></thead><tbody><tr v-for="item in history" :key="item.id"><th scope="row">#{{ item.id }} · {{ item.assetName }}<span class="table-secondary">{{ runTitle(item) }} · {{ item.engineVersion }}</span></th><td><span class="badge" :class="outcomeClass(item.outcome)">{{ outcomeLabel(item.outcome) }}</span><span class="table-secondary">符合 {{ item.counts.compliant }} / 不符合 {{ item.counts.nonCompliant }} / 待核实 {{ item.counts.needsVerification }}</span></td><td>{{ scenarioCheckRetestLabels[item.retestState] || item.retestState }}<span v-if="item.previousRunId" class="table-secondary">前次 #{{ item.previousRunId }}</span></td><td>{{ item.actor }}<span class="table-secondary">{{ formatDate(item.createdAt) }}</span></td><td><button class="table-link" type="button" :disabled="detailLoading" @click="openHistoryRun(item.id)">查看结果与证据</button></td></tr></tbody></table></div><p v-else class="empty-state">{{ workbench && (runtimeEnabled ? !runtimeScope : !assetId && !activityId) ? '选择检查范围后，可以查看该范围的历史结果。' : '当前范围暂无历史检查。运行检查后，将保留逐项发现、依据与证据快照。' }}</p></section>
+      <span class="table-number">当前筛选最近 {{ historyLimit }} 次 · {{ history.length.toLocaleString('zh-CN') }} 条</span></div><p v-if="historyLoading" class="empty-state" role="status">正在读取历史结果…</p><div v-else-if="history.length" class="table-scroll" role="region" tabindex="0" aria-label="历史检查结果"><table class="data-table"><thead><tr><th scope="col">检查与资产</th><th scope="col">本次判定</th><th scope="col">观察与复查</th><th scope="col" class="table-date">执行人 / 时间</th><th scope="col" class="table-actions">操作</th></tr></thead><tbody><tr v-for="item in history" :key="item.id" :class="{ 'is-selected': selected?.id === item.id }"><th scope="row">#{{ item.id }} · {{ item.assetName }}<span class="table-secondary">{{ runTitle(item) }} · {{ item.engineVersion }}</span></th><td><span class="badge" :class="outcomeClass(item.outcome)">{{ outcomeLabel(item.outcome) }}</span><span class="table-secondary">符合 {{ item.counts.compliant.toLocaleString('zh-CN') }} / 不符合 {{ item.counts.nonCompliant.toLocaleString('zh-CN') }} / 待核实 {{ item.counts.needsVerification.toLocaleString('zh-CN') }}</span></td><td>{{ scenarioCheckRetestLabels[item.retestState] || item.retestState }}<span v-if="item.previousRunId" class="table-secondary">前次 #{{ item.previousRunId }}</span></td><td class="table-date">{{ item.actor }}<span class="table-secondary">{{ formatDate(item.createdAt) }}</span></td><td class="table-actions"><button class="table-link" type="button" :disabled="detailLoading" @click="openHistoryRun(item.id)">查看结果与证据</button></td></tr></tbody></table></div><p v-else class="empty-state">{{ workbench && (runtimeEnabled ? !runtimeScope : !assetId && !activityId) ? '选择检查范围后，可以查看该范围的历史结果。' : '当前范围暂无历史检查。运行检查后，将保留逐项发现、依据与证据快照。' }}</p></section>
     <div v-else-if="workbench && !selected" class="workbench-empty">
       <p v-if="historyLoading || detailLoading || running" class="scenario-check-message" role="status">正在读取检查结果…</p>
       <template v-else>
@@ -296,61 +310,253 @@ defineExpose({ run, canRun, running, runtimeEnabled })
       <p v-else-if="!editor" class="scenario-check-message">当前角色可查看检查结果、证据与报告；负责人或经办人可运行检查及申请受控整改。</p>
       <p class="scenario-check-message">资产范围核对分类一致性、数据库直接授权与保护配置覆盖；运行时范围核对实际用户/IP、敏感数据、共享及目的地观察与已配置策略。未提供事实或许可基线时保持待核实。</p>
     </details>
-    <section v-if="actionFinding" class="scenario-check-remediation"><h3 ref="actionHeading" tabindex="-1">申请受控整改 · {{ actionFinding.title }}</h3><p>{{ controlKindLabels[actionFinding.remediation.kind as keyof typeof controlKindLabels] || actionFinding.remediation.kind }} · {{ actionFinding.remediation.reason }}</p><dl v-if="actionFinding.remediation.target" class="scenario-remediation-target"><div v-if="actionFinding.remediation.target.assetId"><dt>拟操作资产</dt><dd>#{{ actionFinding.remediation.target.assetId }}</dd></div><div v-if="actionFinding.remediation.target.operationsSourceId"><dt>来源执行器</dt><dd>#{{ actionFinding.remediation.target.operationsSourceId }}</dd></div><div v-if="actionFinding.remediation.target.role"><dt>账号 / 角色</dt><dd>{{ actionFinding.remediation.target.role }}</dd></div><div v-if="actionFinding.remediation.target.method || actionFinding.remediation.target.route"><dt>请求范围</dt><dd>{{ actionFinding.remediation.target.method }} {{ actionFinding.remediation.target.route }}</dd></div></dl><form @submit.prevent="submitRemediation"><label>整改申请原因<textarea v-model="actionDraft.reason" required maxlength="300" rows="3" :disabled="actionBusy"></textarea></label><label>授权有效期（分钟）<input v-model.number="actionDraft.durationMinutes" type="number" min="1" max="1440" required :disabled="actionBusy"></label><p class="field-hint">仅生成服务端列出的受控处置申请，独立审批后由已登记来源执行；执行回执、新来源复查和回滚分别留存。</p><div class="scenario-check-actions"><button class="button button-secondary" type="button" :disabled="actionBusy" @click="actionFinding = undefined">取消</button><button class="button button-primary" :disabled="actionBusy || !actionDraft.reason.trim()">{{ actionBusy ? '提交中…' : '提交独立审批' }}</button></div></form></section>
+    <section v-if="actionFinding" class="scenario-check-remediation" aria-labelledby="scenario-action-title"><h3 ref="actionHeading" id="scenario-action-title" tabindex="-1">申请受控整改 · {{ actionFinding.title }}</h3><p>{{ controlKindLabels[actionFinding.remediation.kind as keyof typeof controlKindLabels] || actionFinding.remediation.kind }} · {{ actionFinding.remediation.reason }}</p><dl v-if="actionFinding.remediation.target" class="scenario-remediation-target"><div v-if="actionFinding.remediation.target.assetId"><dt>拟操作资产</dt><dd class="mono">#{{ actionFinding.remediation.target.assetId }}</dd></div><div v-if="actionFinding.remediation.target.operationsSourceId"><dt>来源执行器</dt><dd class="mono">#{{ actionFinding.remediation.target.operationsSourceId }}</dd></div><div v-if="actionFinding.remediation.target.role"><dt>账号 / 角色</dt><dd class="mono">{{ actionFinding.remediation.target.role }}</dd></div><div v-if="actionFinding.remediation.target.method || actionFinding.remediation.target.route"><dt>请求范围</dt><dd class="mono">{{ actionFinding.remediation.target.method }} {{ actionFinding.remediation.target.route }}</dd></div></dl><form @submit.prevent="submitRemediation"><p>{{ actionFinding.remediation.advice }}</p><label>授权有效期（分钟）<input v-model.number="actionDraft.durationMinutes" type="number" min="1" max="1440" required :disabled="actionBusy"></label><p class="field-hint">申请关联当前检查发现。独立审批通过后，由已登记来源执行并返回回执。</p>
+        <label class="decision-confirm">
+          <input type="checkbox" v-model="actionDraft.confirmed" :disabled="actionBusy" required>
+          我已核对整改目标、操作范围和授权有效期，确认提交审批。
+        </label><div class="scenario-check-actions"><button class="button button-secondary" type="button" :disabled="actionBusy" @click="actionFinding = undefined">取消</button><button class="button button-primary" :disabled="actionBusy || detailLoading || running || !actionDraft.confirmed">{{ actionBusy ? '提交中…' : '提交独立审批' }}</button></div></form></section>
   </section>
 </template>
 
 <style scoped>
-.scenario-checks{min-width:0;padding:20px 22px;background:var(--surface);display:grid;gap:16px}.scenario-check-runbar{display:flex;justify-content:space-between;gap:16px;align-items:center}.scenario-check-runbar h2{font-size:16px;margin:0 0 6px}.scenario-check-runbar p{font-size:12px;color:var(--secondary);line-height:1.8;max-width:64ch}.scenario-check-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.scenario-check-actions .button{font-size:12px;white-space:nowrap}.scenario-check-message{font-size:12px;color:var(--secondary);line-height:1.8;margin:0}.scenario-checks .message{margin:0}.scenario-check-tabs{display:flex;gap:22px;overflow:auto;border-bottom:1px solid var(--line)}.scenario-check-tabs button{flex-shrink:0;min-height:42px;padding:9px 0;border:0;border-bottom:2px solid transparent;background:none;font:inherit;font-size:13px;color:var(--secondary);cursor:pointer}.scenario-check-tabs button.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:650}.scenario-check-result-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.scenario-check-result-head>div:first-child{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;font-size:12px}.scenario-check-result-head strong{overflow-wrap:anywhere}.scenario-check-result-head>div>span:last-child{color:var(--secondary)}.scenario-check-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(200px,1.8fr);margin:0;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle)}.scenario-check-counts>div{padding:12px 16px}.scenario-check-counts>div+div{border-left:1px solid var(--line)}.scenario-check-counts dt{font-size:12px;color:var(--secondary)}.scenario-check-counts dd{margin:4px 0 0;font-size:var(--type-metric);font-weight:650;font-variant-numeric:tabular-nums}.scenario-check-counts>div:first-child dd{color:var(--teal)}.scenario-check-counts>div:nth-child(2) dd{color:var(--danger)}.scenario-check-counts dd.scenario-check-retest{font-size:var(--type-metric);line-height:1.8;font-weight:600}.scenario-check-projection{font-size:12px;color:var(--secondary);line-height:1.8}.scenario-check-warnings{margin:0;padding:12px 14px 12px 30px;border-radius:6px;background:var(--warning-soft);color:var(--warning);font-size:12px;line-height:1.8}.scenario-check-exportbar{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;font-size:12px;padding:12px 0;border-block:1px solid var(--line)}.scenario-check-exportbar>span{font-weight:600;color:var(--secondary)}.scenario-findings-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}.scenario-findings-main{min-width:0}.scenario-findings-filter{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--secondary);padding:0 0 12px}.scenario-findings-filter label{display:flex;align-items:center;gap:8px}.scenario-checks select,.scenario-checks input,.scenario-checks textarea{min-width:0;max-width:100%;border:1px solid var(--input-line);border-radius:6px;padding:7px 9px;background:var(--surface);font:inherit;font-size:12px;color:var(--ink)}.scenario-findings-table{min-width:590px;table-layout:fixed}.scenario-findings-table th:first-child{width:33%}.scenario-findings-table th:nth-child(2){width:16%}.scenario-findings-table th:nth-child(3){width:38%}.scenario-findings-table th:last-child{width:13%}.scenario-findings-table :is(th,td){overflow-wrap:anywhere;vertical-align:top;font-size:12px}.scenario-findings-table .selected{background:var(--accent-soft)}.scenario-finding-select{padding:0;border:0;background:none;text-align:left;color:var(--ink);font:inherit;font-weight:650;cursor:pointer;overflow-wrap:anywhere}.scenario-finding-select:hover{color:var(--accent)}.scenario-finding-detail{padding:16px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:8px;min-width:0;font-size:12px;line-height:1.8}.scenario-finding-detail h3{font-size:14px;margin:0 0 10px;overflow-wrap:anywhere}.scenario-finding-detail dl{display:grid;margin:12px 0}.scenario-finding-detail dl>div{display:grid;grid-template-columns:62px minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}.scenario-finding-detail dt{color:var(--secondary)}.scenario-finding-detail dd{margin:0;overflow-wrap:anywhere}.scenario-finding-gaps{color:var(--warning);line-height:1.8}.scenario-finding-gaps h4{font-size:12px}.scenario-finding-gaps ul{padding-left:17px;margin:8px 0}.scenario-finding-evidence{margin-top:14px}.scenario-finding-evidence summary{color:var(--accent);cursor:pointer}.scenario-finding-evidence ul{list-style:none;padding:0;margin:10px 0;display:grid;gap:12px}.scenario-finding-evidence li{display:grid;gap:3px;overflow-wrap:anywhere}.scenario-finding-evidence li span,.scenario-finding-evidence time{color:var(--secondary)}.scenario-finding-next{display:grid;gap:10px;margin-top:16px}.scenario-finding-next .button{font-size:12px;white-space:normal}.scenario-finding-next p{font-size:12px;color:var(--secondary);line-height:1.8}.scenario-check-section-title{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px}.scenario-check-section-title h3{font-size:15px}.scenario-check-section-title>span,.scenario-check-section-title>p{font-size:12px;color:var(--secondary);line-height:1.8}.scenario-check-evidence>article{padding:18px 0;border-top:1px solid var(--line);font-size:12px;line-height:1.8;min-width:0}.scenario-check-evidence>article>div:first-child{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.scenario-check-evidence dl{display:grid;margin:12px 0}.scenario-check-evidence dl>div{display:grid;grid-template-columns:78px minmax(0,1fr);gap:12px;padding:8px 0}.scenario-check-evidence dt{color:var(--secondary)}.scenario-check-evidence dd{margin:0;overflow-wrap:anywhere}.scenario-check-evidence summary{cursor:pointer;color:var(--accent)}.scenario-check-evidence pre,.scenario-check-remediation pre{max-height:340px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:12px;background:var(--surface-subtle);border-radius:6px}.scenario-check-history table{min-width:710px;font-size:12px;table-layout:fixed}.scenario-check-history :is(th,td){overflow-wrap:anywhere;vertical-align:top}.scenario-check-history th:first-child{width:25%}.scenario-check-history th:nth-child(2){width:26%}.scenario-check-history th:nth-child(3){width:23%}.scenario-check-history th:nth-child(4){width:17%}.scenario-check-history th:last-child{width:13%}.scenario-check-remediation{padding:18px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle);font-size:12px}.scenario-check-remediation h3{font-size:14px;margin-bottom:8px}.scenario-check-remediation form{display:grid;gap:14px;margin-top:16px}.scenario-check-remediation label{display:grid;gap:6px;color:var(--secondary)}.scenario-check-remediation textarea{width:100%;resize:vertical}.scenario-check-remediation input{max-width:170px}.scenario-check-remediation .field-hint{font-size:12px;line-height:1.8}.scenario-checks button.table-link{border:0;background:none;color:var(--accent);padding:0;font:inherit;font-size:12px;cursor:pointer;text-align:left}.scenario-checks .table-secondary{font-size:12px}
-@media(max-width:1399px){.scenario-findings-layout{grid-template-columns:minmax(0,1fr) 280px}.scenario-check-runbar{align-items:flex-start}.scenario-check-runbar>.scenario-check-actions{justify-content:flex-end}}
-@media(max-width:1099px){.scenario-findings-layout{grid-template-columns:minmax(0,1fr)}.scenario-finding-detail dl{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.scenario-check-result-head{align-items:flex-start}}
-@media(max-width:767px){.scenario-checks{padding:16px}.scenario-check-runbar,.scenario-check-result-head{flex-direction:column}.scenario-check-runbar>.scenario-check-actions{justify-content:flex-start}.scenario-check-counts{grid-template-columns:repeat(3,minmax(0,1fr))}.scenario-check-counts>div:last-child{grid-column:1/-1;border-left:0;border-top:1px solid var(--line)}.scenario-finding-detail dl{grid-template-columns:minmax(0,1fr)}.scenario-check-tabs{gap:18px}}
-</style>
-
-<style scoped>.scenario-remediation-target{display:flex;flex-wrap:wrap;gap:14px 24px;margin:16px 0}.scenario-remediation-target>div{display:grid;gap:5px}.scenario-remediation-target dt{color:var(--secondary)}.scenario-remediation-target dd{margin:0;overflow-wrap:anywhere}</style>
-
-<style scoped>
-.scenario-checks{background:transparent;padding:16px 0;border:0}.scenario-runtime-options>summary,.scenario-result-ledger>summary{cursor:pointer;font-size:13px;color:var(--accent);padding:12px 0}.scenario-result-ledger{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:0 18px}.scenario-result-ledger[open]{padding-bottom:18px}.scenario-runtime-options{border-bottom:1px solid var(--line)}.scenario-check-message{font-size:12px;line-height:1.7}.scenario-check-runbar{margin:10px 0 14px}
-</style>
-
-<style scoped>.scenario-checks{gap:12px;padding-top:0}.scenario-check-help>summary{cursor:pointer;color:var(--secondary);font-size:12px;min-height:28px;line-height:1.8}.scenario-check-help .scenario-check-message{margin:8px 0}.scenario-checks>.scenario-runtime-options{margin-top:0}.scenario-runtime-options>summary{padding:7px 0}.scenario-checks>.message{--notice-padding-block:10px;--notice-padding-inline:14px;font-size:var(--type-meta)}</style>
-
-<style scoped>
+.scenario-checks {
+  min-width: 0;
+  background: transparent;
+  padding: 0 0 16px;
+  border: 0;
+  display: grid;
+  gap: 14px;
+}
+.scenario-checks.is-workbench { gap: 14px; padding-top: 4px; }
+.scenario-checks > .message { --notice-padding-block: 10px; --notice-padding-inline: 14px; font-size: var(--type-meta); margin: 0; }
 .scenario-workspace-body:not(.workbench-body), div.scenario-run-notes { display: contents; }
-.scenario-checks.is-workbench { gap: 12px; padding-top: 4px; }
+.scenario-check-runbar { display: flex; justify-content: space-between; gap: 16px; align-items: center; margin: 10px 0 14px; }
+.scenario-check-runbar h2 { font-size: 16px; margin: 0 0 6px; }
+.scenario-check-runbar p { font-size: var(--type-caption); color: var(--secondary); line-height: 1.75; max-width: 65ch; margin: 0; }
+.scenario-check-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.scenario-check-actions .button { white-space: nowrap; }
+.scenario-check-message { font-size: var(--type-caption); color: var(--secondary); line-height: 1.75; max-width: 65ch; margin: 0; }
+.scenario-runtime-options { border-bottom: 1px solid var(--line); margin-top: 0; }
+.scenario-runtime-options > summary,
+.scenario-result-ledger > summary { cursor: pointer; font-size: var(--type-meta); font-weight: 600; color: var(--accent); padding: 10px 0; min-height: 40px; }
 .is-workbench .scenario-runtime-options { padding: 0 4px; border-bottom: 0; }
 .is-workbench .scenario-runtime-options > summary { min-height: 40px; padding: 8px 4px; }
 .is-workbench .scenario-runtime-options > p { margin: 8px 0 0; }
 .workbench-runtime-selected { color: var(--secondary); margin-inline-start: 8px; overflow-wrap: anywhere; }
-.is-workbench .scenario-result-ledger { padding: 0; min-width: 0; }
-.workbench-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 0 16px; flex-wrap: wrap; padding: 0 18px; border-bottom: 1px solid var(--line); }
-.workbench-view-nav { gap: 4px 20px; flex-wrap: wrap; overflow: visible; border: 0; }
-.workbench-view-nav button { min-height: 48px; font-weight: 600; }
-.workbench-view-nav button:hover, .workbench-tools button:hover { color: var(--accent); }
-.workbench-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
-.is-workbench .workbench-tools button { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; color: var(--secondary); }
+.scenario-result-ledger { background: var(--surface-solid); border: 1px solid var(--card-border); border-radius: 16px; box-shadow: var(--card-specular), var(--card-shadow); padding: 0 18px; min-width: 0; }
+.scenario-result-ledger[open] { padding-bottom: 18px; }
+.is-workbench .scenario-result-ledger { padding: 0; }
+.workbench-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.workbench-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+.is-workbench .workbench-tools button { display: inline-flex; align-items: center; gap: 5px; min-height: var(--control-height, 38px); color: var(--secondary); }
+.is-workbench .workbench-tools button:hover { color: var(--accent); }
 .is-workbench .workbench-tools [aria-pressed="true"] { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
-.is-workbench .workbench-tools button:disabled { cursor: default; opacity: .55; }
-.workbench-body { display: grid; gap: 16px; padding: 18px; min-width: 0; }
+.is-workbench .workbench-tools button:disabled { cursor: default; opacity: 0.55; }
+.workbench-body { display: grid; gap: 18px; padding: 18px; min-width: 0; }
+.scenario-check-result-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .is-workbench .scenario-check-result-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.scenario-check-result-head > div:first-child { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; font-size: var(--type-caption); }
+.scenario-check-result-head strong { overflow-wrap: anywhere; }
+.scenario-check-result-head > div > span:last-child { color: var(--secondary); }
+.scenario-check-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(200px, 1.8fr);
+  gap: 10px;
+  margin: 0;
+}
 .is-workbench .scenario-check-counts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.is-workbench .scenario-check-counts > div:last-child { grid-column: auto; border-top: 0; border-inline-start: 1px solid var(--line); }
-.is-workbench .scenario-check-counts dd { line-height: 1.25; }
+.scenario-check-counts > div {
+  position: relative;
+  overflow: hidden;
+  padding: 14px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid));
+  box-shadow: var(--card-specular), var(--card-shadow);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.scenario-check-counts > div:hover { transform: translateY(-2px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow-hover); }
+.scenario-check-counts > div:first-child {
+  background:
+    linear-gradient(90deg, var(--teal), color-mix(in srgb, var(--teal) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid));
+}
+.scenario-check-counts > div:nth-child(2) {
+  background:
+    linear-gradient(90deg, var(--state-bad), color-mix(in srgb, var(--state-bad) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid));
+}
+.scenario-check-counts > div:nth-child(3) {
+  background:
+    linear-gradient(90deg, var(--state-warn), color-mix(in srgb, var(--state-warn) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid));
+}
+.is-workbench .scenario-check-counts > div:last-child { grid-column: auto; }
+.scenario-check-counts dt { font-size: var(--type-caption); font-weight: 560; color: var(--secondary); }
+.scenario-check-counts dd { margin: 5px 0 0; font-size: var(--type-metric); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.scenario-check-counts > div:first-child dd { color: var(--teal); }
+.scenario-check-counts > div:nth-child(2) dd { color: var(--state-bad); }
+.scenario-check-counts > div:nth-child(3) dd { color: var(--state-warn); }
+.scenario-check-counts dd.scenario-check-retest { font-size: 14px; line-height: 1.55; font-weight: 620; color: var(--ink); }
+.scenario-check-projection { font-size: var(--type-caption); color: var(--secondary); line-height: 1.75; max-width: 72ch; margin: 0; }
+.scenario-check-warnings { margin: 0; padding: 12px 14px 12px 30px; border: 1px solid var(--state-warn-line); border-radius: 12px; background: var(--state-warn-bg); color: var(--state-warn); font-size: var(--type-caption); line-height: 1.75; }
+.scenario-check-exportbar { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; font-size: var(--type-caption); padding: 12px 0; border-block: 1px solid var(--line); }
+.scenario-check-exportbar > span { font-weight: 600; color: var(--secondary); }
 .is-workbench .scenario-run-notes { color: var(--secondary); font-size: var(--type-meta); }
 .is-workbench .scenario-run-notes > summary { color: var(--accent); min-height: 36px; padding: 6px 0; cursor: pointer; }
-.is-workbench .scenario-run-notes[open] > * + * { margin-top: 8px; }
+.is-workbench .scenario-run-notes[open] > * + * { margin-top: 10px; }
+.scenario-findings-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
+.scenario-findings-main { min-width: 0; }
+.scenario-findings-filter { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: var(--type-caption); color: var(--secondary); padding: 0 0 12px; }
+.scenario-findings-filter label { display: flex; align-items: center; gap: 8px; }
+.scenario-checks select,
+.scenario-checks input,
+.scenario-checks textarea { min-width: 0; max-width: 100%; }
+.scenario-findings-table { min-width: 590px; table-layout: fixed; }
+.scenario-findings-table thead th:nth-child(1) { width: 33%; }
+.scenario-findings-table thead th:nth-child(2) { width: 16%; }
+.scenario-findings-table thead th:nth-child(3) { width: 37%; }
+.scenario-findings-table thead th:nth-child(4) { width: 14%; }
+.scenario-findings-table :is(th, td) { overflow-wrap: anywhere; vertical-align: top; font-size: var(--type-caption); }
+.scenario-findings-table .selected { background: var(--accent-soft); }
+.scenario-findings-table tr.selected > th { box-shadow: inset 3px 0 var(--accent); }
+.scenario-finding-select {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 150ms var(--ease-apple);
+}
+.scenario-finding-select:hover { color: var(--accent); }
+.scenario-finding-detail {
+  position: sticky;
+  top: var(--sticky-offset, 76px);
+  max-height: calc(100dvh - var(--sticky-offset, 76px) - 24px);
+  overflow-y: auto;
+  padding: 18px 20px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 26%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  box-shadow: var(--card-specular), var(--card-shadow);
+  min-width: 0;
+  font-size: var(--type-caption);
+  line-height: 1.75;
+}
+.scenario-finding-detail h3 { font-size: 14px; margin: 0 0 10px; overflow-wrap: anywhere; }
+.scenario-finding-detail dl { display: grid; margin: 12px 0; }
+.scenario-finding-detail dl > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.scenario-finding-detail dt { color: var(--secondary); }
+.scenario-finding-detail dd { margin: 0; overflow-wrap: anywhere; }
+.scenario-finding-gaps { color: var(--state-warn); line-height: 1.75; }
+.scenario-finding-gaps h4 { font-size: var(--type-caption); margin: 12px 0 6px; }
+.scenario-finding-gaps ul { padding-left: 18px; margin: 6px 0; }
+.scenario-finding-evidence { margin-top: 14px; }
+.scenario-finding-evidence summary { color: var(--accent); cursor: pointer; min-height: 32px; transition: color 150ms var(--ease-apple); }
+.scenario-finding-evidence summary:hover { color: var(--primary); }
+.scenario-finding-evidence ul { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 12px; }
+.scenario-finding-evidence li { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.scenario-finding-evidence li span, .scenario-finding-evidence time { color: var(--secondary); }
+.scenario-finding-next { display: grid; gap: 10px; margin-top: 16px; }
+.scenario-finding-next .button { white-space: normal; }
+.scenario-finding-next p { font-size: var(--type-caption); color: var(--secondary); line-height: 1.75; margin: 0; }
+.scenario-check-section-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.scenario-check-section-title h3 { font-size: 15px; margin: 0; }
+.scenario-check-section-title > span, .scenario-check-section-title > p { font-size: var(--type-caption); color: var(--secondary); line-height: 1.75; margin: 0; }
+.scenario-check-evidence > article { padding: 18px 0; border-top: 1px solid var(--line); font-size: var(--type-caption); line-height: 1.75; min-width: 0; }
+.scenario-check-evidence > article > div:first-child { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.scenario-check-evidence dl { display: grid; margin: 12px 0; }
+.scenario-check-evidence dl > div { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 12px; padding: 8px 0; }
+.scenario-check-evidence dt { color: var(--secondary); }
+.scenario-check-evidence dd { margin: 0; overflow-wrap: anywhere; }
+.scenario-check-evidence summary { cursor: pointer; color: var(--accent); min-height: 32px; }
+.scenario-check-evidence pre,
+.scenario-check-remediation pre {
+  max-height: 340px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--type-caption);
+  padding: 12px 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.scenario-check-history table { min-width: 720px; font-size: var(--type-caption); table-layout: fixed; }
+.scenario-check-history :is(th, td) { overflow-wrap: anywhere; vertical-align: top; }
+.scenario-check-history thead th:nth-child(1) { width: 24%; }
+.scenario-check-history thead th:nth-child(2) { width: 24%; }
+.scenario-check-history thead th:nth-child(3) { width: 20%; }
+.scenario-check-history thead th:nth-child(4) { width: 19%; }
+.scenario-check-history thead th:nth-child(5) { width: 13%; }
 .workbench-history-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; color: var(--secondary); font-size: var(--type-meta); }
-.workbench-history-filter select { min-height: 40px; }
 .workbench-findings-heading, .workbench-empty h2, .is-workbench .scenario-check-section-title :is(h2, h3) { margin: 0; font-size: var(--type-section-title); }
-.workbench-empty { padding: 12px 0 18px; }
-.workbench-empty p { margin: 6px 0 0; color: var(--secondary); font-size: var(--type-meta); }
+.workbench-empty { padding: 16px 0 20px; }
+.workbench-empty p { margin: 6px 0 0; color: var(--secondary); font-size: var(--type-meta); max-width: 65ch; }
+.scenario-check-help > summary { cursor: pointer; color: var(--secondary); font-size: var(--type-caption); min-height: 32px; line-height: 1.75; }
+.scenario-check-help .scenario-check-message { margin: 8px 0; }
+.scenario-check-remediation {
+  padding: 18px 20px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 28%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  font-size: var(--type-caption);
+  max-width: 780px;
+}
+.scenario-check-remediation h3 { font-size: 14px; margin: 0 0 8px; }
+.scenario-check-remediation form { display: grid; gap: 14px; margin-top: 16px; }
+.scenario-check-remediation label { display: grid; gap: 6px; color: var(--secondary); font-weight: 600; }
+.scenario-check-remediation input { max-width: 200px; }
+.scenario-check-remediation .field-hint { font-size: var(--type-caption); line-height: 1.75; max-width: 65ch; }
+.scenario-remediation-target { display: flex; flex-wrap: wrap; gap: 14px 24px; margin: 16px 0; }
+.scenario-remediation-target > div { display: grid; gap: 5px; }
+.scenario-remediation-target dt { color: var(--secondary); }
+.scenario-remediation-target dd { margin: 0; overflow-wrap: anywhere; }
+.scenario-checks button.table-link { border: 0; background: none; color: var(--accent); padding: 0; font: inherit; font-size: var(--type-caption); cursor: pointer; text-align: left; }
+.scenario-checks .table-secondary { font-size: var(--type-caption); }
+
+@media (max-width: 1399px) {
+  .scenario-findings-layout { grid-template-columns: minmax(0, 1fr) 290px; }
+  .scenario-check-runbar { align-items: flex-start; }
+  .scenario-check-runbar > .scenario-check-actions { justify-content: flex-end; }
+}
+@media (max-width: 1099px) {
+  .scenario-findings-layout { grid-template-columns: minmax(0, 1fr); }
+  .scenario-finding-detail { position: static; max-height: none; overflow: visible; }
+  .scenario-finding-detail dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+  .scenario-check-result-head { align-items: flex-start; }
+}
+@media (max-width: 767px) {
+  .scenario-check-runbar, .scenario-check-result-head { flex-direction: column; }
+  .scenario-check-runbar > .scenario-check-actions { justify-content: flex-start; }
+  .scenario-check-counts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .scenario-check-counts > div:last-child:nth-child(4) { grid-column: 1 / -1; }
+  .scenario-finding-detail dl { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 640px) {
-  .workbench-toolbar { padding: 0 14px; }
-  .workbench-tools { flex-basis: 100%; border-top: 1px solid var(--line); }
+  .workbench-toolbar { padding: 12px 14px; }
+  .workbench-tools { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 6px; }
   .workbench-body { padding: 14px; }
   .is-workbench .scenario-check-result-head { flex-flow: row wrap; align-items: flex-start; }
   .is-workbench .scenario-check-result-head > div:first-child { flex: 1 1 210px; }
   .is-workbench .scenario-check-result-head > .scenario-check-actions { flex: none; }
   .is-workbench .scenario-check-result-head > .scenario-check-actions .button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scenario-check-counts > div:hover { transform: none; }
 }
 </style>

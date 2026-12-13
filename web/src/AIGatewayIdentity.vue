@@ -22,6 +22,8 @@ const dirty=computed(()=>JSON.stringify({draft,groups:groups.value})!==savedSnap
 const configured=computed(()=>Boolean(draft.enabled || draft.scimEnabled || draft.issuer || draft.clientId || draft.clientSecretRef))
 const bindingLocked=computed(()=>accountCount.value===null || accountCount.value>0)
 const userFiltersChanged=computed(()=>JSON.stringify(userFilters)!==JSON.stringify(appliedUserFilters.value))
+const hasUserFilter=computed(()=>Boolean(userFilters.q || userFilters.active || userFilters.group || appliedUserFilters.value.q || appliedUserFilters.value.active || appliedUserFilters.value.group))
+function resetUserFilters(){userFilters.q='';userFilters.active='';userFilters.group='';void loadUsers('',[],{q:'',active:'',group:''})}
 const appliedUserScope=computed(()=>{
   const filters=appliedUserFilters.value
   return [filters.q?'账号检索“'+filters.q+'”':'',filters.active==='true'?'已开通':filters.active==='false'?'已停用':'',filters.group?'组 externalId“'+filters.group+'”':''].filter(Boolean).join(' · ') || '全部账号'
@@ -81,36 +83,48 @@ onUnmounted(()=>{clearToken();controller.abort()})
         <div class="ai-security-body"><fieldset class="ai-security-fields" :disabled="loading || !!busy">
           <label class="ai-security-toggle"><input v-model="draft.enabled" type="checkbox">启用企业 OIDC 登录<small>关闭后将撤销本工作区联邦账号的会话和成员访问。</small></label>
           <label class="ai-security-toggle"><input v-model="draft.scimEnabled" type="checkbox">启用 SCIM 机器开通入口<small>仅控制机器同步入口；不会代替 OIDC 登录验证。</small></label>
-          <label class="field field-wide">OIDC issuer<input v-model.trim="draft.issuer" type="url" maxlength="2048" :required="configured" :readonly="bindingLocked"><small>{{ accountCount===null?'尚未成功读取联邦账号数量，暂不编辑 issuer 或 client ID；请在下方重试读取账号。':'已有联邦账号后不能更换 issuer 或 client ID，服务端会校验，避免账号重新绑定。' }}</small></label>
-          <label class="field">Client ID<input v-model.trim="draft.clientId" maxlength="255" :required="configured" :readonly="bindingLocked"></label>
-          <label class="field">客户端密钥环境引用<input v-model.trim="draft.clientSecretRef" maxlength="112" :required="configured" autocomplete="off" spellcheck="false"><small>仅填写 env:SCARLET_IDP_*；服务端从部署环境解析，管理配置不保存或回显密钥正文。</small></label>
+          <label class="field field-wide">OIDC issuer<input v-model.trim="draft.issuer" class="mono" type="url" maxlength="2048" :required="configured" :readonly="bindingLocked" spellcheck="false"><small>{{ accountCount===null?'尚未成功读取联邦账号数量，暂不编辑 issuer 或 client ID；请在下方重试读取账号。':'已有联邦账号后不能更换 issuer 或 client ID，服务端会校验，避免账号重新绑定。' }}</small></label>
+          <label class="field">Client ID<input v-model.trim="draft.clientId" class="mono" maxlength="255" :required="configured" :readonly="bindingLocked" spellcheck="false"></label>
+          <label class="field">客户端密钥环境引用<input v-model.trim="draft.clientSecretRef" class="mono" maxlength="112" :required="configured" autocomplete="off" spellcheck="false"><small>仅填写 env:SCARLET_IDP_*；服务端从部署环境解析，管理配置不保存或回显密钥正文。</small></label>
           <label class="field">默认账号角色<select v-model="draft.defaultRole"><option v-for="(label,role) in gatewayRoleLabels" :key="role" :value="role">{{ label }}</option></select><small>企业身份和 SCIM 映射不能授予负责人角色。</small></label>
-        </fieldset><h3>SCIM 组 externalId 与角色</h3><p class="table-secondary">多个组同时命中时采用经办人、复核人、查看人的优先顺序。</p>
-        <div v-for="(group,index) in groups" :key="index" class="ai-gateway-group-row"><label class="field">组 externalId（{{ index+1 }}）<input v-model.trim="group.externalId" required maxlength="255" :disabled="!!busy || loading"></label><label class="field">授权角色<select v-model="group.role" :disabled="!!busy || loading"><option v-for="(label,role) in gatewayRoleLabels" :key="role" :value="role">{{ label }}</option></select></label><button class="button button-secondary" type="button" :disabled="!!busy || loading" @click="groups.splice(index,1)":aria-label="'移除组映射 '+(group.externalId || String(index+1))">移除此组映射</button></div>
+        </fieldset>
+        <div class="identity-section-divider">
+          <h3>SCIM 组 externalId 与角色</h3>
+          <p class="table-secondary">多个组同时命中时采用经办人、复核人、查看人的优先顺序。</p>
+        </div>
+        <div v-for="(group,index) in groups" :key="index" class="ai-gateway-group-row"><label class="field">组 externalId（{{ index+1 }}）<input v-model.trim="group.externalId" class="mono" required maxlength="255" :disabled="!!busy || loading" spellcheck="false"></label><label class="field">授权角色<select v-model="group.role" :disabled="!!busy || loading"><option v-for="(label,role) in gatewayRoleLabels" :key="role" :value="role">{{ label }}</option></select></label><button class="button button-secondary" type="button" :disabled="!!busy || loading" @click="groups.splice(index,1)" :aria-label="'移除组映射 '+(group.externalId || String(index+1))">移除此组映射</button></div>
         <div class="ai-security-actions"><button class="button button-secondary" type="button" :disabled="!!busy || loading || groups.length>=64" @click="groups.push({externalId:'',role:'viewer'})">添加组映射</button><button class="button button-primary" :disabled="loading || !!busy || !dirty">{{ busy==='save'?'正在保存…':'保存身份配置' }}</button></div></div>
       </form>
       <section class="panel"><div class="ai-security-heading"><div><h2>接入地址与一次性凭证</h2><p>只允许已由 SCIM 开通且 externalId 与 OIDC sub 一致的账号，不按邮箱自动链接本地账号。</p></div></div><div class="ai-security-body">
-        <div v-for="(value,key) in addresses" :key="key" class="ai-gateway-address"><label class="field">{{ {login:'企业登录地址',callback:'固定回调地址',scim:'SCIM 服务地址'}[key] }}<input :value="value" readonly></label><button class="button button-secondary" @click="copy(value)">复制地址</button></div>
-        <p>服务端 SCIM 令牌状态：{{ identity.hasScimToken?'已设置（秘密值不回显）':'尚未设置' }}；SCIM 入口{{ identity.scimEnabled?'已启用':'未启用' }}。</p>
+        <div v-for="(value,key) in addresses" :key="key" class="ai-gateway-address"><label class="field">{{ {login:'企业登录地址',callback:'固定回调地址',scim:'SCIM 服务地址'}[key] }}<input class="mono" :value="value" readonly></label><button class="button button-secondary" @click="copy(value)">复制地址</button></div>
+        <div class="identity-scim-status">
+          <span>服务端 SCIM 令牌</span>
+          <span class="badge" :class="identity.hasScimToken ? 'status-verified' : 'status-draft'">{{ identity.hasScimToken?'已设置（秘密值不回显）':'尚未设置' }}</span>
+          <span>SCIM 入口</span>
+          <span class="badge" :class="identity.scimEnabled ? 'status-verified' : 'status-draft'">{{ identity.scimEnabled?'已启用':'未启用' }}</span>
+        </div>
         <div class="ai-security-actions"><button class="button button-secondary" :disabled="!!busy || !!token || !identity.scimEnabled || dirty" @click="issueToken">{{ busy==='token'?'正在生成…':identity.hasScimToken?'轮换 SCIM 令牌':'生成 SCIM 令牌' }}</button><span>{{ dirty?'先保存身份草稿，再生成或轮换令牌。':'轮换后旧令牌立即失效，需要更新身份提供商。' }}</span></div>
-        <div v-if="token" class="ai-security-note"><strong>新令牌仅本次响应返回</strong><p>默认遮挡，60 秒后或离开页签时清除显示，不表示令牌自动过期。</p><label class="field">SCIM Bearer 令牌<input :value="token" :type="showToken?'text':'password'" readonly autocomplete="new-password" spellcheck="false"></label><div class="ai-security-actions"><button class="button button-secondary" @click="copy(token)">复制新令牌</button><button class="button button-secondary" @click="showToken=!showToken">{{ showToken?'遮挡':'临时显示' }}</button><button class="button button-secondary" @click="clearToken">清除此页令牌</button></div></div>
+        <div v-if="token" class="ai-security-note identity-token-box"><strong>新令牌仅本次响应返回</strong><p>默认遮挡，60 秒后或离开页签时清除显示，不表示令牌自动过期。</p><label class="field">SCIM Bearer 令牌<input class="mono" :value="token" :type="showToken?'text':'password'" readonly autocomplete="new-password" spellcheck="false"></label><div class="ai-security-actions"><button class="button button-secondary" @click="copy(token)">复制新令牌</button><button class="button button-secondary" @click="showToken=!showToken">{{ showToken?'遮挡':'临时显示' }}</button><button class="button button-secondary" @click="clearToken">清除此页令牌</button></div></div>
       </div></section>
       <section class="panel identity-accounts" :aria-busy="usersLoading">
         <div class="ai-security-heading"><div><h2>实际开通的联邦账号</h2><p>来自工作区身份管理接口；开通记录不代表已完成一次真实 OIDC 登录。</p></div><button type="button" class="button button-secondary" :disabled="usersLoading" @click="loadUsers(usersCursor,[...usersPrevious])">{{ usersLoading?'正在读取账号…':'刷新本页账号' }}</button></div>
         <p v-if="usersError" class="message message-error" role="alert">{{ usersError }}{{ usersReadAt?' 下方保留上次成功读取的账号与筛选范围，本次查询未更新。':' 尚未取得账号数量与开通状态，不能视为没有账号。' }}<button type="button" class="button button-secondary" :disabled="usersLoading" @click="loadUsers(usersCursor,[...usersPrevious])">重试读取原范围</button></p>
         <form class="ai-security-filter" @submit.prevent="loadUsers('',[],{...userFilters})">
-          <label class="field">账号、名称或外部主体<input v-model.trim="userFilters.q" maxlength="120" :disabled="usersLoading"></label>
+          <label class="field">账号、名称或外部主体<input v-model.trim="userFilters.q" type="search" autocomplete="off" maxlength="120" placeholder="按账号、姓名或主体筛选" :disabled="usersLoading"></label>
           <label class="field">开通状态<select v-model="userFilters.active" :disabled="usersLoading"><option value="">全部状态</option><option value="true">已开通</option><option value="false">已停用</option></select></label>
           <label class="field">组 externalId<input v-model.trim="userFilters.group" maxlength="255" placeholder="精确匹配" :disabled="usersLoading"></label>
-          <button class="button button-primary" :disabled="usersLoading">{{ usersLoading?'读取中…':'查询账号' }}</button>
+          <div class="filter-actions">
+            <button class="button button-primary" :disabled="usersLoading">{{ usersLoading?'读取中…':'查询账号' }}</button>
+            <button v-if="hasUserFilter" type="button" class="button button-secondary" :disabled="usersLoading" @click="resetUserFilters">重置筛选</button>
+          </div>
         </form>
         <div class="ai-security-body identity-account-summary">
           <p v-if="usersLoading" role="status">正在读取账号与匹配数量，尚未更新下方范围…</p>
-          <template v-if="usersReadAt"><dl class="identity-counts"><div><dt>工作区联邦账号</dt><dd>{{ accountCount?.toLocaleString() }}</dd></div><div><dt>已应用条件匹配</dt><dd>{{ matchingCount?.toLocaleString() }}</dd></div><div><dt>本页账号</dt><dd>{{ users.length.toLocaleString() }}</dd></div></dl><p class="table-secondary">已应用范围：{{ appliedUserScope }}。读取于 <time :datetime="usersReadAt" :title="usersReadAt">{{ formatDate(usersReadAt,true) }}</time>；每页读取时的开通状态分别核对。</p></template>
+          <template v-if="usersReadAt"><dl class="identity-counts"><div class="glass-spotlight"><dt>工作区联邦账号</dt><dd>{{ accountCount != null ? accountCount.toLocaleString('zh-CN') : '—' }}</dd></div><div class="glass-spotlight"><dt>已应用条件匹配</dt><dd>{{ matchingCount != null ? matchingCount.toLocaleString('zh-CN') : '—' }}</dd></div><div class="glass-spotlight"><dt>本页账号</dt><dd>{{ users.length.toLocaleString('zh-CN') }}</dd></div></dl><p class="table-secondary">已应用范围：{{ appliedUserScope }}。读取于 <time :datetime="usersReadAt" :title="usersReadAt">{{ formatDate(usersReadAt,true) }}</time>；每页读取时的开通状态分别核对。</p></template>
           <p v-else-if="!usersLoading" class="table-secondary">账号数量与开通状态尚未读取。请重试，不能用未知状态代替 0 个账号。</p>
           <p v-if="userFiltersChanged" class="identity-filter-draft table-secondary">上方筛选尚未应用；列表、分页与匹配数量仍采用上次成功读取的范围。</p>
         </div>
-        <div v-if="users.length" class="table-scroll" role="region" aria-label="联邦账号状态" tabindex="0"><table class="data-table identity-account-table"><thead><tr><th scope="col">账号</th><th scope="col">外部主体</th><th scope="col">状态与角色</th><th scope="col">组声明</th><th scope="col" class="table-date">更新时间</th></tr></thead><tbody><tr v-for="user in users" :key="user.id"><th scope="row">{{ user.displayName || user.userName }}<span class="table-secondary">{{ user.userName }}</span></th><td><code>{{ user.externalId }}</code></td><td><span class="badge" :class="user.active?'status-verified':'status-draft'">{{ user.active?'已开通':'已停用' }}</span><span class="table-secondary">{{ gatewayRoleLabels[user.role as keyof typeof gatewayRoleLabels] || user.role || '无当前授权' }}</span></td><td><details v-if="user.groups.length"><summary>核对 {{ user.groups.length }} 个组</summary><ul class="identity-group-list"><li v-for="group in user.groups" :key="group"><code>{{ group }}</code></li></ul></details><span v-else>无组声明</span></td><td class="table-date"><time :datetime="user.updatedAt" :title="user.updatedAt">{{ formatDate(user.updatedAt) }}</time></td></tr></tbody></table></div>
+        <div v-if="users.length" class="table-scroll" role="region" aria-label="联邦账号状态" tabindex="0"><table class="data-table identity-account-table"><thead><tr><th scope="col">账号</th><th scope="col">外部主体</th><th scope="col">状态与角色</th><th scope="col">组声明</th><th scope="col" class="table-date">更新时间</th></tr></thead><tbody><tr v-for="user in users" :key="user.id"><th scope="row">{{ user.displayName || user.userName }}<span class="table-secondary">{{ user.userName }}</span></th><td><code>{{ user.externalId }}</code></td><td><span class="badge" :class="user.active?'status-verified':'status-draft'">{{ user.active?'已开通':'已停用' }}</span><span class="table-secondary">{{ gatewayRoleLabels[user.role as keyof typeof gatewayRoleLabels] || user.role || '无当前授权' }}</span></td><td><details v-if="user.groups.length"><summary>核对 {{ user.groups.length.toLocaleString('zh-CN') }} 个组</summary><ul class="identity-group-list"><li v-for="group in user.groups" :key="group"><code>{{ group }}</code></li></ul></details><span v-else>无组声明</span></td><td class="table-date"><time :datetime="user.updatedAt" :title="user.updatedAt">{{ formatDate(user.updatedAt) }}</time></td></tr></tbody></table></div>
         <p v-else-if="usersReadAt && !usersError && !usersLoading" class="empty-state">已应用条件没有匹配的联邦账号。</p>
         <PaginationBar v-if="usersReadAt" label="企业身份分页"
   :previous-disabled="usersLoading || !usersPrevious.length" :next-disabled="usersLoading || !usersHasMore || !usersNext"
@@ -129,25 +143,88 @@ onUnmounted(()=>{clearToken();controller.abort()})
 .identity-accounts .message button {margin:8px 0 0;display:block}
 .identity-account-summary {display:grid;gap:14px}
 .identity-account-summary p {margin:0}
-.identity-counts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin:0}
-.identity-counts > div {display:flex;flex-direction:column;gap:6px;min-width:0}
-.identity-counts dt {color:var(--secondary);font-size:var(--type-meta);overflow-wrap:anywhere}
-.identity-counts dd {margin:auto 0 0;font-size:var(--type-metric);font-weight:650;line-height:1.2;letter-spacing:-.02em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.identity-filter-draft {padding:10px 12px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:4px}
-.identity-account-table {min-width:880px;table-layout:fixed}
-.identity-account-table th:first-child {width:24%}
-.identity-account-table th:nth-child(2) {width:25%}
-.identity-account-table th:nth-child(3) {width:16%}
-.identity-account-table th:nth-child(4) {width:18%}
-.identity-account-table th:last-child {width:17%}
-.identity-account-table :is(td,th) {overflow-wrap:anywhere}
-.identity-account-table code {white-space:pre-wrap}
-.identity-account-table summary {color:var(--accent);cursor:pointer}
-.identity-group-list {margin:6px 0 0;padding-left:18px;line-height:1.8}
-.identity-group-list li+li {margin-top:6px}
+.identity-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.identity-counts > div {
+  --id-tone: var(--accent);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--id-tone) 78%, transparent), transparent 76%) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
+    radial-gradient(ellipse 84% 72% at 100% 0%, color-mix(in srgb, var(--id-tone) 12%, transparent), transparent 66%),
+    var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.identity-counts > div:hover {
+  transform: translateY(-2px);
+  border-color: var(--spot-border);
+  box-shadow: var(--card-specular), var(--card-shadow-hover);
+}
+.identity-counts > div:nth-child(2) { --id-tone: var(--teal); }
+.identity-counts > div:nth-child(3) { --id-tone: var(--violet); }
+.identity-counts dt { color: var(--secondary); font-size: var(--type-meta); overflow-wrap: anywhere; }
+.identity-counts dd { margin: auto 0 0; font-size: var(--type-metric); font-weight: 650; line-height: 1.2; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.identity-filter-draft {
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--state-warn-bg) 56%, var(--surface-solid));
+  border: 1px solid var(--state-warn-line);
+  border-radius: 12px;
+  color: var(--state-warn);
+}
+.identity-account-table { min-width: 880px; table-layout: fixed; }
+.identity-account-table th:first-child { width: 24%; }
+.identity-account-table th:nth-child(2) { width: 22%; }
+.identity-account-table th:nth-child(3) { width: 16%; }
+.identity-account-table th:nth-child(4) { width: 18%; }
+.identity-account-table th:last-child { width: 20%; }
+.identity-account-table :is(td, th) { overflow-wrap: anywhere; }
+.identity-account-table code { white-space: pre-wrap; }
+.identity-account-table summary { color: var(--accent); font-weight: 600; cursor: pointer; transition: color 150ms var(--ease-apple); }
+.identity-account-table summary:hover { color: var(--accent-hover); }
+.identity-section-divider {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.identity-section-divider h3 { margin: 0 0 4px; }
+.identity-section-divider p { margin: 0; }
+.identity-scim-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 14px 0 4px;
+  padding: 12px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  color: var(--secondary);
+  font-size: var(--type-meta);
+}
+.identity-token-box {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--state-warn-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--state-warn-bg) 52%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+}
+.identity-group-list { margin: 6px 0 0; padding-left: 18px; line-height: 1.8; }
+.identity-group-list li + li { margin-top: 6px; }
 @media (max-width: 650px) {
   .ai-gateway-group-row > .button,
   .ai-gateway-address > .button { justify-self: start; }
 }
-@media(max-width:480px){.identity-counts{gap:12px}.identity-accounts .message{margin:16px}}
+@media (max-width: 520px) {
+  .identity-counts { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .identity-accounts .message { margin: 14px; }
+}
 </style>

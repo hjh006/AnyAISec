@@ -4,6 +4,7 @@ import { ApiError, describeError, formatDate, request, workspacePath, type Works
 import Icon from './Icon.vue'
 import { useScenarioContext, withAIWorkflow } from './scenario-context'
 import { operationsSeverityLabels } from './security-operations'
+import { useAnimatedNumber } from './useVisualEffects'
 
 interface Exposure {
   advisory: string
@@ -104,6 +105,15 @@ const eventsHref = computed(() => selected.value
   ? href(withAIWorkflow(`operations?tab=events&sourceId=${selected.value.sourceId}`, 'security'))
   : href(withAIWorkflow('operations?tab=events', 'security')))
 
+const totalNodes = computed(() => data.value?.items.length ?? 0)
+const healthyNodes = computed(() => (data.value?.items ?? []).filter(node => isFresh(node) && node.fleet.status === 'healthy').length)
+const attentionNodes = computed(() => Math.max(0, totalNodes.value - healthyNodes.value))
+const freshLoadedShields = computed(() => (data.value?.items ?? []).reduce((sum, node) => sum + (isFresh(node) ? node.fleet.loaded : 0), 0))
+const animatedTotalNodes = useAnimatedNumber(totalNodes)
+const animatedHealthyNodes = useAnimatedNumber(healthyNodes)
+const animatedAttentionNodes = useAnimatedNumber(attentionNodes)
+const animatedLoadedShields = useAnimatedNumber(freshLoadedShields)
+
 async function load() {
   loading.value = true
   try {
@@ -135,7 +145,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="section-stack host-protection">
-    <header class="page-header ai-section-masthead host-protection-hero">
+    <header class="page-header host-protection-hero">
       <div>
         <h1>Linux 主机防护</h1>
         <p>核对 Linux 节点状态、TPM 证明时效和临时防护覆盖。</p>
@@ -148,15 +158,54 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <section v-if="data" class="host-kpi-strip" aria-label="Linux 节点防护态势">
+      <div class="host-kpi-card glass-spotlight" data-tone="blue">
+        <span class="host-kpi-label"><i aria-hidden="true"></i>纳管节点快照</span>
+        <strong>{{ animatedTotalNodes.toLocaleString('zh-CN') }}</strong>
+        <small>{{ data.hasMore ? '当前展示最近 100 个来源' : '当前授权工作区已上报节点' }}</small>
+      </div>
+      <div class="host-kpi-card glass-spotlight" data-tone="good">
+        <span class="host-kpi-label"><i aria-hidden="true"></i>上游判定健康</span>
+        <strong>{{ animatedHealthyNodes.toLocaleString('zh-CN') }}</strong>
+        <small>10 分钟新鲜窗口内健康节点</small>
+      </div>
+      <div class="host-kpi-card glass-spotlight" :data-tone="attentionNodes > 0 ? 'warn' : 'slate'">
+        <span class="host-kpi-label"><i aria-hidden="true"></i>待更新 / 异常</span>
+        <strong>{{ animatedAttentionNodes.toLocaleString('zh-CN') }}</strong>
+        <small>证据超时、已撤销或检查异常</small>
+      </div>
+      <div class="host-kpi-card glass-spotlight" data-tone="teal">
+        <span class="host-kpi-label"><i aria-hidden="true"></i>新鲜节点防护数</span>
+        <strong>{{ animatedLoadedShields.toLocaleString('zh-CN') }}</strong>
+        <small>新鲜快照累计已报送临时防护</small>
+      </div>
+    </section>
+
     <details class="panel host-protection-tools">
-      <summary>接入工具</summary>
+      <summary>接入工具与校验清单</summary>
       <div class="host-protection-tools-body">
         <p>连接器和运行脚本随接入包提供。获准的 Linux 节点负责执行临时防护。</p>
         <div class="host-protection-tools-links">
-          <a class="table-link" href="/downloads/scarlet-host-protection-linux-amd64.tar.gz" download>下载 Linux x86-64 接入包</a>
-          <a class="table-link" href="/downloads/scarlet-host-protection-linux-arm64.tar.gz" download>下载 Linux ARM64 接入包</a>
-          <a class="table-link" href="/downloads/scarlet-host-protection-sha256.txt" download>SHA-256 校验清单</a>
-          <a class="table-link" href="/downloads/host-protection.md" download>Linux 主机防护接入说明</a>
+          <a class="host-dl-card glass-spotlight" href="/downloads/scarlet-host-protection-linux-amd64.tar.gz" download>
+            <span class="host-dl-tag">x86-64</span>
+            <strong>Linux AMD64 接入包</strong>
+            <small><Icon name="download" />tar.gz 安装归档</small>
+          </a>
+          <a class="host-dl-card glass-spotlight" href="/downloads/scarlet-host-protection-linux-arm64.tar.gz" download>
+            <span class="host-dl-tag">ARM64</span>
+            <strong>Linux ARM64 接入包</strong>
+            <small><Icon name="download" />tar.gz 安装归档</small>
+          </a>
+          <a class="host-dl-card glass-spotlight" href="/downloads/scarlet-host-protection-sha256.txt" download>
+            <span class="host-dl-tag">SHA-256</span>
+            <strong>完整性校验清单</strong>
+            <small><Icon name="download" />离线核验摘要</small>
+          </a>
+          <a class="host-dl-card glass-spotlight" href="/downloads/host-protection.md" download>
+            <span class="host-dl-tag">DOCS</span>
+            <strong>主机防护接入说明</strong>
+            <small><Icon name="download" />部署与 TPM 校验指南</small>
+          </a>
         </div>
       </div>
     </details>
@@ -171,13 +220,13 @@ onBeforeUnmount(() => {
           <p>客户侧防护系统提供健康判定与密钥登记状态，赤翎接收快照并检查时效。</p>
         </div>
       </div>
-      <div v-if="data.items.length" class="table-scroll" tabindex="0" role="region" aria-labelledby="host-protection-nodes">
-        <table class="data-table host-protection-table">
+      <div v-if="data.items.length" class="table-scroll" tabindex="0" role="region" aria-label="主机节点明细表">
+        <table class="data-table host-protection-table host-nodes-table">
           <thead>
-            <tr><th scope="col">节点来源</th><th scope="col">节点状态</th><th scope="col">上游密钥登记</th><th scope="col">已报送防护数</th><th scope="col">上游最近收到证明</th></tr>
+            <tr><th scope="col">节点来源</th><th scope="col">节点状态</th><th scope="col">上游密钥登记</th><th scope="col" class="table-number">已报送防护数</th><th scope="col" class="table-date">上游最近收到证明</th></tr>
           </thead>
           <tbody>
-            <tr v-for="node in data.items" :key="node.sourceId" :class="{ 'host-protection-selected': selected?.sourceId === node.sourceId }">
+            <tr v-for="node in data.items" :key="node.sourceId" :aria-selected="selected?.sourceId === node.sourceId" :class="{ 'host-protection-selected': selected?.sourceId === node.sourceId }">
               <th scope="row">
                 <button class="host-protection-node" type="button" :aria-pressed="selected?.sourceId === node.sourceId" aria-controls="host-protection-detail" @click="selectedSource = node.sourceId">{{ node.source }}</button>
                 <span class="table-secondary">
@@ -187,8 +236,8 @@ onBeforeUnmount(() => {
               </th>
               <td><span class="badge" :class="status(node).tone">{{ status(node).label }}</span></td>
               <td><span class="badge" :class="node.fleet.trust === 'enrolled' ? 'status-draft' : 'status-needs_work'">{{ node.fleet.trust === 'enrolled' ? '上游已登记' : '上游未登记' }}</span></td>
-              <td class="table-number">{{ node.fleet.loaded }} <span v-if="!isFresh(node)" class="table-secondary">历史记录</span></td>
-              <td><time :datetime="node.fleet.lastSeen">{{ formatDate(node.fleet.lastSeen, true) }}</time></td>
+              <td class="table-number">{{ node.fleet.loaded.toLocaleString('zh-CN') }}<span v-if="!isFresh(node)" class="table-secondary">历史记录</span></td>
+              <td class="table-date"><time :datetime="node.fleet.lastSeen">{{ formatDate(node.fleet.lastSeen, true) }}</time></td>
             </tr>
           </tbody>
         </table>
@@ -226,8 +275,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="findings.length && !isFresh(selected)" class="host-protection-note table-secondary">下方防护状态来自历史快照，当前覆盖待核实。</p>
-        <div v-if="findings.length" class="table-scroll" tabindex="0" role="region" aria-labelledby="host-protection-exposure">
-          <table class="data-table host-protection-table">
+        <div v-if="findings.length" class="table-scroll" tabindex="0" role="region" aria-label="主机暴露情况明细表">
+          <table class="data-table host-protection-table host-exposure-table">
             <thead><tr><th scope="col">漏洞公告</th><th scope="col">临时防护状态</th><th scope="col">防护包与关联</th><th scope="col">节点已执行 / 发布记录</th></tr></thead>
             <tbody>
               <tr v-for="(item, index) in findings" :key="`${item.advisory}/${item.source}/${index}`">
@@ -259,20 +308,140 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .host-protection > .page-header { margin-block-end: 0; }
+.host-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.host-kpi-card {
+  --kpi-accent: var(--accent);
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 16px 18px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--kpi-accent) 78%, transparent), transparent 76%) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
+    radial-gradient(ellipse 85% 75% at 0% 0%, color-mix(in srgb, var(--kpi-accent) 14%, transparent), transparent 68%),
+    var(--surface-solid);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
+}
+.host-kpi-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--kpi-accent) 44%, var(--card-border));
+  box-shadow: var(--card-specular), var(--card-shadow-hover);
+}
+.host-kpi-card[data-tone="good"] { --kpi-accent: var(--state-good); }
+.host-kpi-card[data-tone="warn"] { --kpi-accent: var(--state-warn); }
+.host-kpi-card[data-tone="teal"] { --kpi-accent: var(--teal); }
+.host-kpi-card[data-tone="slate"] { --kpi-accent: var(--secondary); }
+.host-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--secondary);
+}
+.host-kpi-label i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--kpi-accent);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--kpi-accent) 68%, transparent);
+}
+.host-kpi-card strong {
+  font-size: clamp(24px, 2vw, 30px);
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.18;
+}
+.host-kpi-card small {
+  color: var(--secondary);
+  font-size: 12px;
+}
 .host-protection-tools summary {
-  min-height: 44px;
+  min-height: 46px;
   padding: var(--card-block) var(--card-inline);
   cursor: pointer;
   font-weight: 650;
+  transition: color 150ms var(--ease-apple);
 }
+.host-protection-tools summary:hover { color: var(--accent); }
+.host-protection-tools[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .host-protection-tools-body { padding: 0 var(--card-inline) var(--card-block); }
-.host-protection-tools-body p { margin: 0; color: var(--secondary); }
-.host-protection-tools-links { display: flex; flex-wrap: wrap; gap: 0 16px; }
-.host-protection-tools-links a { display: inline-flex; align-items: center; min-height: 44px; }
-.host-protection-table { min-width: 660px; table-layout: fixed; }
+.host-protection-tools-body p { margin: 0 0 14px; color: var(--secondary); font-size: 13px; }
+.host-protection-tools-links {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.host-dl-card {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 6px;
+  padding: 14px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+  color: var(--ink);
+  text-decoration: none;
+  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), background-color 180ms var(--ease-apple);
+}
+.host-dl-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--spot-border);
+  background: color-mix(in srgb, var(--accent-soft) 56%, var(--surface-solid));
+}
+.host-dl-tag {
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent);
+  font-family: var(--font-apple-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.host-dl-card strong {
+  font-size: 13.5px;
+  font-weight: 640;
+  line-height: 1.4;
+}
+.host-dl-card small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.host-dl-card small :deep(.icon) {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+.host-protection-table { min-width: 860px; table-layout: fixed; }
 .host-protection-table :is(th, td) { overflow-wrap: anywhere; vertical-align: top; }
-.host-protection-table th:first-child { width: 25%; }
+.host-nodes-table th:first-child { width: 26%; }
+.host-nodes-table th:nth-child(2) { width: 17%; }
+.host-nodes-table th:nth-child(3) { width: 17%; }
+.host-nodes-table th:nth-child(4) { width: 18%; }
+.host-nodes-table th:last-child { width: 22%; }
+.host-exposure-table th:first-child { width: 24%; }
+.host-exposure-table th:nth-child(2) { width: 18%; }
+.host-exposure-table th:nth-child(3) { width: 24%; }
+.host-exposure-table th:last-child { width: 34%; }
 .host-protection-selected { background: var(--accent-soft); }
+.host-protection-selected > th { box-shadow: inset 3px 0 var(--accent); }
 .host-protection-node {
   display: inline-block;
   max-width: 100%;
@@ -290,13 +459,26 @@ onBeforeUnmount(() => {
 .host-protection-node:is(:hover, [aria-pressed='true']) { text-decoration: underline; text-underline-offset: .22em; }
 .host-protection-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 14px 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px;
   margin: 0;
-  padding: 0 var(--card-inline) var(--card-block);
+  padding: 16px var(--card-inline) var(--card-block);
 }
-.host-protection-facts dt { color: var(--secondary); font-size: var(--type-meta); }
-.host-protection-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.host-protection-facts > div {
+  padding: 13px 15px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface-solid));
+  box-shadow: var(--card-specular);
+}
+.host-protection-facts dt { color: var(--secondary); font-size: 12px; font-weight: 560; }
+.host-protection-facts dd { margin: 5px 0 0; font-weight: 620; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .host-protection-digest { grid-column: 1 / -1; }
 .host-protection-note { margin: 0; padding: var(--card-block) var(--card-inline); }
+@media (max-width: 1080px) {
+  .host-kpi-strip, .host-protection-tools-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .host-kpi-strip, .host-protection-tools-links { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

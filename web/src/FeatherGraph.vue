@@ -54,17 +54,26 @@ watch(() => props.graph, () => { reset(); hoveredId.value = ''; focusedId.value 
   <div class="feather-graph" :class="{ compact }" :aria-busy="loading">
     <svg v-if="layout.nodes.length" class="feather-canvas" viewBox="0 0 1040 620" role="group" aria-label="有来源依据的数据关系图，可选择节点或使用右下角缩放控件" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp">
       <defs>
-        <marker :id="id + '-arrow'" markerWidth="6" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0 0 6 3 0 6" fill="none" stroke="currentColor" /></marker>
+        <marker :id="id + '-arrow'" markerWidth="6" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0 0 6 3 0 6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" /></marker>
       </defs>
       <g :transform="`translate(${520 + pan.x} ${310 + pan.y}) scale(${zoom}) translate(-520 -310)`">
         <text v-if="layout.disconnected" x="70" y="508" class="feather-detached-label">{{ layout.disconnected }} 个节点尚无已验证的关联</text>
-        <path v-for="item in layout.edges" :key="item.edge.id" :d="item.path" class="feather-edge" :class="{ shaft: item.shaft, subdued: selected && item.edge.from !== selected && item.edge.to !== selected, declared: ['catalog', 'declared', 'database_type'].includes(item.edge.relation) }" :data-relation="item.edge.relation" :marker-end="`url(#${id}-arrow)`"><title>{{ dataFlowRelationLabels[item.edge.relation] }} · {{ item.edge.evidence?.length || 0 }}项来源记录</title></path>
-        <g v-for="item in layout.nodes" :key="item.node.id" data-graph-node class="feather-node" :data-kind="item.node.kind" :class="{ selected: selected === item.node.id, neighbor: adjacent.has(item.node.id), shaft: item.shaft, subdued: selected && selected !== item.node.id && !adjacent.has(item.node.id) }" :transform="`translate(${item.x} ${item.y})`" tabindex="0" role="button" :aria-label="`${item.node.label}，${dataFlowNodeLabels[item.node.kind]}，查看依据`" :aria-pressed="selected === item.node.id" @mouseenter="hoveredId = item.node.id" @mouseleave="hoveredId = ''" @focus="focusedId = item.node.id" @blur="focusedId = ''" @click.stop="choose(item.node)" @keydown.enter.prevent="emit('select', item.node)" @keydown.space.prevent="emit('select', item.node)">
+        <path v-for="item in layout.edges" :key="item.edge.id" :d="item.path" class="feather-edge" :class="{ shaft: item.shaft, active: Boolean(selected && (item.edge.from === selected || item.edge.to === selected)), subdued: Boolean(selected && item.edge.from !== selected && item.edge.to !== selected), declared: ['catalog', 'declared', 'database_type'].includes(item.edge.relation) }" :data-relation="item.edge.relation" :marker-end="`url(#${id}-arrow)`"><title>{{ dataFlowRelationLabels[item.edge.relation] }} · {{ item.edge.evidence?.length || 0 }}项来源记录</title></path>
+        <path
+          v-for="item in layout.edges.filter(e => !['catalog', 'declared', 'database_type'].includes(e.edge.relation) && (e.shaft || (selected && (e.edge.from === selected || e.edge.to === selected))) && (!selected || e.edge.from === selected || e.edge.to === selected))"
+          :key="item.edge.id + '-pulse'"
+          :d="item.path"
+          class="feather-edge-pulse"
+          aria-hidden="true"
+        />
+        <g v-for="item in layout.nodes" :key="item.node.id" data-graph-node class="feather-node" :data-kind="item.node.kind" :class="{ selected: selected === item.node.id, neighbor: adjacent.has(item.node.id), shaft: item.shaft, subdued: Boolean(selected && selected !== item.node.id && !adjacent.has(item.node.id)) }" :transform="`translate(${item.x} ${item.y})`" tabindex="0" role="button" :aria-label="`${item.node.label}，${dataFlowNodeLabels[item.node.kind]}，查看依据`" :aria-pressed="selected === item.node.id" @mouseenter="hoveredId = item.node.id" @mouseleave="hoveredId = ''" @focus="focusedId = item.node.id" @blur="focusedId = ''" @click.stop="choose(item.node)" @keydown.enter.prevent="emit('select', item.node)" @keydown.space.prevent="emit('select', item.node)">
           <title>{{ item.node.label }} · {{ dataFlowNodeLabels[item.node.kind] }}</title>
-          <circle class="feather-halo" :r="item.shaft ? 12 : 8" /><circle class="feather-point" :r="item.shaft ? 5 : 3.5" />
+          <circle class="feather-aura" :r="item.shaft ? 20 : 15" />
+          <circle class="feather-halo" :r="item.shaft ? 12 : 8.5" />
+          <circle class="feather-point" :r="item.shaft ? 5.2 : 3.6" />
           <g v-if="visibleLabels.has(item.node.id)" class="feather-label" :class="{ secondary: !item.shaft }" :transform="`translate(0 ${labelOffset(item)})`">
-            <rect :x="-labelWidth(item.node) / 2" y="-4" :width="labelWidth(item.node)" height="25" rx="5" />
-            <text y="13" text-anchor="middle">{{ label(item.node) }}</text>
+            <rect :x="-labelWidth(item.node) / 2" y="-4" :width="labelWidth(item.node)" height="25" rx="12.5" />
+            <text y="12.5" text-anchor="middle">{{ label(item.node) }}</text>
           </g>
         </g>
       </g>
@@ -77,8 +86,13 @@ watch(() => props.graph, () => { reset(); hoveredId.value = ''; focusedId.value 
 </template>
 
 <style scoped>
+@keyframes feather-pulse-flow {
+  from { stroke-dashoffset: 64; }
+  to { stroke-dashoffset: 0; }
+}
+
 .feather-graph {
-  --graph-grid: color-mix(in srgb, var(--line) 56%, transparent);
+  --graph-grid: color-mix(in srgb, var(--line) 46%, transparent);
   --graph-actual: var(--accent);
   --graph-declared: var(--secondary);
   position: relative;
@@ -88,47 +102,149 @@ watch(() => props.graph, () => { reset(); hoveredId.value = ''; focusedId.value 
   isolation: isolate;
   border-radius: 0 0 var(--radius) var(--radius);
   background:
-    radial-gradient(ellipse at 57% 43%, var(--accent-soft), transparent 66%),
+    radial-gradient(ellipse 64% 56% at 54% 42%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 68%),
+    radial-gradient(ellipse 46% 44% at 82% 24%, color-mix(in srgb, var(--violet) 10%, transparent), transparent 64%),
     linear-gradient(var(--graph-grid) 1px, transparent 1px) center / 32px 32px,
     linear-gradient(90deg, var(--graph-grid) 1px, transparent 1px) center / 32px 32px,
-    var(--surface);
+    var(--surface-solid);
   color: var(--ink);
 }
 .feather-graph.compact, .compact .feather-canvas { min-height: 390px; }
 .feather-canvas { display: block; width: 100%; height: 100%; min-height: 480px; max-height: 630px; touch-action: none; cursor: grab; }
 .compact .feather-canvas { max-height: 530px; }
 .feather-canvas:active { cursor: grabbing; }
-.feather-edge { fill: none; stroke: var(--graph-actual); stroke-width: 1.25; color: var(--graph-actual); transition: stroke 150ms; }
-.feather-edge.shaft { stroke-width: 2.4; filter: drop-shadow(0 1px 3px color-mix(in srgb, var(--accent) 40%, transparent)); }
-.feather-edge.declared { stroke-width: 1; stroke-dasharray: 4 4; stroke: var(--graph-declared); color: var(--graph-declared); }
+.feather-edge { fill: none; stroke: color-mix(in srgb, var(--graph-actual) 72%, transparent); stroke-width: 1.35; color: var(--graph-actual); transition: stroke 180ms var(--ease-apple), opacity 180ms var(--ease-apple); }
+.feather-edge.shaft, .feather-edge.active { stroke: var(--graph-actual); stroke-width: 2.35; filter: drop-shadow(0 1px 4px color-mix(in srgb, var(--accent) 44%, transparent)); }
+.feather-edge.declared { stroke-width: 1.1; stroke-dasharray: 4 5; stroke: var(--graph-declared); color: var(--graph-declared); }
+.feather-edge-pulse {
+  fill: none;
+  stroke: color-mix(in srgb, #ffffff 68%, var(--teal));
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 10 54;
+  opacity: 0.78;
+  pointer-events: none;
+  animation: feather-pulse-flow 2.8s linear infinite;
+}
 .feather-node { --graph-node-ink: var(--graph-actual); color: var(--graph-node-ink); cursor: pointer; outline: none; }
 .feather-node[data-kind="table"], .feather-node[data-kind="database_type"] { --graph-node-ink: var(--violet); }
 .feather-node[data-kind="api"] { --graph-node-ink: var(--teal); }
 .feather-node[data-kind="subject"] { --graph-node-ink: var(--secondary); }
-.feather-halo { fill: var(--surface); stroke: currentColor; stroke-width: 1.5; }
+.feather-aura {
+  fill: color-mix(in srgb, currentColor 14%, transparent);
+  opacity: 0;
+  transition: opacity 200ms var(--ease-apple);
+  pointer-events: none;
+}
+.feather-node:is(.selected, .neighbor, :hover, :focus-visible) .feather-aura { opacity: 1; }
+@keyframes feather-node-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.9; }
+  50% { transform: scale(1.18); opacity: 0.48; }
+}
+.feather-node.selected .feather-aura {
+  fill: color-mix(in srgb, currentColor 24%, transparent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: feather-node-pulse 2.6s ease-in-out infinite;
+}
+.feather-halo { fill: var(--surface-solid); stroke: currentColor; stroke-width: 1.65; transition: stroke-width 180ms var(--ease-apple), fill 180ms var(--ease-apple); }
 .feather-point { fill: currentColor; }
-.feather-node.subdued { color: var(--graph-declared); }
+.feather-node.subdued { color: var(--graph-declared); opacity: 0.56; }
 .feather-detached-label { font-size: 12px; fill: var(--secondary); }
 .feather-node.selected .feather-halo { stroke-width: 3; fill: var(--accent-soft); }
 .feather-node:focus-visible .feather-halo { stroke: var(--focus); stroke-width: 3; }
-.feather-label rect { fill: var(--surface); stroke: var(--graph-node-ink); stroke-width: 1; }
+.feather-label rect {
+  fill: color-mix(in srgb, var(--surface-solid) 94%, var(--accent-soft));
+  stroke: color-mix(in srgb, var(--graph-node-ink) 56%, var(--line));
+  stroke-width: 1;
+  filter: drop-shadow(0 3px 8px rgba(0, 4, 14, 0.22));
+  transition: fill 160ms var(--ease-apple), stroke 160ms var(--ease-apple);
+}
 .feather-label text { fill: var(--ink); font-family: inherit; font-size: 12px; font-weight: 600; pointer-events: none; }
-.feather-label.secondary text { font-weight: 400; }
-.feather-node.selected .feather-label rect, .feather-node:hover .feather-label rect { fill: var(--accent-soft); }
-.feather-node:focus-visible .feather-label rect { stroke: var(--focus); }
-.feather-edge.subdued { stroke: var(--line); color: var(--line); }
-.feather-scope { position: absolute; bottom: 15px; left: 18px; right: 88px; display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; font-size: 12px; color: var(--ink); pointer-events: none; }
-.feather-key { display: inline-flex; align-items: center; gap: 5px; }
-.feather-key::before { content: ''; width: 19px; border-top: 2px solid var(--graph-actual); }
-.feather-key.declared::before { border-top: 1px dashed var(--graph-declared); }
-.feather-tools { position: absolute; right: 18px; bottom: 34px; display: grid; width: 45px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }
-.feather-tools button { min-height: 44px; border: 0; background: transparent; color: var(--ink); font-size: 18px; cursor: pointer; }
-.feather-tools button:last-child { font-size: 12px; }
-.feather-tools button:hover:not(:disabled) { background: var(--accent-soft); }
-.feather-tools button:disabled { color: var(--secondary); cursor: default; opacity: .6; }
-.feather-tools output { text-align: center; padding: 4px 0; border-block: 1px solid var(--line); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--secondary); }
+.feather-label.secondary text { font-weight: 500; }
+.feather-node.selected .feather-label rect, .feather-node:hover .feather-label rect {
+  fill: color-mix(in srgb, var(--accent-soft) 88%, var(--surface-solid));
+  stroke: var(--graph-node-ink);
+}
+.feather-node:focus-visible .feather-label rect { stroke: var(--focus); stroke-width: 1.5; }
+.feather-edge.subdued { stroke: var(--line); color: var(--line); opacity: 0.52; }
+.feather-scope {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  max-width: calc(100% - 96px);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 7px 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(170%);
+  -webkit-backdrop-filter: blur(14px) saturate(170%);
+  box-shadow: var(--card-specular), var(--card-shadow);
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--ink);
+  pointer-events: none;
+}
+.feather-key { display: inline-flex; align-items: center; gap: 6px; }
+.feather-key::before { content: ''; width: 18px; border-top: 2.5px solid var(--graph-actual); border-radius: 999px; }
+.feather-key.declared::before { border-top: 1.5px dashed var(--graph-declared); }
+.feather-tools {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: grid;
+  width: 52px;
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-solid) 84%, transparent);
+  backdrop-filter: blur(16px) saturate(175%);
+  -webkit-backdrop-filter: blur(16px) saturate(175%);
+  box-shadow: var(--card-specular), var(--card-shadow);
+}
+.feather-tools button {
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-apple), color 150ms var(--ease-apple);
+}
+.feather-tools button:last-child { font-size: 12px; border-top: 1px solid var(--line); }
+.feather-tools button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.feather-tools button:disabled { color: var(--secondary); cursor: default; opacity: .5; }
+.feather-tools output {
+  text-align: center;
+  padding: 5px 0;
+  border-block: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary);
+}
 .feather-empty { display: grid; place-content: center; text-align: center; min-height: 480px; padding: 35px; }
 .feather-empty strong { font-size: 17px; color: var(--ink); }
 .feather-empty p { font-size: 12px; max-width: 44ch; color: var(--secondary); margin-top: 12px; }
-@media (prefers-reduced-motion: reduce) { .feather-edge { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .feather-edge, .feather-aura, .feather-halo, .feather-label rect { transition: none; }
+  .feather-edge-pulse, .feather-node.selected .feather-aura { animation: none; }
+  .feather-edge-pulse { display: none; }
+}
+</style>
+
+<style>
+:root[data-theme="light"] .feather-graph .feather-edge-pulse {
+  stroke: color-mix(in srgb, var(--primary) 78%, #ffffff);
+  opacity: 0.65;
+}
+
+:root[data-theme="light"] .feather-graph .feather-label rect {
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.1));
+}
 </style>

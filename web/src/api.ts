@@ -68,7 +68,7 @@ export interface ImportRun {
 }
 
 export interface ImportManifest {
-  version: 1
+  version: 2
   provider: 'postgresql' | 'openmetadata'
   source: string
   batchId: string
@@ -130,44 +130,75 @@ export function retryAfterSeconds(value: string | null, now = Date.now()): numbe
   return Number.isFinite(seconds) && seconds >= 0 ? Math.min(86400, Math.ceil(seconds)) : undefined
 }
 
+let inFlightRequests = 0
+const activityListeners = new Set<(count: number) => void>()
+
+export function onNetworkActivity(listener: (count: number) => void): () => void {
+  activityListeners.add(listener)
+  listener(inFlightRequests)
+  return () => { activityListeners.delete(listener) }
+}
+
+function trackActivity(delta: 1 | -1) {
+  inFlightRequests = Math.max(0, inFlightRequests + delta)
+  for (const listener of activityListeners) {
+    try { listener(inFlightRequests) } catch { /* Listener errors must never affect API calls. */ }
+  }
+}
+
 export async function request<T>(path: string, options: RequestInit = {}, onHeaders?: (headers: Headers) => void): Promise<T> {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'application/json')
   if (options.body !== undefined) headers.set('Content-Type', 'application/json')
   const deadline = AbortSignal.timeout(45000)
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
-  const response = await fetch(path, { ...options, headers, signal, credentials: 'same-origin' })
+  trackActivity(1)
+  try {
+    const response = await fetch(path, { ...options, headers, signal, credentials: 'same-origin' })
 
-  if (response.status === 204) return undefined as T
-  const body = await response.json().catch(() => null)
-  if (!response.ok) {
-    const message = typeof body?.error === 'string' ? body.error.slice(0, 300) : ''
-    throw new ApiError(response.status, message, retryAfterSeconds(response.headers.get('Retry-After')), body)
+    if (response.status === 204) return undefined as T
+    const body = await response.json().catch(() => null)
+    if (!response.ok) {
+      const message = typeof body?.error === 'string' ? body.error.slice(0, 300) : ''
+      throw new ApiError(response.status, message, retryAfterSeconds(response.headers.get('Retry-After')), body)
+    }
+    if (body === null) throw new Error('服务返回的响应格式无效。')
+    onHeaders?.(response.headers)
+    return body as T
+  } finally {
+    trackActivity(-1)
   }
-  if (body === null) throw new Error('服务返回的响应格式无效。')
-  onHeaders?.(response.headers)
-  return body as T
 }
 
 export async function downloadFile(path: string, filename: string, signal: AbortSignal) {
-  const response = await fetch(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]), credentials: 'same-origin' })
-  if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    throw new ApiError(response.status, typeof body?.error === 'string' ? body.error.slice(0, 300) : '', retryAfterSeconds(response.headers.get('Retry-After')))
+  trackActivity(1)
+  try {
+    const response = await fetch(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]), credentials: 'same-origin' })
+    if (!response.ok) {
+      const body = await response.json().catch(() => null)
+      throw new ApiError(response.status, typeof body?.error === 'string' ? body.error.slice(0, 300) : '', retryAfterSeconds(response.headers.get('Retry-After')))
+    }
+    const blob = await response.blob()
+    if (signal.aborted) return
+    const fileUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = fileUrl
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000)
+  } finally {
+    trackActivity(-1)
   }
-  const blob = await response.blob()
-  if (signal.aborted) return
-  const fileUrl = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = fileUrl
-  link.download = filename
-  document.body.append(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000)
 }
 
+// Only author-controlled, actionable validation messages may be rendered directly.
+// Native errors (including JSON syntax errors) can contain fragments of a file.
+export class InputError extends Error {}
+
 export function describeError(error: unknown) {
+  if (error instanceof InputError) return error.message
   if (error instanceof ApiError) {
     if (error.status === 401) return '登录已失效，请重新登录。'
     if (error.status === 403) return '当前账号无权执行此操作。'
@@ -191,18 +222,18 @@ export const roleLabels: Record<string, string> = {
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
-  dateStyle: 'medium',
-  timeStyle: 'short',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   hour12: false,
 })
 
 const preciseDateFormat = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'medium', hour12: false,
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 })
 
 export function formatDate(value: string, precise = false) {
   const date = new Date(value)
-  return Number.isNaN(date.valueOf()) ? '—' : (precise ? preciseDateFormat : dateFormat).format(date)
+  return Number.isNaN(date.valueOf()) ? '—' : (precise ? preciseDateFormat : dateFormat).format(date).replaceAll('/', '-')
 }
 
 export function providerLabel(provider: string): string {
