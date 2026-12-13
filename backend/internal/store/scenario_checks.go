@@ -31,9 +31,7 @@ type scenarioPostgresSource struct {
 	Scope           OperationsScope    `json:"scope"`
 }
 
-func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int64) (*scenarioPostgresSource, error) {
-	var p scenarioPostgresSource
-	e := tx.QueryRow(ctx, `SELECT r.id,i.asset_id,i.job_id,r.run_id,r.observed_at,i.inspection,i.classification,i.source_revision,mp.revision,j.source,mp.host,mp.port,mp.database_name,mp.schemas,
+const scenarioPostgresSourceSQL = `SELECT r.id,i.asset_id,i.job_id,r.run_id,r.observed_at,i.inspection,i.classification,i.source_revision,mp.revision,j.source,mp.host,mp.port,mp.database_name,mp.schemas,
  COALESCE(j.revoked_at IS NULL AND mp.enabled AND r.status='success' AND r.id=(SELECT max(id) FROM plume.automation_runs WHERE job_id=j.id)
  AND i.source_revision=mp.revision AND (i.source_host,i.source_port,i.source_database)=(mp.host,mp.port,mp.database_name)
  AND a.source_provider='postgresql' AND a.source=j.source AND a.source_ref=i.inspection->>'sourceRef'
@@ -41,7 +39,15 @@ func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int6
  AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=j.workspace_id AND m.user_id=j.actor_id AND m.role IN ('owner','operator')),false)
  FROM plume.postgres_asset_inspections i JOIN plume.assets a ON a.id=i.asset_id AND a.workspace_id=$1
  JOIN plume.automation_jobs j ON j.id=i.job_id AND j.workspace_id=a.workspace_id
- JOIN plume.managed_postgres_jobs mp ON mp.job_id=j.id JOIN plume.automation_runs r ON r.id=i.automation_run_id AND r.job_id=j.id WHERE i.asset_id=$2`, ws, assetID).Scan(&p.ObservationID, &p.Inspection.AssetID, &p.Inspection.JobID, &p.Inspection.RunID, &p.Inspection.ObservedAt, &p.Inspection.Table, &p.Inspection.Classification, &p.SourceRevision, &p.CurrentRevision, &p.Scope.Source, &p.Scope.Host, &p.Scope.Port, &p.Scope.Database, &p.Scope.Schemas, &p.Current)
+ JOIN plume.managed_postgres_jobs mp ON mp.job_id=j.id JOIN plume.automation_runs r ON r.id=i.automation_run_id AND r.job_id=j.id`
+
+func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int64) (*scenarioPostgresSource, error) {
+	return scanScenarioPostgresSource(tx.QueryRow(ctx, scenarioPostgresSourceSQL+` WHERE i.asset_id=$2`, ws, assetID))
+}
+
+func scanScenarioPostgresSource(row pgx.Row) (*scenarioPostgresSource, error) {
+	var p scenarioPostgresSource
+	e := row.Scan(&p.ObservationID, &p.Inspection.AssetID, &p.Inspection.JobID, &p.Inspection.RunID, &p.Inspection.ObservedAt, &p.Inspection.Table, &p.Inspection.Classification, &p.SourceRevision, &p.CurrentRevision, &p.Scope.Source, &p.Scope.Host, &p.Scope.Port, &p.Scope.Database, &p.Scope.Schemas, &p.Current)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -52,6 +58,7 @@ func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int6
 	p.Complete = p.Current && p.Inspection.Table.MetadataStatus == "complete" && len(p.Inspection.Table.Warnings) == 0
 	return &p, nil
 }
+
 func scenarioCheckBasis(ctx context.Context, tx pgx.Tx, code string) (ScenarioCheckBasis, error) {
 	var b ScenarioCheckBasis
 	e := tx.QueryRow(ctx, `SELECT title,citation,source_url FROM plume.requirements WHERE code=$1`, code).Scan(&b.Title, &b.Clause, &b.URL)

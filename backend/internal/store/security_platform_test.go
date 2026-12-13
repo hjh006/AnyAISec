@@ -12,7 +12,7 @@ import (
 
 func TestSecurityPostureRequiresCurrentPermissionAndReviewedClassification(t *testing.T) {
 	asset := Asset{ID: 1, Name: "Customers", Category: "sensitive_personal", BusinessLevel: "confidential", OwnerTeam: "IT"}
-	classification := &ScenarioClassification{Usable: true}
+	classification := true
 	pg := &scenarioPostgresSource{Current: true, Complete: true, Inspection: PostgresInspection{ObservedAt: time.Now(), Table: collector.PostgreSQLTable{PublicSchemaUsage: true, PublicSelect: true}}}
 	find := func(items []SecurityPostureFinding, code string) *SecurityPostureFinding {
 		for i := range items {
@@ -32,7 +32,7 @@ func TestSecurityPostureRequiresCurrentPermissionAndReviewedClassification(t *te
 		t.Fatalf("stale source used as current exposure: %+v", items)
 	}
 	pg.Current = true
-	classification.Usable = false
+	classification = false
 	items = securityPostureFindings(asset, classification, pg)
 	if f := find(items, "public_select"); f == nil || f.Severity != "medium" {
 		t.Fatalf("unconfirmed classification raised severity: %+v", items)

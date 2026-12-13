@@ -64,6 +64,62 @@ func decodeSecurityPostureCursor(raw, scope string) (securityPostureCursor, erro
 	return c, nil
 }
 
+// Overview, exports, snapshots and pages share the same evidence checks. Only
+// load the classification decision and stream each inspection once per page.
+func readSecurityPostureFindings(ctx context.Context, tx pgx.Tx, ws int64, assets []Asset) (map[int64][]SecurityPostureFinding, error) {
+	findings := make(map[int64][]SecurityPostureFinding, len(assets))
+	if len(assets) == 0 {
+		return findings, nil
+	}
+	ids := make([]int64, len(assets))
+	positions := make(map[int64]int, len(assets))
+	for i, a := range assets {
+		ids[i], positions[a.ID] = a.ID, i
+	}
+
+	// Match scenarioClassification. Candidates and publication details do
+	// not confer manual approval, so they do not need to be materialized.
+	rows, err := tx.Query(ctx, classificationWorkbenchCTE+`
+		SELECT a.id FROM workbench a
+		WHERE a.id=ANY($2) AND a.classification_origin='manual' AND a.classification_revision>0
+		  AND a.category<>'unknown' AND a.business_level<>'unknown'
+		  AND NOT a.needs_review AND a.source_verified AND `+currentManualClassification, ws, ids)
+	if err != nil {
+		return nil, err
+	}
+	reviewed, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	usable := make(map[int64]bool, len(reviewed))
+	for _, id := range reviewed {
+		usable[id] = true
+	}
+
+	rows, err = tx.Query(ctx, scenarioPostgresSourceSQL+` WHERE i.asset_id=ANY($2)`, ws, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		p, err := scanScenarioPostgresSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		id := p.Inspection.AssetID
+		findings[id] = securityPostureFindings(assets[positions[id]], usable[id], p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, a := range assets {
+		if _, ok := findings[a.ID]; !ok {
+			findings[a.ID] = securityPostureFindings(a, usable[a.ID], nil)
+		}
+	}
+	return findings, nil
+}
+
 // A cursor freezes the admitted asset ID range. Each page reads current source
 // facts in its own repeatable-read transaction; it is not a cross-page snapshot.
 func (s *Store) SecurityPosturePage(ctx context.Context, ws, actor int64, filter SecurityPostureFilter, cursor string, limit int) (SecurityPosturePage, error) {
@@ -114,16 +170,12 @@ func (s *Store) SecurityPosturePage(ctx context.Context, ws, actor int64, filter
 		if out.HasMore {
 			assets = assets[:limit]
 		}
+		byAsset, err := readSecurityPostureFindings(ctx, tx, ws, assets)
+		if err != nil {
+			return err
+		}
 		for _, a := range assets {
-			classification, err := scenarioClassification(ctx, tx, ws, a.ID)
-			if err != nil {
-				return err
-			}
-			permissions, err := readScenarioPostgresSource(ctx, tx, ws, a.ID)
-			if err != nil {
-				return err
-			}
-			findings := securityPostureFindings(a, classification, permissions)
+			findings := byAsset[a.ID]
 			out.Assets = append(out.Assets, SecurityPostureAsset{ID: a.ID, Name: a.Name, SourceRef: a.SourceRef, FindingCount: len(findings)})
 			for _, finding := range findings {
 				if (filter.Severity == "" || finding.Severity == filter.Severity) && (filter.Code == "" || finding.Code == filter.Code) {

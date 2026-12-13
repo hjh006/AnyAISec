@@ -99,6 +99,11 @@ func postgresAssessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID, assetI
 	}, nil
 }
 
+// The discovery run must still cover the same registered asset, source and scope.
+const catalogSourceVerified = `COALESCE(` + catalogCurrent + ` AND ce.system=ds.system AND ce.database_name=ds.database_name AND ce.source=ds.source
+ AND a.source_provider='discovery:'||ds.provider AND a.source=ce.source AND a.source_ref=ce.source_ref
+,false)`
+
 func catalogAssessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID, assetID int64) ([]AssessmentFact, error) {
 	var entry CatalogEntry
 	var sourceID, runID, sourceRevision *int64
@@ -108,9 +113,7 @@ func catalogAssessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID, assetID
 	err := tx.QueryRow(ctx, `SELECT ce.id,ce.kind,ce.source,ce.source_ref,ce.source_id,ce.run_id,ce.source_revision,
  ce.system,ce.database_name,ce.schema_name,ce.table_name,ce.field_name,ce.metadata,ce.confirmed_metadata,ce.conflicts,
  ce.revision,ce.observed_at,COALESCE(ds.provider,''),COALESCE(dr.coverage,'{}'),
- COALESCE(`+catalogCurrent+` AND ce.system=ds.system AND ce.database_name=ds.database_name AND ce.source=ds.source
- AND a.source_provider='discovery:'||ds.provider AND a.source=ce.source AND a.source_ref=ce.source_ref
-,false)
+ `+catalogSourceVerified+`
  FROM plume.catalog_entries ce JOIN plume.assets a ON a.id=ce.asset_id AND a.workspace_id=ce.workspace_id
  LEFT JOIN plume.discovery_sources ds ON ds.id=ce.source_id AND ds.workspace_id=ce.workspace_id
  LEFT JOIN plume.discovery_runs dr ON dr.id=ce.run_id AND dr.workspace_id=ce.workspace_id

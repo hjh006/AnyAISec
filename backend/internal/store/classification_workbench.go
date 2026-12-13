@@ -167,6 +167,7 @@ var classificationWorkbenchCTE = `WITH RECURSIVE taxonomy_tree AS (
  SELECT a.*,
  CASE WHEN ce.id IS NULL THEN NULL ELSE jsonb_build_object('kind',ce.kind,'source',ce.source,'sourceRef',ce.source_ref,'system',ce.system,'database',ce.database_name,'schema',ce.schema_name,'table',ce.table_name,'field',ce.field_name,'current',COALESCE(` + classificationCatalogCurrent + `,ce.source_id IS NULL),'observedAt',ce.observed_at,'sourceId',ce.source_id,'runId',ce.run_id) END AS catalog,
  COALESCE(ce.kind,'asset') AS catalog_kind,
+ ce.source_id IS NULL OR ` + catalogSourceVerified + ` AS source_verified,
  ce.source_id IS NOT NULL AND NOT COALESCE(` + classificationCatalogCurrent + `,false) AS catalog_unsafe,
  a.classification_taxonomy IS NOT NULL AND (tt.id IS NULL OR NOT tt.enabled OR a.classification_taxonomy IS DISTINCT FROM jsonb_build_object('id',tt.id,'name',tt.name,'path',tt.path,'revision',tt.revision,'signature',tt.signature)) AS taxonomy_stale,
  COALESCE((pi.classification IS NOT NULL AND (

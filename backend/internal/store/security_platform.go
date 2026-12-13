@@ -110,12 +110,12 @@ func securityPlatformMember(ctx context.Context, tx pgx.Tx, ws, actor int64, wri
 	return nil
 }
 
-func securityPostureFindings(asset Asset, classification *ScenarioClassification, pg *scenarioPostgresSource) []SecurityPostureFinding {
+func securityPostureFindings(asset Asset, classified bool, pg *scenarioPostgresSource) []SecurityPostureFinding {
 	out := []SecurityPostureFinding{}
 	add := func(code, severity, title, detail, state string, observed *time.Time) {
 		out = append(out, SecurityPostureFinding{Key: fmt.Sprintf("asset:%d/%s", asset.ID, code), AssetID: asset.ID, AssetName: asset.Name, Code: code, Severity: severity, Title: title, Detail: detail, SourceRef: asset.SourceRef, ObservedAt: observed, EvidenceState: state})
 	}
-	if classification == nil || !classification.Usable {
+	if !classified {
 		add("classification_review", "medium", "数据分类需要确认", "候选识别、历史登记或已变化来源尚未形成当前可采用分类；请在分类工作台复核。", "needs_verification", nil)
 	}
 	if strings.TrimSpace(asset.OwnerTeam) == "" {
@@ -136,7 +136,7 @@ func securityPostureFindings(asset Asset, classification *ScenarioClassification
 	public := table.PublicSchemaUsage && (table.PublicSelect || len(table.PublicSelectColumns) > 0)
 	if public {
 		severity := "medium"
-		if classification != nil && classification.Usable && (asset.Category == "personal" || asset.Category == "sensitive_personal" || asset.BusinessLevel == "confidential") {
+		if classified && (asset.Category == "personal" || asset.Category == "sensitive_personal" || asset.BusinessLevel == "confidential") {
 			severity = "high"
 		}
 		add("public_select", severity, "PUBLIC具备读取条件", "当前来源观察到PUBLIC schema使用权与表级或列级SELECT。此结果表示数据库授权暴露，不证明互联网可达或已经发生数据外发。", "observed", &observed)
@@ -214,16 +214,12 @@ func readSecurityPlatform(ctx context.Context, tx pgx.Tx, ws int64) (SecurityPla
 		assets = assets[:securityPlatformAssetLimit]
 		out.Coverage = append(out.Coverage, "本次DSPM采用按资产ID排序的前250项；其余资产未被本次检查覆盖。")
 	}
+	byAsset, err := readSecurityPostureFindings(ctx, tx, ws, assets)
+	if err != nil {
+		return out, err
+	}
 	for _, a := range assets {
-		c, e := scenarioClassification(ctx, tx, ws, a.ID)
-		if e != nil {
-			return out, e
-		}
-		p, e := readScenarioPostgresSource(ctx, tx, ws, a.ID)
-		if e != nil {
-			return out, e
-		}
-		out.Findings = append(out.Findings, securityPostureFindings(a, c, p)...)
+		out.Findings = append(out.Findings, byAsset[a.ID]...)
 	}
 	slices.SortStableFunc(out.Findings, func(a, b SecurityPostureFinding) int {
 		rank := func(s string) int {

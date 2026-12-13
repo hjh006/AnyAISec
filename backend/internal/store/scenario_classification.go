@@ -34,6 +34,15 @@ func scenarioClassificationLabel(value string) string {
 	return value
 }
 
+// A revision alone does not prove the currently selected values were reviewed.
+const currentManualClassification = `EXISTS (
+ SELECT 1 FROM plume.asset_classification_history h
+ WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.id
+ AND h.revision=a.classification_revision AND h.origin='manual'
+ AND (h.category,h.business_level,h.statutory_category,h.basis)=(a.category,a.business_level,a.statutory_category,a.classification_basis)
+ AND h.standard_reference IS NOT DISTINCT FROM a.classification_standard
+ AND h.taxonomy_reference IS NOT DISTINCT FROM a.classification_taxonomy)`
+
 func scenarioClassification(ctx context.Context, tx pgx.Tx, ws, assetID int64) (*ScenarioClassification, error) {
 	items, e := readClassificationWorkbenchItems(ctx, tx, ws, []int64{assetID})
 	if e != nil {
@@ -46,7 +55,7 @@ func scenarioClassification(ctx context.Context, tx pgx.Tx, ws, assetID int64) (
 	out := &ScenarioClassification{Item: item, Trust: "unconfirmed", Warnings: []string{}}
 	if item.Origin == "manual" && item.Revision > 0 {
 		var current bool
-		e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.asset_classification_history h JOIN plume.assets a ON a.id=h.asset_id AND a.workspace_id=h.workspace_id WHERE a.workspace_id=$1 AND a.id=$2 AND h.revision=a.classification_revision AND h.origin='manual' AND (h.category,h.business_level,h.statutory_category,h.basis)=(a.category,a.business_level,a.statutory_category,a.classification_basis) AND h.standard_reference IS NOT DISTINCT FROM a.classification_standard AND h.taxonomy_reference IS NOT DISTINCT FROM a.classification_taxonomy)`, ws, assetID).Scan(&current)
+		e = tx.QueryRow(ctx, `SELECT `+currentManualClassification+` FROM plume.assets a WHERE a.workspace_id=$1 AND a.id=$2`, ws, assetID).Scan(&current)
 		if e != nil {
 			return nil, e
 		}
