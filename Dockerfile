@@ -27,8 +27,11 @@ RUN go build -trimpath -o /out/scarlet-server ./cmd/server \
     && go build -trimpath -o /out/scarlet-application-agent ./cmd/application-agent \
     && go build -trimpath -o /out/scarlet-control-agent ./cmd/control-agent \
     && go build -trimpath -o /out/scarlet-event-bridge ./cmd/event-bridge
+RUN go build -trimpath -o /out/scarlet-result-projector ./cmd/result-projector \
+    && go build -trimpath -o /out/scarlet-collector ./cmd/collector
 RUN go build -trimpath -o /out/scarlet-data-transfer-guard ./cmd/data-transfer-guard
 RUN go build -trimpath -o /out/scarlet-ai-security-agent ./cmd/ai-security-agent
+RUN go build -trimpath -o /out/scarlet-ai-agent-inventory ./cmd/ai-agent-inventory
 RUN go build -trimpath -o /out/scarlet-ai-security-receipts ./cmd/ai-security-receipts
 RUN go build -trimpath -o /out/scarlet-ai-document-file-source ./cmd/ai-document-file-source
 RUN go build -trimpath -o /out/scarlet-media-inspector ./cmd/media-inspector

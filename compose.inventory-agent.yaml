@@ -1,0 +1,34 @@
+# Run with compose.local.yaml after preparing the existing local sample.
+# The app itself is not connected to the sample's network.
+services:
+  inventory-agent:
+    image: scarlet-plume-local:dev
+    entrypoint: ["scarlet-agent"]
+    command:
+      - -local-docker
+      - -provider
+      - postgresql
+      - -schema
+      - inventory
+      - -source
+      - ${SCARLET_SAMPLE_INVENTORY_SOURCE:?Use the source code from the transfer preview}
+      - -interval
+      - ${SCARLET_SAMPLE_INVENTORY_INTERVAL:-15m}
+    environment:
+      SCARLET_AGENT_URL: http://app:8080
+      SCARLET_AGENT_TOKEN: ${SCARLET_SAMPLE_INVENTORY_TOKEN:?Use the task credential prepared on the node}
+      SCARLET_CATALOG_KEY_HEX: ${SCARLET_SAMPLE_INVENTORY_CATALOG_KEY_HEX:?Use an independent 32-byte hex catalog key}
+      SCARLET_PG_DSN: postgresql://sample_reader:${SCARLET_SAMPLE_READER_PASSWORD:?Use the existing URL-safe reader password}@sample-db:5432/scarlet_sample?sslmode=disable
+    networks: [default, inventory-sample]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app:
+        condition: service_healthy
+
+networks:
+  inventory-sample:
+    external: true
+    name: scarlet-plume-local_sample

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 
 private let files = FileManager.default
 private let home = files.homeDirectoryForCurrentUser
@@ -67,10 +68,21 @@ struct DiscoverySummary: Codable {
         let status: String
     }
 
+    let version: Int?
     let tools: [String]
     let skills: [Skill]
     let processScan: String
     let skillScans: [Scan]
+
+    var resultOnly: DiscoverySummary? {
+        let coverage = ["complete", "partial", "unavailable"]
+        guard version == 1, tools.count <= toolLabels.count, skills.count <= 256, skillScans.count <= runtimeLabels.count,
+              coverage.contains(processScan), tools.allSatisfy({ toolLabels[$0] != nil }),
+              skillScans.allSatisfy({ runtimeLabels[$0.runtime] != nil && coverage.contains($0.status) }),
+              skills.allSatisfy({ runtimeLabels[$0.runtime] != nil && $0.name.utf8.count == 38 &&
+                  $0.name.range(of: "^skill-[0-9a-f]{32}$", options: .regularExpression) != nil }) else { return nil }
+        return self
+    }
 }
 
 func activeProfile() -> URL? {
@@ -135,7 +147,9 @@ func lastStatus() -> CollectionStatus? {
           attributes[.type] as? FileAttributeType == .typeRegular,
           let size = attributes[.size] as? NSNumber, size.intValue <= 65_536,
           let data = try? Data(contentsOf: statusFile) else { return nil }
-    return try? JSONDecoder().decode(CollectionStatus.self, from: data)
+    guard let stored = try? JSONDecoder().decode(CollectionStatus.self, from: data) else { return nil }
+    return CollectionStatus(attempt: stored.attempt, success: stored.success, sourceId: stored.sourceId,
+                            failed: stored.failed, summary: stored.summary?.resultOnly)
 }
 
 func runCollector(_ url: URL) throws {
@@ -165,7 +179,7 @@ func runCollector(_ url: URL) throws {
     let failed = task.terminationStatus != 0
     let previous = lastStatus().flatMap { $0.sourceId == profile.sourceId ? $0 : nil }
     let now = Date()
-    let summary = failed ? previous?.summary : try? JSONDecoder().decode(DiscoverySummary.self, from: data)
+    let summary = failed ? previous?.summary : (try? JSONDecoder().decode(DiscoverySummary.self, from: data))?.resultOnly
     let result = CollectionStatus(attempt: now, success: failed ? previous?.success : now,
                                   sourceId: profile.sourceId, failed: failed, summary: summary)
     try JSONEncoder().encode(result).write(to: statusFile, options: .atomic)
@@ -243,54 +257,281 @@ private struct ConsolePalette {
         dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    var paper: NSColor { color(0xeef4fc, 0x0a1423) }
-    var surface: NSColor { color(0xfbfdff, 0x101d30) }
-    var detail: NSColor { color(0xf3f7fd, 0x142641) }
-    var line: NSColor { color(0xcbd9eb, 0x2b415b) }
-    var masthead: NSColor { color(0xdeebfa, 0x0b203a) }
-    var accent: NSColor { color(0x285dc1, 0x77b7ff) }
-    var ink: NSColor { color(0x14223b, 0xe9f2ff) }
-    var secondary: NSColor { color(0x3d5378, 0xb4c7e1) }
-    var good: NSColor { color(0x0b6558, 0x83e3c6) }
-    var warning: NSColor { color(0x89461b, 0xffcb8f) }
+    var paper: NSColor { color(0xf2f5fa, 0x060911) }
+    var surface: NSColor { color(0xffffff, 0x0f1624, lightAlpha: 0.88, darkAlpha: 0.84) }
+    var surfaceSolid: NSColor { color(0xffffff, 0x0f1624) }
+    var detail: NSColor { color(0xf5f8fd, 0x090f1c) }
+    var line: NSColor { color(0x0f2244, 0x94aed6, lightAlpha: 0.12, darkAlpha: 0.18) }
+    var lineHover: NSColor { color(0x0071e3, 0x64b5ff, lightAlpha: 0.34, darkAlpha: 0.42) }
+    var specular: NSColor { color(0xffffff, 0xffffff, lightAlpha: 0.92, darkAlpha: 0.14) }
+    var mastheadStart: NSColor { color(0xffffff, 0x111a2c, lightAlpha: 0.96, darkAlpha: 0.92) }
+    var mastheadEnd: NSColor { color(0xeaf2ff, 0x0b1a34, lightAlpha: 0.92, darkAlpha: 0.86) }
+    var accent: NSColor { color(0x0071e3, 0x64b5ff) }
+    var primary: NSColor { color(0x0071e3, 0x0a84ff) }
+    var teal: NSColor { color(0x0284c7, 0x5ac8fa) }
+    var violet: NSColor { color(0x7c3aed, 0xbf9aff) }
+    var ink: NSColor { color(0x0f172a, 0xf5f7fc) }
+    var secondary: NSColor { color(0x4e5f7a, 0x98a9c4) }
+    var good: NSColor { color(0x057a55, 0x34d399) }
+    var goodSoft: NSColor { color(0x10b981, 0x10b981, lightAlpha: 0.12, darkAlpha: 0.18) }
+    var warning: NSColor { color(0x92400e, 0xfbbf24) }
+    var warningSoft: NSColor { color(0xf59e0b, 0xf59e0b, lightAlpha: 0.14, darkAlpha: 0.18) }
+    var accentSoft: NSColor { color(0x0071e3, 0x0a84ff, lightAlpha: 0.11, darkAlpha: 0.18) }
+    var neutralSoft: NSColor { color(0x0f2244, 0x94aed6, lightAlpha: 0.06, darkAlpha: 0.12) }
 
-    private func color(_ light: UInt32, _ darkValue: UInt32) -> NSColor {
+    private func color(_ light: UInt32, _ darkValue: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> NSColor {
         let value = dark ? darkValue : light
         return NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
-                       blue: CGFloat(value & 255) / 255, alpha: 1)
+                       blue: CGFloat(value & 255) / 255, alpha: dark ? darkAlpha : lightAlpha)
+    }
+}
+
+private enum StatusTone {
+    case good, scanning, warning, idle
+}
+
+private func makeSymbolView(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .semibold) -> NSImageView {
+    let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+    let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+    let view = NSImageView()
+    view.image = image
+    view.symbolConfiguration = config
+    view.imageScaling = .scaleProportionallyDown
+    return view
+}
+
+private final class SecurityRadarBadge: NSView {
+    private let outerRing = CAShapeLayer()
+    private let innerRing = CAShapeLayer()
+    private let sweepLayer = CAShapeLayer()
+    private let glowLayer = CALayer()
+    private let iconView = makeSymbolView("shield.lefthalf.filled.badge.checkmark", pointSize: 22, weight: .medium)
+    private var tone: StatusTone = .idle
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 66),
+            heightAnchor.constraint(equalToConstant: 66),
+        ])
+
+        glowLayer.cornerRadius = 33
+        layer?.addSublayer(glowLayer)
+
+        outerRing.fillColor = NSColor.clear.cgColor
+        outerRing.lineWidth = 1.25
+        outerRing.lineDashPattern = [3, 4]
+        layer?.addSublayer(outerRing)
+
+        innerRing.fillColor = NSColor.clear.cgColor
+        innerRing.lineWidth = 1.2
+        layer?.addSublayer(innerRing)
+
+        sweepLayer.fillColor = NSColor.clear.cgColor
+        sweepLayer.lineWidth = 2.2
+        sweepLayer.lineCap = .round
+        layer?.addSublayer(sweepLayer)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        applyAppearance()
+        updateMotion()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(tone: StatusTone) {
+        self.tone = tone
+        let symbolName = switch tone {
+        case .good: "checkmark.shield.fill"
+        case .scanning: "shield.lefthalf.filled"
+        case .warning: "exclamationmark.shield.fill"
+        case .idle: "shield"
+        }
+        let config = NSImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        applyAppearance()
+        updateMotion()
+    }
+
+    override func layout() {
+        super.layout()
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glowLayer.frame = bounds.insetBy(dx: 8, dy: 8)
+        glowLayer.cornerRadius = glowLayer.bounds.width / 2
+
+        outerRing.frame = bounds
+        outerRing.path = CGPath(ellipseIn: bounds.insetBy(dx: 3, dy: 3), transform: nil)
+
+        innerRing.frame = bounds
+        innerRing.path = CGPath(ellipseIn: bounds.insetBy(dx: 12, dy: 12), transform: nil)
+
+        sweepLayer.frame = bounds
+        let arc = CGMutablePath()
+        arc.addArc(center: center, radius: bounds.width / 2 - 3, startAngle: 0, endAngle: .pi * 0.55, clockwise: false)
+        sweepLayer.path = arc
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let palette = ConsolePalette(effectiveAppearance)
+        let accentColor: NSColor = switch tone {
+        case .good: palette.good
+        case .scanning: palette.teal
+        case .warning: palette.warning
+        case .idle: palette.accent
+        }
+        glowLayer.backgroundColor = accentColor.withAlphaComponent(palette.dark ? 0.16 : 0.11).cgColor
+        outerRing.strokeColor = accentColor.withAlphaComponent(palette.dark ? 0.45 : 0.36).cgColor
+        innerRing.strokeColor = accentColor.withAlphaComponent(palette.dark ? 0.32 : 0.25).cgColor
+        sweepLayer.strokeColor = accentColor.withAlphaComponent(tone == .scanning ? 0.95 : 0.72).cgColor
+        iconView.contentTintColor = accentColor
+    }
+
+    private func updateMotion() {
+        sweepLayer.removeAnimation(forKey: "radar-rotate")
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+        anim.fromValue = 0
+        anim.toValue = -CGFloat.pi * 2
+        anim.duration = tone == .scanning ? 1.4 : 7.5
+        anim.repeatCount = .infinity
+        sweepLayer.add(anim, forKey: "radar-rotate")
+    }
+}
+
+private final class StatusPillView: NSView {
+    private let dot = CALayer()
+    private let label = NSTextField(labelWithString: "")
+    private var tone: StatusTone = .idle
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+
+        let dotHost = NSView()
+        dotHost.wantsLayer = true
+        dotHost.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dotHost.widthAnchor.constraint(equalToConstant: 8),
+            dotHost.heightAnchor.constraint(equalToConstant: 8),
+        ])
+        dot.frame = CGRect(x: 0, y: 0, width: 8, height: 8)
+        dot.cornerRadius = 4
+        dotHost.layer?.addSublayer(dot)
+
+        label.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        label.lineBreakMode = .byTruncatingTail
+
+        let row = NSStackView(views: [dotHost, label])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 11)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(text: String, tone: StatusTone) {
+        label.stringValue = text
+        self.tone = tone
+        applyAppearance()
+        dot.removeAnimation(forKey: "pulse")
+        if tone == .scanning, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0
+            pulse.toValue = 0.28
+            pulse.duration = 0.75
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            dot.add(pulse, forKey: "pulse")
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let palette = ConsolePalette(effectiveAppearance)
+        let (fg, bg): (NSColor, NSColor) = switch tone {
+        case .good: (palette.good, palette.goodSoft)
+        case .scanning: (palette.teal, palette.accentSoft)
+        case .warning: (palette.warning, palette.warningSoft)
+        case .idle: (palette.secondary, palette.neutralSoft)
+        }
+        label.textColor = fg
+        dot.backgroundColor = fg.cgColor
+        layer?.backgroundColor = bg.cgColor
+        layer?.borderColor = fg.withAlphaComponent(palette.dark ? 0.34 : 0.25).cgColor
     }
 }
 
 private final class ConsoleCard: NSView {
     let hero: Bool
+    let interactive: Bool
     private let art = CALayer()
     private let maskGradient = CAGradientLayer()
     private let heroGradient = CAGradientLayer()
-    private let edge = CALayer()
+    private let topSpecular = CAGradientLayer()
+    private var hovered = false
+    private var tracking: NSTrackingArea?
     private lazy var images = ["light", "dark"].map {
         Bundle.main.url(forResource: "hero-" + $0, withExtension: "webp").flatMap { NSImage(contentsOf: $0) }
     }
 
-    init(hero: Bool = false, stack: NSStackView) {
+    init(hero: Bool = false, interactive: Bool = false, radius: CGFloat = 15, stack: NSStackView) {
         self.hero = hero
+        self.interactive = interactive
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
         layer?.borderWidth = 1
         layer?.masksToBounds = true
         if hero {
-            heroGradient.startPoint = CGPoint(x: 0.1, y: 0.5)
-            heroGradient.endPoint = CGPoint(x: 1, y: 0.5)
+            heroGradient.startPoint = CGPoint(x: 0.05, y: 0.0)
+            heroGradient.endPoint = CGPoint(x: 1, y: 1)
             layer?.addSublayer(heroGradient)
-            maskGradient.colors = [NSColor.clear.cgColor, NSColor.white.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
-            maskGradient.locations = [0, 0.27, 0.89, 1]
+            maskGradient.colors = [NSColor.clear.cgColor, NSColor.white.withAlphaComponent(0.65).cgColor, NSColor.clear.cgColor]
+            maskGradient.locations = [0, 0.55, 1]
             maskGradient.startPoint = CGPoint(x: 0, y: 0.5)
             maskGradient.endPoint = CGPoint(x: 1, y: 0.5)
             art.mask = maskGradient
             art.contentsGravity = .resizeAspectFill
+            art.opacity = 0.52
             layer?.addSublayer(art)
-            layer?.addSublayer(edge)
         }
+        topSpecular.startPoint = CGPoint(x: 0, y: 0.5)
+        topSpecular.endPoint = CGPoint(x: 1, y: 0.5)
+        layer?.addSublayer(topSpecular)
+
         addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -302,16 +543,36 @@ private final class ConsoleCard: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = tracking { removeTrackingArea(existing) }
+        guard interactive else { return }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        applyAppearance()
+    }
+
     override func layout() {
         super.layout()
-        guard hero else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        heroGradient.frame = bounds
-        let width = min(bounds.width * 0.42, 305)
-        art.frame = CGRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
-        maskGradient.frame = art.bounds
-        edge.frame = CGRect(x: 0, y: 0, width: 3, height: bounds.height)
+        topSpecular.frame = CGRect(x: 18, y: bounds.height - 1.5, width: max(0, bounds.width - 36), height: 1.5)
+        if hero {
+            heroGradient.frame = bounds
+            let width = min(bounds.width * 0.45, 310)
+            art.frame = CGRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
+            maskGradient.frame = art.bounds
+        }
         CATransaction.commit()
     }
 
@@ -323,22 +584,171 @@ private final class ConsoleCard: NSView {
     private func applyAppearance() {
         let palette = ConsolePalette(effectiveAppearance)
         layer?.backgroundColor = palette.surface.cgColor
-        layer?.borderColor = palette.line.cgColor
+        layer?.borderColor = (hovered ? palette.lineHover : palette.line).cgColor
         if hero {
-            heroGradient.colors = [palette.surface.cgColor, palette.surface.cgColor, palette.masthead.cgColor]
-            heroGradient.locations = [0, 0.36, 1]
+            heroGradient.colors = [palette.mastheadStart.cgColor, palette.mastheadEnd.cgColor]
+            heroGradient.locations = [0, 1]
             art.contents = images[palette.dark ? 1 : 0]?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            edge.backgroundColor = palette.accent.cgColor
+            topSpecular.colors = [
+                NSColor.clear.cgColor,
+                palette.accent.withAlphaComponent(palette.dark ? 0.72 : 0.48).cgColor,
+                palette.violet.withAlphaComponent(palette.dark ? 0.52 : 0.32).cgColor,
+                NSColor.clear.cgColor,
+            ]
+        } else {
+            topSpecular.colors = [
+                NSColor.clear.cgColor,
+                palette.specular.cgColor,
+                NSColor.clear.cgColor,
+            ]
         }
     }
 }
 
-private final class ConsoleCanvas: NSView {
-    var appearanceChanged: (() -> Void)?
+private final class BentoMetricCard: NSView {
+    private let card: ConsoleCard
+    private let iconBadge = NSView()
+    private let iconView: NSImageView
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let valueLabel = NSTextField(labelWithString: "—")
+    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let accentKind: String
+
+    init(title: String, symbol: String, accentKind: String) {
+        self.accentKind = accentKind
+        self.iconView = makeSymbolView(symbol, pointSize: 13, weight: .semibold)
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 13, left: 14, bottom: 13, right: 14)
+
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 8
+        iconBadge.layer?.cornerCurve = .continuous
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconBadge.widthAnchor.constraint(equalToConstant: 26),
+            iconBadge.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+        ])
+
+        titleLabel.stringValue = title
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        let headerRow = NSStackView(views: [iconBadge, titleLabel])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold)
+        valueLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        subtitleLabel.maximumNumberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        stack.addArrangedSubview(headerRow)
+        stack.addArrangedSubview(valueLabel)
+        stack.addArrangedSubview(subtitleLabel)
+        for v in [headerRow, valueLabel, subtitleLabel] {
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
+        }
+
+        card = ConsoleCard(interactive: true, radius: 14, stack: stack)
+        super.init(frame: .zero)
+        addSubview(card)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: topAnchor),
+            card.leadingAnchor.constraint(equalTo: leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(value: String, subtitle: String, compactValue: Bool = false) {
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: compactValue ? 16 : 22, weight: .bold)
+        valueLabel.stringValue = value
+        subtitleLabel.stringValue = subtitle
+        applyAppearance()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let palette = ConsolePalette(effectiveAppearance)
+        let tint: NSColor = switch accentKind {
+        case "teal": palette.teal
+        case "violet": palette.violet
+        case "good": palette.good
+        default: palette.accent
+        }
+        iconBadge.layer?.backgroundColor = tint.withAlphaComponent(palette.dark ? 0.16 : 0.11).cgColor
+        iconView.contentTintColor = tint
+        titleLabel.textColor = palette.secondary
+        valueLabel.textColor = palette.ink
+        subtitleLabel.textColor = palette.secondary
+    }
+}
+
+private final class ConsoleCanvas: NSVisualEffectView {
+    var appearanceChanged: (() -> Void)?
+    private let atmosphericLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .underWindowBackground
+        blendingMode = .behindWindow
+        state = .followsWindowActiveState
+        wantsLayer = true
+        atmosphericLayer.startPoint = CGPoint(x: 0, y: 1)
+        atmosphericLayer.endPoint = CGPoint(x: 1, y: 0)
+        layer?.addSublayer(atmosphericLayer)
+        applyBackdrop()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        atmosphericLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBackdrop()
         appearanceChanged?()
+    }
+
+    private func applyBackdrop() {
+        let palette = ConsolePalette(effectiveAppearance)
+        if palette.dark {
+            atmosphericLayer.colors = [
+                NSColor(srgbRed: 0.03, green: 0.06, blue: 0.13, alpha: 0.86).cgColor,
+                NSColor(srgbRed: 0.02, green: 0.035, blue: 0.07, alpha: 0.90).cgColor,
+                NSColor(srgbRed: 0.06, green: 0.04, blue: 0.12, alpha: 0.86).cgColor,
+            ]
+        } else {
+            atmosphericLayer.colors = [
+                NSColor(srgbRed: 0.93, green: 0.96, blue: 1.0, alpha: 0.84).cgColor,
+                NSColor(srgbRed: 0.95, green: 0.965, blue: 0.985, alpha: 0.88).cgColor,
+                NSColor(srgbRed: 0.95, green: 0.94, blue: 0.99, alpha: 0.84).cgColor,
+            ]
+        }
     }
 }
 
@@ -349,73 +759,124 @@ private func makeLabel(_ text: String, size: CGFloat = 13, weight: NSFont.Weight
 }
 
 final class CollectorWindow: NSObject, NSApplicationDelegate {
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 670),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 730),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                  backing: .buffered, defer: false)
     private let canvas = ConsoleCanvas()
-    private let stateLabel = makeLabel("", size: 15, weight: .semibold)
+    private let radarBadge = SecurityRadarBadge()
+    private let statusPill = StatusPillView()
     private let scheduleLabel = makeLabel("", size: 12)
-    private let timeLabel = makeLabel("", size: 12)
+    private let timeLabel = makeLabel("", size: 11.5)
     private let feedback = makeLabel("", size: 12)
+    private let toolsMetric = BentoMetricCard(title: "运行中 AI 工具", symbol: "cpu", accentKind: "accent")
+    private let skillsMetric = BentoMetricCard(title: "已发现 Skills", symbol: "square.stack.3d.up.fill", accentKind: "violet")
+    private let scheduleMetric = BentoMetricCard(title: "定时巡检", symbol: "clock.arrow.circlepath", accentKind: "teal")
     private let categories = NSSegmentedControl(labels: ["AI 工具", "Skills"], trackingMode: .selectOne, target: nil, action: nil)
     private let details = NSTextView.scrollableTextView()
+    private let spinner = NSProgressIndicator()
     private var mutedLabels: [NSTextField] = []
     private var headings: [NSTextField] = []
+    private var symbolIcons: [NSImageView] = []
     private var collectButton: NSButton!
     private var busy = false
     private var timer: Timer?
     private var renderedPreview: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let content = makeStack(spacing: 11, horizontal: 18, vertical: 16)
-        let masthead = makeStack(spacing: 5, horizontal: 19, vertical: 17)
-        let title = makeLabel("这台电脑的 AI 采集", size: 24, weight: .semibold)
-        let purpose = makeLabel("公司安全团队通过此应用盘点正在运行的已知 AI 工具和已安装的 Skills。", size: 12)
+        let content = makeStack(spacing: 14, horizontal: 20, vertical: 18)
+        content.edgeInsets = NSEdgeInsets(top: 38, left: 20, bottom: 18, right: 20)
+
+        // 1. Flagship AI Security Hero Card
+        let heroCopy = makeStack(spacing: 6, horizontal: 0, vertical: 0)
+        heroCopy.addArrangedSubview(statusPill)
+        let title = makeLabel("这台电脑的 AI 采集", size: 23, weight: .bold)
+        let purpose = makeLabel("公司安全团队通过此应用盘点正在运行的已知 AI 工具和已安装的 Skills。", size: 12.5)
         for label in [title, purpose] {
-            masthead.addArrangedSubview(label)
-            label.widthAnchor.constraint(equalTo: masthead.widthAnchor, multiplier: 0.57, constant: -8).isActive = true
+            heroCopy.addArrangedSubview(label)
+            label.widthAnchor.constraint(equalTo: heroCopy.widthAnchor).isActive = true
         }
         headings.append(title)
         mutedLabels.append(purpose)
-        add(ConsoleCard(hero: true, stack: masthead), to: content)
 
-        let status = makeStack(spacing: 4, horizontal: 16, vertical: 11)
-        for label in [stateLabel, scheduleLabel, timeLabel] { add(label, to: status) }
+        let heroTopRow = NSStackView(views: [heroCopy, radarBadge])
+        heroTopRow.orientation = .horizontal
+        heroTopRow.alignment = .centerY
+        heroTopRow.spacing = 16
+        heroCopy.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let heroMetaRow = NSStackView(views: [scheduleLabel, timeLabel])
+        heroMetaRow.orientation = .vertical
+        heroMetaRow.alignment = .leading
+        heroMetaRow.spacing = 3
         mutedLabels += [scheduleLabel, timeLabel]
-        add(ConsoleCard(stack: status), to: content)
 
-        let report = makeStack(spacing: 9, horizontal: 16, vertical: 12)
+        let masthead = makeStack(spacing: 12, horizontal: 20, vertical: 18)
+        add(heroTopRow, to: masthead)
+        add(heroMetaRow, to: masthead)
+        add(ConsoleCard(hero: true, radius: 18, stack: masthead), to: content)
+
+        // 2. Bento Telemetry Strip (3 equal cards)
+        let metricsRow = NSStackView(views: [toolsMetric, skillsMetric, scheduleMetric])
+        metricsRow.orientation = .horizontal
+        metricsRow.distribution = .fillEqually
+        metricsRow.spacing = 12
+        add(metricsRow, to: content)
+
+        // 3. Interactive Segmented Report Explorer
+        let report = makeStack(spacing: 11, horizontal: 18, vertical: 15)
+        let reportIcon = makeSymbolView("doc.text.magnifyingglass", pointSize: 14, weight: .semibold)
+        symbolIcons.append(reportIcon)
         let reportHeading = makeLabel("最近一次成功报送的明细", size: 14, weight: .semibold)
         headings.append(reportHeading)
-        add(reportHeading, to: report)
+
         categories.selectedSegment = 0
+        categories.segmentStyle = .rounded
         categories.setAccessibilityLabel("报送明细类别")
         categories.target = self
         categories.action = #selector(categoryChanged)
-        report.addArrangedSubview(categories)
+        categories.setContentHuggingPriority(.required, for: .horizontal)
+
+        let reportHeaderLeft = NSStackView(views: [reportIcon, reportHeading])
+        reportHeaderLeft.orientation = .horizontal
+        reportHeaderLeft.alignment = .centerY
+        reportHeaderLeft.spacing = 7
+        let reportHeader = NSStackView(views: [reportHeaderLeft, NSView(), categories])
+        reportHeader.orientation = .horizontal
+        reportHeader.alignment = .centerY
+        add(reportHeader, to: report)
+
         if let snapshot = details.documentView as? NSTextView {
             snapshot.isEditable = false
             snapshot.isSelectable = true
-            snapshot.textContainerInset = NSSize(width: 10, height: 8)
+            snapshot.textContainerInset = NSSize(width: 14, height: 12)
             snapshot.setAccessibilityLabel("最近一次成功报送的明细")
         }
         details.borderType = .noBorder
         details.autohidesScrollers = true
         details.wantsLayer = true
-        details.layer?.cornerRadius = 8
+        details.layer?.cornerRadius = 11
+        details.layer?.cornerCurve = .continuous
         details.layer?.borderWidth = 1
         details.layer?.masksToBounds = true
-        details.heightAnchor.constraint(greaterThanOrEqualToConstant: 144).isActive = true
+        details.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
         details.setContentHuggingPriority(.defaultLow, for: .vertical)
         details.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         add(details, to: report)
-        let reportCard = ConsoleCard(stack: report)
+        let reportCard = ConsoleCard(radius: 16, stack: report)
         reportCard.setContentHuggingPriority(.defaultLow, for: .vertical)
         add(reportCard, to: content)
 
-        let privacy = makeStack(spacing: 6, horizontal: 16, vertical: 12)
-        let privacyHeading = makeLabel("报送范围", size: 14, weight: .semibold)
+        // 4. Privacy & Trust Boundary Card
+        let privacy = makeStack(spacing: 7, horizontal: 18, vertical: 14)
+        let privacyIcon = makeSymbolView("lock.shield.fill", pointSize: 14, weight: .semibold)
+        symbolIcons.append(privacyIcon)
+        let privacyHeading = makeLabel("报送范围与隐私边界", size: 14, weight: .semibold)
         headings.append(privacyHeading)
-        add(privacyHeading, to: privacy)
+        let privacyHeader = NSStackView(views: [privacyIcon, privacyHeading])
+        privacyHeader.orientation = .horizontal
+        privacyHeader.alignment = .centerY
+        privacyHeader.spacing = 7
+        add(privacyHeader, to: privacy)
         for text in [
             "报送工具名称、Skills 名称和所属工具，以及检查时间、系统类型、扫描状态和用来关联本机的代号。",
             "此应用不会读取聊天、提示词、文件正文或浏览记录，也不会上报账号名、文件路径或进程参数。",
@@ -425,13 +886,21 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
             mutedLabels.append(label)
             add(label, to: privacy)
         }
-        add(ConsoleCard(stack: privacy), to: content)
+        add(ConsoleCard(radius: 16, stack: privacy), to: content)
 
-        collectButton = NSButton(title: "立即检查并报送", target: self, action: #selector(collectPressed))
+        // 5. Tactile Apple Action Bar
+        collectButton = NSButton(title: " 立即检查并报送", target: self, action: #selector(collectPressed))
+        collectButton.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        collectButton.imagePosition = .imageLeading
         collectButton.bezelStyle = .rounded
         collectButton.controlSize = .large
-        collectButton.bezelColor = NSColor(srgbRed: 0.12, green: 0.32, blue: 0.78, alpha: 1)
-        let actions = NSStackView(views: [collectButton, feedback])
+        collectButton.keyEquivalent = "\r"
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+
+        let actions = NSStackView(views: [collectButton, spinner, feedback])
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 10
@@ -440,7 +909,6 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         mutedLabels.append(feedback)
         add(actions, to: content)
 
-        canvas.wantsLayer = true
         canvas.addSubview(content)
         content.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -449,8 +917,12 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
             content.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
             content.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
         ])
+
         window.title = "赤翎端侧采集"
-        window.contentMinSize = NSSize(width: 570, height: 640)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.contentMinSize = NSSize(width: 610, height: 680)
         window.contentView = canvas
         canvas.appearanceChanged = { [weak self] in
             self?.renderedPreview = nil
@@ -488,8 +960,10 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         var sections = [(heading: "", body: "等待本机完成首次报送。")]
         categories.isEnabled = status?.summary != nil
         if let summary = status?.summary {
+            categories.setLabel("AI 工具 (\(summary.tools.count))", forSegment: 0)
+            categories.setLabel("Skills (\(summary.skills.count))", forSegment: 1)
             if categories.selectedSegment == 0 {
-                let tools = summary.tools.map { toolLabels[$0] ?? $0 }.joined(separator: "\n")
+                let tools = summary.tools.map { "• " + (toolLabels[$0] ?? $0) }.joined(separator: "\n")
                 let complete = summary.processScan == "complete"
                 let emptyText = complete ? "未识别到正在运行的受支持 AI 工具。" : "没有可显示的工具名称。"
                 sections = [(heading: "运行中的 AI 工具 · \(summary.tools.count) 项", body: tools.isEmpty ? emptyText : tools)]
@@ -500,7 +974,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
                 sections = byRuntime.keys.sorted().compactMap { runtime in
                     guard let skills = byRuntime[runtime] else { return nil }
                     return ((runtimeLabels[runtime] ?? runtime) + " · \(skills.count) 项",
-                            skills.map(\.name).joined(separator: "\n"))
+                            skills.map { "• " + $0.name }.joined(separator: "\n"))
                 }
                 if sections.isEmpty {
                     sections = [("", incomplete.isEmpty ? "在检查范围内未发现 Skills。" : "没有可显示的 Skills 名称。")]
@@ -511,15 +985,19 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
                     }.joined(separator: "\n")))
                 }
             }
-        } else if status?.success != nil {
-            sections = [(heading: "", body: "这条报送记录暂无本机明细。下一次成功报送后会在此显示。")]
+        } else {
+            categories.setLabel("AI 工具", forSegment: 0)
+            categories.setLabel("Skills", forSegment: 1)
+            if status?.success != nil {
+                sections = [(heading: "", body: "这条报送记录暂无本机明细。下一次成功报送后会在此显示。")]
+            }
         }
         let text = sections.map { $0.heading + "\n" + $0.body }.joined(separator: "\n\n")
         guard renderedPreview != text else { return }
         renderedPreview = text
         let content = NSMutableAttributedString()
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
+        paragraph.lineSpacing = 4.5
         for (index, section) in sections.enumerated() {
             if !section.heading.isEmpty {
                 content.append(NSAttributedString(string: section.heading + "\n", attributes: [
@@ -529,7 +1007,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
             }
             let separator = index == sections.count - 1 ? "" : "\n\n"
             content.append(NSAttributedString(string: section.body + separator, attributes: [
-                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: palette.ink, .paragraphStyle: paragraph,
+                .font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: palette.ink, .paragraphStyle: paragraph,
             ]))
         }
         view.textStorage?.setAttributedString(content)
@@ -542,29 +1020,57 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         let active = profile != nil && url.map(hasActiveSchedule) == true
         let status = lastStatus().flatMap { $0.sourceId == profile?.sourceId ? $0 : nil }
         let palette = ConsolePalette(canvas.effectiveAppearance)
-        canvas.layer?.backgroundColor = palette.paper.cgColor
+
         window.backgroundColor = palette.paper
         headings.forEach { $0.textColor = palette.ink }
         mutedLabels.forEach { $0.textColor = palette.secondary }
+        symbolIcons.forEach { $0.contentTintColor = palette.accent }
+        collectButton.bezelColor = palette.primary
+
         details.backgroundColor = palette.detail
         (details.documentView as? NSTextView)?.backgroundColor = palette.detail
         details.layer?.borderColor = palette.line.cgColor
-        stateLabel.stringValue = if busy { "正在检查并报送" }
-            else if profile == nil { "这台电脑尚未完成启用" }
-            else if status?.failed == true { "上一次报送未成功" }
-            else if status?.success != nil { "最近一次报送成功" }
-            else { "等待本机报送结果" }
-        stateLabel.textColor = if busy { palette.accent }
-            else if status?.failed == true { palette.warning }
-            else if status?.success != nil { palette.good }
-            else { palette.ink }
+
+        let (stateText, tone): (String, StatusTone) = if busy { ("正在检查并报送…", .scanning) }
+            else if profile == nil { ("这台电脑尚未完成启用", .idle) }
+            else if status?.failed == true { ("上一次报送未成功", .warning) }
+            else if status?.success != nil { ("最近一次报送成功", .good) }
+            else { ("等待本机报送结果", .idle) }
+        statusPill.update(text: stateText, tone: tone)
+        radarBadge.update(tone: tone)
+
         scheduleLabel.stringValue = if active { "定时检查已启用 · 登录时及每 30 分钟" }
             else if profile == nil { "如需启用，请联系公司 IT。" }
             else { "定时检查尚未启用" }
+
         var times: [String] = []
         if let last = status?.success { times.append("上次成功  " + time(last)) }
         if let status, status.failed { times.append("最近失败  " + time(status.attempt)) }
         timeLabel.stringValue = times.isEmpty ? "本机暂无成功报送时间" : times.joined(separator: "    ")
+
+        if let summary = status?.summary {
+            let processLabel = switch summary.processScan {
+            case "complete": "进程扫描完整"
+            case "partial": "进程扫描部分完成"
+            default: "进程扫描不可用"
+            }
+            toolsMetric.update(value: "\(summary.tools.count)", subtitle: processLabel)
+            let runtimeCount = Set(summary.skills.map(\.runtime)).count
+            skillsMetric.update(value: "\(summary.skills.count)", subtitle: runtimeCount > 0 ? "覆盖 \(runtimeCount) 个运行环境" : "暂无本地 Skill")
+        } else {
+            toolsMetric.update(value: "—", subtitle: "等待首次报送")
+            skillsMetric.update(value: "—", subtitle: "等待首次报送")
+        }
+
+        if active {
+            scheduleMetric.update(value: "每 30 分钟", subtitle: "登录自动巡检已开启", compactValue: true)
+        } else if profile == nil {
+            scheduleMetric.update(value: "待开通", subtitle: "请联系公司 IT", compactValue: true)
+        } else {
+            scheduleMetric.update(value: "未启用", subtitle: "仅手动检查报送", compactValue: true)
+        }
+
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         collectButton.isEnabled = !busy && profile != nil
         displaySummary(status, palette: palette)
     }
@@ -574,7 +1080,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
     @objc private func collectPressed() {
         guard !busy, let url = activeProfile() else { return }
         busy = true
-        feedback.stringValue = ""
+        feedback.stringValue = "正在扫描受支持的 AI 工具与 Skills…"
         refresh()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let message: String

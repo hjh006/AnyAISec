@@ -4,9 +4,14 @@ services:
   discovery-mysql-agent:
     image: scarlet-plume-local:dev
     entrypoint: ["scarlet-discovery-agent"]
-    command: ["-local-docker", "-poll", "2s"]
+    command: ["-local-docker"]
     environment:
       SCARLET_URL: http://app:8080
+      SCARLET_DISCOVERY_RULES: ${SCARLET_SAMPLE_DISCOVERY_RULES:-}
+      SCARLET_DISCOVERY_PROVIDER: mysql
+      SCARLET_DISCOVERY_DATABASE: discovery_sample
+      SCARLET_DISCOVERY_ALLOWED_SCOPES: '["discovery_sample"]'
+      SCARLET_CATALOG_KEY_HEX: ${SCARLET_DISCOVERY_MYSQL_CATALOG_KEY_HEX:?Set the customer-owned 32-byte hex catalog key}
       SCARLET_DISCOVERY_TOKEN: ${SCARLET_DISCOVERY_MYSQL_TOKEN:?Set the MySQL discovery task token}
       SCARLET_DISCOVERY_DSN: ${SCARLET_DISCOVERY_MYSQL_DSN:?Set the mysql:3306/discovery_sample DSN}
     depends_on:
@@ -20,9 +25,14 @@ services:
   discovery-mariadb-agent:
     image: scarlet-plume-local:dev
     entrypoint: ["scarlet-discovery-agent"]
-    command: ["-local-docker", "-poll", "2s"]
+    command: ["-local-docker"]
     environment:
       SCARLET_URL: http://app:8080
+      SCARLET_DISCOVERY_RULES: ${SCARLET_SAMPLE_DISCOVERY_RULES:-}
+      SCARLET_DISCOVERY_PROVIDER: mariadb
+      SCARLET_DISCOVERY_DATABASE: discovery_sample
+      SCARLET_DISCOVERY_ALLOWED_SCOPES: '["discovery_sample"]'
+      SCARLET_CATALOG_KEY_HEX: ${SCARLET_DISCOVERY_MARIADB_CATALOG_KEY_HEX:?Set the customer-owned 32-byte hex catalog key}
       SCARLET_DISCOVERY_TOKEN: ${SCARLET_DISCOVERY_MARIADB_TOKEN:?Set the MariaDB discovery task token}
       SCARLET_DISCOVERY_DSN: ${SCARLET_DISCOVERY_MARIADB_DSN:?Set the mariadb:3306/discovery_sample DSN}
     depends_on:
@@ -36,9 +46,14 @@ services:
   discovery-mongodb-agent:
     image: scarlet-plume-local:dev
     entrypoint: ["scarlet-discovery-agent"]
-    command: ["-local-docker", "-poll", "2s"]
+    command: ["-local-docker"]
     environment:
       SCARLET_URL: http://app:8080
+      SCARLET_DISCOVERY_RULES: ${SCARLET_SAMPLE_DISCOVERY_RULES:-}
+      SCARLET_DISCOVERY_PROVIDER: mongodb
+      SCARLET_DISCOVERY_DATABASE: discovery_sample
+      SCARLET_DISCOVERY_ALLOWED_SCOPES: '["customers"]'
+      SCARLET_CATALOG_KEY_HEX: ${SCARLET_DISCOVERY_MONGODB_CATALOG_KEY_HEX:?Set the customer-owned 32-byte hex catalog key}
       SCARLET_DISCOVERY_TOKEN: ${SCARLET_DISCOVERY_MONGODB_TOKEN:?Set the MongoDB discovery task token}
       SCARLET_DISCOVERY_DSN: ${SCARLET_DISCOVERY_MONGODB_DSN:?Set the mongodb:27017/discovery_sample DSN}
     depends_on:

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import signal
+import tempfile
 import time
 
 # Upstream handlers can capture stderr at import time; disable them before
@@ -67,6 +68,28 @@ def collect():
                 workflow.stop()
 
 
+def record_outcome(success, finished):
+    # Share only a Unix timestamp. Zero invalidates a previous success.
+    path = os.environ.get("SCARLET_OM_FRESHNESS_FILE")
+    if not path:
+        return
+    if path != "/run/discovery/latest":
+        raise OSError()
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), delete=False) as tmp:
+            tmp.write(str(finished if success else 0) + "\n")
+            os.fchmod(tmp.fileno(), 0o644)
+        os.replace(tmp.name, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp.name)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -89,7 +112,13 @@ def main():
             success = True
         except Exception:
             pass
-        print(json.dumps({"service": "ScarletPostgres", "database": "scarlet_sample", "schema": "inventory", "status": "success" if success else "error", "finishedAt": int(time.time()), "scope": "metadata_only_no_profile_or_raw_values"}), flush=True)
+        finished = int(time.time())
+        try:
+            record_outcome(success, finished)
+        except OSError:
+            success = False
+        print(json.dumps({"status": "success" if success else "error", "finishedAt": finished,
+                          "scope": "metadata_only_no_profile_or_raw_values"}), flush=True)
         if args.once:
             return 0 if success else 1
         deadline = time.monotonic() + args.interval

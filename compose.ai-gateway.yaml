@@ -5,6 +5,13 @@ services:
       dockerfile: docker/bifrost/Dockerfile
     image: scarlet-ai-gateway:bifrost-2.5.1-media-v2
     restart: unless-stopped
+    read_only: true
+    mem_limit: ${SCARLET_GATEWAY_MEMORY_LIMIT:-2g}
+    memswap_limit: ${SCARLET_GATEWAY_MEMORY_LIMIT:-2g}
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
     ports:
       - "${SCARLET_GATEWAY_BIND:-127.0.0.1}:8905:8905"
     volumes:
@@ -34,7 +41,7 @@ services:
       - -bifrost-profile
       - /config/bifrost.json
       - -documents
-      - "${SCARLET_GATEWAY_DOCUMENTS_FILE-/config/documents.json}"
+      - "${SCARLET_GATEWAY_DOCUMENTS_FILE:-}"
       - -document-source-url
       - "${SCARLET_GATEWAY_DOCUMENT_SOURCE_URL:-}"
       - -document-source-token-file
@@ -45,6 +52,8 @@ services:
       - /state/audit.jsonl
       - -journal
       - /state/replay.jsonl
+      - -privacy-key-file
+      - /config/privacy.key
       - -control-url
       - ${SCARLET_GATEWAY_CONTROL_URL:?set the fixed HTTPS controller URL}
       - -control-token-file

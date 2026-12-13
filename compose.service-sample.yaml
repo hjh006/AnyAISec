@@ -6,6 +6,7 @@ services:
       dockerfile: ../docker/service-sample/Dockerfile
     image: scarlet-plume-service-sample:local
     environment:
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
       SCARLET_SERVICE_ROLE: a
       SCARLET_SERVICE_PASSWORD: ${SCARLET_SERVICE_PASSWORD:?Set a random synthetic service password}
       SCARLET_SERVICE_OTLP_TOKEN: ${SCARLET_SERVICE_A_OTLP_TOKEN:?Create the first registered OTLP source}
@@ -32,6 +33,7 @@ services:
       dockerfile: ../docker/service-sample/Dockerfile
     image: scarlet-plume-service-sample:local
     environment:
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
       SCARLET_SERVICE_ROLE: b
       SCARLET_SERVICE_PASSWORD: ${SCARLET_SERVICE_PASSWORD:?Set a random synthetic service password}
       SCARLET_SERVICE_OTLP_TOKEN: ${SCARLET_SERVICE_B_OTLP_TOKEN:?Create the second registered OTLP source}

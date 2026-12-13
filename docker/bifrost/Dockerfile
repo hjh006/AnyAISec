@@ -15,4 +15,4 @@ COPY --from=scarlet-build /ai-gateway /usr/local/bin/ai-gateway
 # ai-gateway supervises /app/main, writes its restricted config in a private
 # temporary directory and binds Bifrost only to loopback. No Bifrost port published.
 ENTRYPOINT ["/usr/local/bin/ai-gateway"]
-CMD ["-bifrost-binary","/app/main","-listen","0.0.0.0:8905","-catalog","/config/catalog.json","-bindings","/config/bindings.json","-bifrost-profile","/config/bifrost.json","-documents","/config/documents.json","-audit","/state/audit.jsonl","-journal","/state/replay.jsonl","-control-url","https://controller.internal","-control-token-file","/config/controller.token","-workspace","default","-tls-cert","/config/tls.crt","-tls-key","/config/tls.key"]
+CMD ["-bifrost-binary","/app/main","-listen","0.0.0.0:8905","-catalog","/config/catalog.json","-bindings","/config/bindings.json","-bifrost-profile","/config/bifrost.json","-privacy-key-file","/config/privacy.key","-audit","/state/audit.jsonl","-journal","/state/replay.jsonl","-control-url","https://controller.internal","-control-token-file","/config/controller.token","-workspace","default","-tls-cert","/config/tls.crt","-tls-key","/config/tls.key"]

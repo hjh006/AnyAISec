@@ -7,6 +7,7 @@ services:
       dockerfile: ../docker/flow-sample/Dockerfile
     image: scarlet-plume-flow-sample:local
     environment:
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
       SCARLET_SAMPLE_READER_PASSWORD: ${SCARLET_SAMPLE_READER_PASSWORD:?Set the existing sample reader password}
       SCARLET_FLOW_PASSWORD: ${SCARLET_FLOW_PASSWORD:?Set a random sample BasicAuth password}
       SCARLET_FLOW_SUBJECT_SALT: ${SCARLET_FLOW_SUBJECT_SALT:?Set a random subject HMAC salt}

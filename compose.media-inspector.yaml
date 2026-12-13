@@ -12,6 +12,9 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 128
     mem_limit: 2g
+    memswap_limit: 2g
+    ulimits:
+      core: 0
     cpus: 2
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1770,uid=10001,gid=10001

@@ -104,9 +104,10 @@ services:
     entrypoint: [python, /config/ingest.py]
     command: [--interval, '60']
     environment:
+      SCARLET_OM_FRESHNESS_FILE: /run/discovery/latest
       SCARLET_OM_INGESTION_TOKEN: ${SCARLET_OM_INGESTION_TOKEN:-}
       SCARLET_SAMPLE_READER_PASSWORD: ${SCARLET_SAMPLE_READER_PASSWORD:-}
-    volumes: ["./docker/openmetadata:/config:ro"]
+    volumes: ["./docker/openmetadata:/config:ro", "metadata_freshness:/run/discovery"]
     networks: [metadata, sample]
     mem_limit: 1024m
     restart: unless-stopped
@@ -116,12 +117,22 @@ services:
     profiles: [collectors]
     image: scarlet-plume-local:dev
     entrypoint: [scarlet-discovery-agent]
-    command: [-local-docker, -poll, 2s]
+    command: [-local-docker]
     environment:
       SCARLET_URL: http://app:8080
+      SCARLET_CATALOG_KEY_HEX: ${SCARLET_OM_DISCOVERY_CATALOG_KEY_HEX:-}
+      SCARLET_DISCOVERY_RULES: ${SCARLET_SAMPLE_DISCOVERY_RULES:-}
+      SCARLET_DISCOVERY_PROVIDER: openmetadata
+      SCARLET_DISCOVERY_SYSTEM: postgresql
+      SCARLET_DISCOVERY_SERVICE: ScarletPostgres
+      SCARLET_DISCOVERY_DATABASE: scarlet_sample
+      SCARLET_DISCOVERY_ALLOWED_SCOPES: '["inventory"]'
       SCARLET_DISCOVERY_TOKEN: ${SCARLET_OM_DISCOVERY_TOKEN:-}
+      SCARLET_OM_FRESHNESS_FILE: /run/discovery/latest
+      SCARLET_OM_MAX_AGE: 5m
       SCARLET_OPENMETADATA_URL: http://openmetadata:8585/api
       SCARLET_OPENMETADATA_TOKEN: ${SCARLET_OPENMETADATA_TOKEN:-}
+    volumes: ["metadata_freshness:/run/discovery:ro"]
     networks: [metadata, platform]
     mem_limit: 96m
     read_only: true
@@ -138,3 +149,9 @@ volumes:
   metadata_keys:
   metadata_db:
   metadata_search:
+  metadata_freshness:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,uid=50000,gid=0,mode=0755,noexec,nosuid,nodev"

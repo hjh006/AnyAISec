@@ -1,0 +1,29 @@
+# Local passive mode for existing sample sources. Compose this last.
+# No host ports, active control jobs or injected demonstration traffic.
+services:
+  trace-java: &trace
+    networks: !override [runtime, private]
+    restart: unless-stopped
+  trace-python: *trace
+  runtime-java:
+    restart: unless-stopped
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx160m -XX:MaxMetaspaceSize=128m"
+  runtime-python:
+    restart: unless-stopped
+  runtime-edge-java:
+    ports: !reset []
+    networks: !override [runtime, private]
+    restart: unless-stopped
+    command: ["-listen","0.0.0.0:8443","-upstream","http://runtime-java:8080","-url","http://app:8080","-local","-tls-cert","/tls/server.crt","-tls-key","/tls/server.key","-route","/runtime/customers/{id}","-route","/runtime/undocumented"]
+  runtime-edge-python:
+    ports: !reset []
+    networks: !override [runtime, private]
+    restart: unless-stopped
+    command: ["-listen","0.0.0.0:8443","-upstream","http://runtime-python:8080","-url","http://app:8080","-local","-tls-cert","/tls/server.crt","-tls-key","/tls/server.key","-route","/runtime/python/orders/{id}","-route","/runtime/python/legacy"]
+  flow-sample: &sample
+    ports: !reset []
+    networks: !override [sample, private]
+    restart: unless-stopped
+  service-sample-a: *sample
+  service-sample-b: *sample

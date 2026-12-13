@@ -175,21 +175,24 @@ function ConvertFrom-ScarletDiscoverySummary([string]$Json) {
   if ($Json.Length -gt 65536) { throw 'Discovery summary exceeds its size limit.' }
   $report = $Json | ConvertFrom-Json
   $coverage = @('complete', 'partial', 'unavailable')
-  if ($report -isnot [pscustomobject] -or $report.tools -isnot [array] -or $report.skills -isnot [array] -or
+  $runtimes = @('agents','claude','codex','cursor','gemini','opencode')
+  $toolsAllowed = @('codex','claude','cursor','windsurf','opencode','gemini','openclaw')
+  if ($report -isnot [pscustomobject] -or -not $report.PSObject.Properties['version'] -or
+      ($report.version -isnot [int] -and $report.version -isnot [long]) -or $report.version -ne 1 -or $report.tools -isnot [array] -or $report.skills -isnot [array] -or
       $report.skillScans -isnot [array] -or $report.tools.Length -gt 32 -or
       $report.skills.Length -gt 256 -or $report.skillScans.Length -gt 32 -or $report.processScan -cnotin $coverage) {
     throw 'Invalid discovery summary.'
   }
   $tools = @(
     foreach ($tool in $report.tools) {
-      if ($tool -isnot [string] -or $tool -cnotmatch '^[a-z][a-z0-9-]{0,31}$') { throw 'Invalid tool name.' }
+      if ($tool -isnot [string] -or $tool -cnotin $toolsAllowed) { throw 'Invalid tool name.' }
       $tool
     }
   )
   $skills = @(
     foreach ($skill in $report.skills) {
-      if ($skill.runtime -isnot [string] -or $skill.runtime -cnotmatch '^[a-z][a-z0-9-]{0,31}$' -or
-          $skill.name -isnot [string] -or $skill.name.Length -gt 64 -or $skill.name -cnotmatch '^[a-z0-9]+(-[a-z0-9]+)*$') {
+      if ($skill.runtime -isnot [string] -or $skill.runtime -cnotin $runtimes -or
+          $skill.name -isnot [string] -or $skill.name.Length -ne 38 -or $skill.name -cnotmatch '^skill-[0-9a-f]{32}$') {
         throw 'Invalid skill name.'
       }
       [pscustomobject]@{ name = $skill.name; runtime = $skill.runtime }
@@ -197,13 +200,13 @@ function ConvertFrom-ScarletDiscoverySummary([string]$Json) {
   )
   $scans = @(
     foreach ($scan in $report.skillScans) {
-      if ($scan.runtime -isnot [string] -or $scan.runtime -cnotmatch '^[a-z][a-z0-9-]{0,31}$' -or $scan.status -cnotin $coverage) {
+      if ($scan.runtime -isnot [string] -or $scan.runtime -cnotin $runtimes -or $scan.status -cnotin $coverage) {
         throw 'Invalid skill coverage.'
       }
       [pscustomobject]@{ runtime = $scan.runtime; status = $scan.status }
     }
   )
-  return [pscustomobject]@{ tools = $tools; skills = $skills; processScan = $report.processScan; skillScans = $scans }
+  return [pscustomobject]@{ version = 1; tools = $tools; skills = $skills; processScan = $report.processScan; skillScans = $scans }
 }
 
 function ConvertFrom-ScarletDiscoveryStatus([string]$Json, [long]$SourceId) {
@@ -216,7 +219,7 @@ function ConvertFrom-ScarletDiscoveryStatus([string]$Json, [long]$SourceId) {
   } elseif ($record.result -eq 'accepted') { $success = $completed }
   $summary = $null
   if ($success -and $record.PSObject.Properties['summary'] -and $record.summary) {
-    $summary = ConvertFrom-ScarletDiscoverySummary ($record.summary | ConvertTo-Json -Compress -Depth 4)
+    try { $summary = ConvertFrom-ScarletDiscoverySummary ($record.summary | ConvertTo-Json -Compress -Depth 4) } catch { $summary = $null }
   }
   return [pscustomobject]@{ result = $record.result; completedAt = $completed; lastSuccessfulAt = $success; summary = $summary }
 }

@@ -53,17 +53,17 @@ Assert-DiscoveryRejects { Convert-TestProfile } 'string source ID'
 $profileJson.sourceId = 0
 Assert-DiscoveryRejects { Convert-TestProfile } 'zero source ID'
 
-$summaryJson = '{"tools":["codex"],"skills":[{"name":"fixture-skill","runtime":"codex"}],"processScan":"partial","skillScans":[{"runtime":"codex","status":"complete"},{"runtime":"cursor","status":"unavailable"}]}'
+$summaryJson = '{"version":1,"tools":["codex"],"skills":[{"name":"skill-123456789abcdef0123456789abcdef0","runtime":"codex"}],"processScan":"partial","skillScans":[{"runtime":"codex","status":"complete"},{"runtime":"cursor","status":"unavailable"}]}'
 $summary = ConvertFrom-ScarletDiscoverySummary $summaryJson
-if ($summary.tools.Count -ne 1 -or $summary.tools[0] -cne 'codex' -or $summary.skills[0].name -cne 'fixture-skill' -or
+if ($summary.tools.Count -ne 1 -or $summary.tools[0] -cne 'codex' -or $summary.skills[0].name -cne 'skill-123456789abcdef0123456789abcdef0' -or
     $summary.processScan -cne 'partial' -or $summary.skillScans[1].status -cne 'unavailable') {
   throw 'Discovery summary omitted reported names or coverage.'
 }
-$emptySummary = ConvertFrom-ScarletDiscoverySummary '{"tools":[],"skills":[],"processScan":"unavailable","skillScans":[]}'
+$emptySummary = ConvertFrom-ScarletDiscoverySummary '{"version":1,"tools":[],"skills":[],"processScan":"unavailable","skillScans":[]}'
 if ($emptySummary.tools.Count -or $emptySummary.skills.Count -or $emptySummary.processScan -cne 'unavailable') {
   throw 'Empty results must retain unavailable coverage.'
 }
-Assert-DiscoveryRejects { ConvertFrom-ScarletDiscoverySummary $summaryJson.Replace('fixture-skill', 'private/nested') } 'skill path'
+Assert-DiscoveryRejects { ConvertFrom-ScarletDiscoverySummary $summaryJson.Replace('skill-123456789abcdef0123456789abcdef0', 'private/nested') } 'skill path'
 Assert-DiscoveryRejects { ConvertFrom-ScarletDiscoverySummary $summaryJson.Replace('"codex"', '"codex.exe --flag"') } 'tool command line'
 Assert-DiscoveryRejects { ConvertFrom-ScarletDiscoverySummary $summaryJson.Replace('"partial"', '"unknown"') } 'unknown coverage'
 $acceptedAt = '2026-01-01T09:30:00+00:00'
@@ -75,9 +75,11 @@ if ($oldStatus.lastSuccessfulAt -ne [DateTimeOffset]$acceptedAt -or $oldStatus.s
 $failedJson = '{"sourceId":11,"result":"failed","completedAt":"' + $failedAt + '","lastSuccessfulAt":"' + $acceptedAt + '","summary":' + $summaryJson + '}'
 $failedRecord = ConvertFrom-ScarletDiscoveryStatus $failedJson 11
 if ($failedRecord.completedAt -ne [DateTimeOffset]$failedAt -or $failedRecord.lastSuccessfulAt -ne [DateTimeOffset]$acceptedAt -or
-    $failedRecord.summary.skills[0].name -cne 'fixture-skill') {
+    $failedRecord.summary.skills[0].name -cne 'skill-123456789abcdef0123456789abcdef0') {
   throw 'A failed attempt must still display the preceding successful report.'
 }
+$legacy = ConvertFrom-ScarletDiscoveryStatus ($failedJson.Replace('"version":1,','').Replace('skill-123456789abcdef0123456789abcdef0','legacy-private-fixture')) 11
+if ($legacy.lastSuccessfulAt -ne [DateTimeOffset]$acceptedAt -or $legacy.summary) { throw 'Legacy names were copied forward or a valid timestamp was lost.' }
 if ($null -ne (ConvertFrom-ScarletDiscoveryStatus $failedJson 12)) { throw 'A different source cannot share the local receipt.' }
 
 if ($WindowsRoundTrip) {

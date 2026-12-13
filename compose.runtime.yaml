@@ -3,6 +3,18 @@ services:
   app:
     networks: [default, private, sample, runtime]
 
+  trace-java:
+    image: scarlet-plume-local:dev
+    entrypoint: [scarlet-gateway-log]
+    command: [-otlp-listen, "0.0.0.0:4318", -url, "http://app:8080", -local]
+    environment:
+      SCARLET_RUNTIME_GATEWAY_TOKEN: ${SCARLET_RUNTIME_JAVA_TOKEN:?Create the java OTLP source first}
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
+    networks: [runtime]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   runtime-java:
     build: ./docker/runtime-java-sample
     image: scarlet-plume-java-runtime:local
@@ -10,7 +22,7 @@ services:
       SCARLET_RUNTIME_JDBC_URL: jdbc:postgresql://sample-db:5432/scarlet_sample
       SCARLET_RUNTIME_JDBC_USER: sample_reader
       SCARLET_RUNTIME_JDBC_PASSWORD: ${SCARLET_SAMPLE_READER_PASSWORD:?Set SCARLET_SAMPLE_READER_PASSWORD}
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://app:8080/api/v1/runtime/otlp/v1/traces
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://trace-java:4318/v1/traces
       OTEL_EXPORTER_OTLP_TRACES_HEADERS: Authorization=Bearer%20${SCARLET_RUNTIME_JAVA_TOKEN:?Create the Java OTLP source first}
     networks: [runtime, sample]
     depends_on:
@@ -24,12 +36,24 @@ services:
       timeout: 2s
       retries: 15
 
+  trace-python:
+    image: scarlet-plume-local:dev
+    entrypoint: [scarlet-gateway-log]
+    command: [-otlp-listen, "0.0.0.0:4318", -url, "http://app:8080", -local]
+    environment:
+      SCARLET_RUNTIME_GATEWAY_TOKEN: ${SCARLET_RUNTIME_PYTHON_TOKEN:?Create the python OTLP source first}
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
+    networks: [runtime]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   runtime-python:
     build: ./docker/runtime-python-sample
     image: scarlet-plume-python-runtime:local
     environment:
       SCARLET_RUNTIME_DEMO_LEGACY_STATUS: "${SCARLET_RUNTIME_DEMO_LEGACY_STATUS:-410}"
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://app:8080/api/v1/runtime/otlp/v1/traces
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://trace-python:4318/v1/traces
       OTEL_EXPORTER_OTLP_TRACES_HEADERS: Authorization=Bearer%20${SCARLET_RUNTIME_PYTHON_TOKEN:?Create the Python OTLP source first}
     networks: [runtime]
     depends_on:
@@ -64,6 +88,7 @@ services:
       - /runtime/undocumented
     environment:
       SCARLET_RUNTIME_GATEWAY_TOKEN: ${SCARLET_RUNTIME_EDGE_JAVA_TOKEN:?Create the Java edge source first}
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
     ports: ["127.0.0.1:${SCARLET_RUNTIME_JAVA_PORT:-8891}:8443"]
     volumes: ["./.scarlet-runtime-tls:/tls:ro"]
     networks: [default, runtime]
@@ -97,6 +122,7 @@ services:
       - /runtime/python/legacy
     environment:
       SCARLET_RUNTIME_GATEWAY_TOKEN: ${SCARLET_RUNTIME_EDGE_PYTHON_TOKEN:?Create the Python edge source first}
+      SCARLET_OTLP_PRIVACY_KEY: ${SCARLET_OTLP_PRIVACY_KEY:?set a shared random customer-side privacy key}
     ports: ["127.0.0.1:${SCARLET_RUNTIME_PYTHON_PORT:-8892}:8443"]
     volumes: ["./.scarlet-runtime-tls:/tls:ro"]
     networks: [default, runtime]

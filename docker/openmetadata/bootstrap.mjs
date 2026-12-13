@@ -8,20 +8,50 @@ const root = path.resolve(import.meta.dirname, '../..');
 const envPath = path.join(root, '.env.scarlet-openmetadata');
 const configDir = path.join(root, '.scarlet-openmetadata');
 const env = fs.existsSync(envPath) ? parseEnv(fs.readFileSync(envPath, 'utf8')) : {};
-const save = () => { fs.writeFileSync(envPath, Object.entries(env).map(([k, v]) => `${k}=${JSON.stringify(String(v))}`).join('\n') + '\n', { mode: 0o600 }); fs.chmodSync(envPath, 0o600); };
-env.SCARLET_OM_DB_PASSWORD ||= randomBytes(24).toString('hex');
-env.SCARLET_OM_ADMIN_PASSWORD ||= 'Scarlet!' + randomBytes(24).toString('hex');
-env.SCARLET_OM_FERNET_KEY ||= randomBytes(32).toString('base64url') + '=';
-save();
-fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-if (!fs.existsSync(path.join(configDir, 'private_key.der'))) {
-  const keys = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'der' }, privateKeyEncoding: { type: 'pkcs8', format: 'der' } });
-  fs.writeFileSync(path.join(configDir, 'private_key.der'), keys.privateKey, { mode: 0o600 });
-  fs.writeFileSync(path.join(configDir, 'public_key.der'), keys.publicKey, { mode: 0o600 });
+const save = () => {
+  const tmp = envPath + '.' + randomBytes(12).toString('hex') + '.tmp';
+  const data = Object.entries(env).map(([k, v]) => `${k}=${JSON.stringify(String(v))}`).join('\n') + '\n';
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx', flush: true });
+    fs.renameSync(tmp, envPath);
+  } finally { fs.rmSync(tmp, { force: true }); }
+};
+const bots = [
+  ['scarlet-ingestion', 'IngestionBotRole', 'SCARLET_OM_INGESTION_TOKEN'],
+  ['scarlet-discovery', 'ScarletMetadataReadRole', 'SCARLET_OPENMETADATA_TOKEN'],
+];
+const renewOnly = process.argv.includes('--renew-expiring');
+function status() {
+  return bots.map(([name, , key]) => {
+    const expires = Number(env[key + '_EXPIRES_AT']);
+    const remainingSeconds = env[key] && Number.isSafeInteger(expires) ? Math.floor((expires - Date.now()) / 1000) : null;
+    return { name, remainingSeconds, renewalDue: remainingSeconds === null || remainingSeconds <= 7 * 86400 };
+  });
 }
-if (process.argv.includes('--init')) {
-  console.log('Initialized local credentials and per-instance signing keys. Start OpenMetadata, then run this command again.');
+if (process.argv.includes('--token-status')) {
+  console.log(JSON.stringify({ bots: status(), catalogKeyConfigured: /^[0-9a-f]{64}$/i.test(env.SCARLET_OM_DISCOVERY_CATALOG_KEY_HEX || '') }));
   process.exit(0);
+}
+if (process.argv.slice(2).some(arg => !['--init', '--rotate', '--renew-expiring'].includes(arg)) || process.argv.length > 3) {
+  console.error('Use --init, --token-status, --renew-expiring or --rotate separately.');
+  process.exit(2);
+}
+if (!renewOnly) {
+  env.SCARLET_OM_DISCOVERY_CATALOG_KEY_HEX ||= randomBytes(32).toString('hex');
+  env.SCARLET_OM_DB_PASSWORD ||= randomBytes(24).toString('hex');
+  env.SCARLET_OM_ADMIN_PASSWORD ||= 'Scarlet!' + randomBytes(24).toString('hex');
+  env.SCARLET_OM_FERNET_KEY ||= randomBytes(32).toString('base64url') + '=';
+  save();
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(path.join(configDir, 'private_key.der'))) {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'der' }, privateKeyEncoding: { type: 'pkcs8', format: 'der' } });
+    fs.writeFileSync(path.join(configDir, 'private_key.der'), keys.privateKey, { mode: 0o600 });
+    fs.writeFileSync(path.join(configDir, 'public_key.der'), keys.publicKey, { mode: 0o600 });
+  }
+  if (process.argv.includes('--init')) {
+    console.log('Initialized local credentials and per-instance signing keys. Start OpenMetadata, then run this command again.');
+    process.exit(0);
+  }
 }
 
 const origin = 'http://127.0.0.1:8585';
@@ -35,6 +65,45 @@ async function request(url, method = 'GET', data, token = adminToken, expected =
 }
 async function om(route, method, data, token, expected) { return request(origin + '/api/v1' + route, method, data, token, expected); }
 async function login(password) { return om('/users/login', 'POST', { email: 'admin@open-metadata.org', password: Buffer.from(password).toString('base64') }, null); }
+
+async function issue(id, key) {
+  const issued = await om('/users/generateToken/' + id, 'PUT', { JWTTokenExpiry: '30' });
+  if (!issued?.JWTToken || !(Number(issued.JWTTokenExpiresAt) > Date.now())) throw new Error('Invalid upstream bot token');
+  env[key] = issued.JWTToken;
+  env[key + '_EXPIRES_AT'] = issued.JWTTokenExpiresAt;
+  save();
+}
+
+// Maintenance may only renew existing, locally configured sample bots.
+// No initial credentials, account creation, role changes or password fallback.
+async function renew() {
+  if (!env.SCARLET_OM_ADMIN_PASSWORD || bots.some(([, , key]) => !env[key] || !Number.isSafeInteger(Number(env[key + '_EXPIRES_AT'])))) {
+    throw new Error('Existing sample configuration required');
+  }
+  const due = status().filter(bot => bot.renewalDue).map(bot => bot.name);
+  const planned = [];
+  if (due.length) {
+    adminToken = (await login(env.SCARLET_OM_ADMIN_PASSWORD)).accessToken;
+    if (!adminToken) throw new Error('Existing local administrator unavailable');
+    for (const [name, role, key] of bots) {
+      if (!due.includes(name)) continue;
+      const user = await om('/users/name/' + name + '?fields=roles');
+      const roles = user?.roles?.map(r => r.name) || [];
+      if (user?.name !== name || !user.isBot || user.isAdmin || user.deleted ||
+          !/^[0-9a-f-]{36}$/i.test(user.id) || !roles.includes(role) ||
+          roles.some(r => r !== role && !(name === 'scarlet-ingestion' && r === 'DefaultBotRole'))) {
+        throw new Error('Unexpected sample bot identity or permissions');
+      }
+      planned.push([user.id, key]);
+    }
+  }
+  if (!env.SCARLET_OM_DISCOVERY_CATALOG_KEY_HEX) {
+    env.SCARLET_OM_DISCOVERY_CATALOG_KEY_HEX = randomBytes(32).toString('hex');
+    save();
+  }
+  for (const [id, key] of planned) await issue(id, key);
+  console.log(JSON.stringify({ renewed: due, bots: status(), secretsPrinted: false }));
+}
 
 async function main() {
   let signedIn;
@@ -55,7 +124,7 @@ async function main() {
   ] }, undefined, [200, 201]);
   await om('/roles', 'PUT', { name: 'ScarletMetadataReadRole', policies: ['ScarletMetadataReadPolicy'] }, undefined, [200, 201]);
   const roles = (await om('/roles?limit=100')).data;
-  for (const [name, roleName, key] of [['scarlet-ingestion', 'IngestionBotRole', 'SCARLET_OM_INGESTION_TOKEN'], ['scarlet-discovery', 'ScarletMetadataReadRole', 'SCARLET_OPENMETADATA_TOKEN']]) {
+  for (const [name, roleName, key] of bots) {
     const role = roles.find(r => r.name === roleName);
     if (!role) throw new Error(`Required upstream role missing: ${roleName}`);
     let user;
@@ -65,11 +134,7 @@ async function main() {
     // connection-reading grants are inappropriate for a metadata-only reader.
     if (name === 'scarlet-discovery') await om('/users/' + user.id, 'PATCH', [{ op: 'replace', path: '/roles', value: [{ id: role.id, type: 'role' }] }]);
     if (env[key] && !process.argv.includes('--rotate')) continue;
-    const issued = await om('/users/generateToken/' + user.id, 'PUT', { JWTTokenExpiry: '30' });
-    if (!issued.JWTToken) throw new Error('Upstream bot token missing');
-    env[key] = issued.JWTToken;
-    env[key + '_EXPIRES_AT'] = issued.JWTTokenExpiresAt;
-    save();
+    await issue(user.id, key);
   }
   await om('/tables?database=ScarletPostgres.scarlet_sample&fields=columns,tags,tableConstraints&limit=1', 'GET', undefined, env.SCARLET_OPENMETADATA_TOKEN);
   await om('/services/databaseServices/name/ScarletPostgres?fields=connection', 'GET', undefined, env.SCARLET_OPENMETADATA_TOKEN, [403, 404]);
@@ -90,4 +155,7 @@ async function main() {
   }
   console.log(JSON.stringify({ status: 'configured', sourceId: Number(env.SCARLET_OM_DISCOVERY_SOURCE_ID), ingestionRole: 'IngestionBotRole', discoveryRole: 'ScarletMetadataReadRole', tokenValidityDays: 30, secretsPrinted: false }));
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+(renewOnly ? renew() : main()).catch(error => {
+  console.error(renewOnly ? 'Sample renewal failed. Check local service, credentials and existing bot roles.' : error.message);
+  process.exitCode = 1;
+});

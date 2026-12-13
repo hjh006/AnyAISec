@@ -1,0 +1,11 @@
+# Overlay for an existing synthetic sample installation. No host listeners.
+services:
+  mysql:
+    ports: !reset []
+    restart: unless-stopped
+  mariadb:
+    ports: !reset []
+    restart: unless-stopped
+  mongodb:
+    ports: !reset []
+    restart: unless-stopped
