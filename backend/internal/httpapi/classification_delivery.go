@@ -155,6 +155,11 @@ func classificationDeliveryBearer(w http.ResponseWriter, r *http.Request) (strin
 		operationsFailure(w, store.ErrAutomationUnauthorized)
 		return "", false
 	}
+	protocol := r.Header.Get("X-Scarlet-Node-Protocol")
+	if protocol != "results-v1" && protocol != "results-v2" {
+		fail(w, http.StatusUpgradeRequired, "请升级到仅上报结果的分类交付代理。")
+		return "", false
+	}
 	return sessionHash(token), true
 }
 func (s *server) claimClassificationDelivery(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +170,7 @@ func (s *server) claimClassificationDelivery(w http.ResponseWriter, r *http.Requ
 	var input struct {
 		LeaseID string `json:"leaseId"`
 	}
-	if !readJSONLimit(w, r, &input, 1024) {
+	if !readCustomerJSON(w, r, &input, 1024) {
 		return
 	}
 	out, e := s.store.ClaimClassificationDelivery(r.Context(), digest, input.LeaseID)
@@ -185,7 +190,7 @@ func (s *server) receiveClassificationDelivery(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var input store.ClassificationDeliveryReceipt
-	if !readJSONLimit(w, r, &input, 4<<10) {
+	if !readCustomerJSON(w, r, &input, 4<<10) {
 		return
 	}
 	out, e := s.store.ReceiveClassificationDelivery(r.Context(), digest, input)

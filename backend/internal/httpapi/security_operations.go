@@ -3,8 +3,11 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
@@ -174,6 +177,41 @@ func (s *server) revokeOperationsSource(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(204)
 }
 func (s *server) operationsEvents(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
+	if r.URL.RawQuery != "" {
+		q, pagination, err := operationsPageQuery(r, "sourceId", "category", "severity", "openOnly")
+		if err != nil {
+			operationsFailure(w, err)
+			return
+		}
+		filter := store.OperationsEventPageQuery{
+			OperationsPageQuery: pagination,
+			Category:            q.Get("category"), Severity: q.Get("severity"),
+		}
+		if q.Has("sourceId") {
+			filter.SourceID, err = strconv.ParseInt(q.Get("sourceId"), 10, 64)
+			if err != nil || filter.SourceID < 1 {
+				operationsFailure(w, store.ErrInvalid)
+				return
+			}
+		}
+		if q.Has("openOnly") {
+			switch q.Get("openOnly") {
+			case "true":
+				filter.OpenOnly = true
+			case "false":
+			default:
+				operationsFailure(w, store.ErrInvalid)
+				return
+			}
+		}
+		page, err := s.store.OperationsSecurityEventsPage(r.Context(), ws.ID, user.ID, filter)
+		if err != nil {
+			operationsFailure(w, err)
+			return
+		}
+		respond(w, http.StatusOK, page)
+		return
+	}
 	items, err := s.store.ListOperationsSecurityEvents(r.Context(), ws.ID, user.ID)
 	if err != nil {
 		operationsFailure(w, err)
@@ -182,6 +220,22 @@ func (s *server) operationsEvents(w http.ResponseWriter, r *http.Request, user s
 	respond(w, 200, map[string]any{"items": items})
 }
 func (s *server) controlActions(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
+	if r.URL.RawQuery != "" {
+		q, pagination, err := operationsPageQuery(r, "status")
+		if err != nil {
+			operationsFailure(w, err)
+			return
+		}
+		page, err := s.store.OperationsControlActionsPage(r.Context(), ws.ID, user.ID, store.OperationsControlPageQuery{
+			OperationsPageQuery: pagination, Status: q.Get("status"),
+		})
+		if err != nil {
+			operationsFailure(w, err)
+			return
+		}
+		respond(w, http.StatusOK, page)
+		return
+	}
 	items, err := s.store.ListControlActions(r.Context(), ws.ID, user.ID)
 	if err != nil {
 		operationsFailure(w, err)
@@ -189,9 +243,34 @@ func (s *server) controlActions(w http.ResponseWriter, r *http.Request, user sto
 	}
 	respond(w, 200, map[string]any{"items": items})
 }
+
+func operationsPageQuery(r *http.Request, filters ...string) (url.Values, store.OperationsPageQuery, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, store.OperationsPageQuery{}, store.ErrInvalid
+	}
+	for key, values := range q {
+		if len(values) != 1 || key != "before" && key != "limit" && !slices.Contains(filters, key) {
+			return nil, store.OperationsPageQuery{}, store.ErrInvalid
+		}
+	}
+	pagination := store.OperationsPageQuery{Before: q.Get("before"), Limit: 50}
+	if q.Has("limit") {
+		pagination.Limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || pagination.Limit < 1 || pagination.Limit > store.OperationsPageLimit {
+			return nil, store.OperationsPageQuery{}, store.ErrInvalid
+		}
+	}
+	return q, pagination, nil
+}
+
 func (s *server) createControlAction(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
 	var input store.ControlActionInput
 	if !readJSONLimit(w, r, &input, operationsBodyLimit) {
+		return
+	}
+	if input.Kind == "block_api" && !store.IsRuntimeResultRoute(input.Route) {
+		operationsFailure(w, store.ErrInvalid)
 		return
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
@@ -290,7 +369,14 @@ func (s *server) operationsExternal(kind string, action func(http.ResponseWriter
 }
 func (s *server) receiveSecurityEvent(w http.ResponseWriter, r *http.Request, digest string) {
 	var input store.SecurityEventInput
-	if !readJSONLimit(w, r, &input, operationsBodyLimit) {
+	if !readCustomerJSON(w, r, &input, operationsBodyLimit) {
+		return
+	}
+	// Only the customer-side agent may derive references from business text.
+	// No key here means native machine codes and pre-projected references only.
+	input, err := store.ProjectExternalEvent(input, nil, "", time.Now())
+	if err != nil {
+		operationsFailure(w, err)
 		return
 	}
 	event, replayed, err := s.store.ReceiveSecurityEvent(r.Context(), digest, input)
@@ -316,7 +402,7 @@ func (s *server) postgresControlReceipt(w http.ResponseWriter, r *http.Request, 
 }
 func (s *server) acceptControlReceipt(w http.ResponseWriter, r *http.Request, kind, digest string) {
 	var input store.ControlReceipt
-	if !readJSONLimit(w, r, &input, operationsBodyLimit) {
+	if !readCustomerJSON(w, r, &input, operationsBodyLimit) {
 		return
 	}
 	if err := s.store.RecordControlReceipt(r.Context(), kind, digest, input); err != nil {
@@ -327,7 +413,7 @@ func (s *server) acceptControlReceipt(w http.ResponseWriter, r *http.Request, ki
 }
 func (s *server) claimPostgresControl(w http.ResponseWriter, r *http.Request, digest string) {
 	var input struct{}
-	if !readJSONLimit(w, r, &input, operationsBodyLimit) {
+	if !readCustomerJSON(w, r, &input, operationsBodyLimit) {
 		return
 	}
 	random, err := sessionToken()
@@ -338,6 +424,10 @@ func (s *server) claimPostgresControl(w http.ResponseWriter, r *http.Request, di
 	// The store accepts an opaque operations key whose first character is
 	// alphanumeric; raw URL-base64 randomness may start with '-' or '_'.
 	command, err := s.store.ClaimPostgresControl(r.Context(), digest, "lease_"+random)
+	if errors.Is(err, store.ErrControlRetired) {
+		respond(w, http.StatusOK, map[string]any{"command": nil, "retired": true})
+		return
+	}
 	if err != nil {
 		operationsFailure(w, err)
 		return

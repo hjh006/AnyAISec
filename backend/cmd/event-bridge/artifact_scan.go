@@ -58,7 +58,7 @@ func projectArtifactScan(raw []byte, pin artifactScanPin, assetID int64, now tim
 	}
 	tokens := json.NewDecoder(bytes.NewReader(raw))
 	tokens.UseNumber()
-	if !artifactScanUniqueKeys(tokens, 0) {
+	if !uniqueObjectKeys(tokens, 3) {
 		return nil, invalid
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -131,8 +131,8 @@ func artifactScanCategory(kind, class string) string {
 
 // JSON v1 otherwise accepts repeated object members. Compare field names
 // case-insensitively because the typed decoder accepts those spellings too.
-func artifactScanUniqueKeys(decoder *json.Decoder, depth int) bool {
-	if depth > 3 {
+func uniqueObjectKeys(decoder *json.Decoder, remainingDepth int) bool {
+	if remainingDepth < 0 {
 		return false
 	}
 	token, err := decoder.Token()
@@ -149,14 +149,14 @@ func artifactScanUniqueKeys(decoder *json.Decoder, depth int) bool {
 			}
 			name, ok := key.(string)
 			name = strings.ToLower(name)
-			if !ok || !artifactScanID.MatchString(name) || seen[name] || !artifactScanUniqueKeys(decoder, depth+1) {
+			if !ok || !artifactScanID.MatchString(name) || seen[name] || !uniqueObjectKeys(decoder, remainingDepth-1) {
 				return false
 			}
 			seen[name] = true
 		}
 	case json.Delim('['):
 		for decoder.More() {
-			if !artifactScanUniqueKeys(decoder, depth+1) {
+			if !uniqueObjectKeys(decoder, remainingDepth-1) {
 				return false
 			}
 		}

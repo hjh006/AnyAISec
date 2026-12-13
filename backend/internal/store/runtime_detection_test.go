@@ -337,7 +337,7 @@ func TestRuntimeDetectionPoliciesSignalsAndIndependentRetests(t *testing.T) {
 	for _, entry := range audit.Items {
 		if entry.Action == "runtime.policy_updated" {
 			policyActions++
-			if entry.Actor != ownerName || entry.TargetType != "runtime_policy" || entry.Automated {
+			if entry.Actor != fmt.Sprintf("成员 #%d", owner.ID) || entry.TargetType != "runtime_policy" || entry.Automated {
 				t.Fatal("policy audit lost actor or action projection")
 			}
 		}

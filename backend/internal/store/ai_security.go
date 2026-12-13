@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"github.com/jackc/pgx/v5"
@@ -46,12 +47,20 @@ func aiEditor(ctx context.Context, tx pgx.Tx, ws, actor int64) error {
 	}
 	return nil
 }
+func sensitiveCatalogLabels(cfg aisecurity.Config) bool {
+	return slices.ContainsFunc(cfg.Applications, func(v aisecurity.Application) bool { return dataformat.SensitiveLabel(v.Name) }) ||
+		slices.ContainsFunc(cfg.Principals, func(v aisecurity.Principal) bool { return dataformat.SensitiveLabel(v.Name) }) ||
+		slices.ContainsFunc(cfg.Models, func(v aisecurity.Model) bool { return dataformat.SensitiveLabel(v.Name) }) ||
+		slices.ContainsFunc(cfg.Documents, func(v aisecurity.Document) bool { return dataformat.SensitiveLabel(v.Name) }) ||
+		slices.ContainsFunc(cfg.Tools, func(v aisecurity.Tool) bool { return dataformat.SensitiveLabel(v.Name) })
+}
+
 func (s *Store) SaveAISecurityConfiguration(ctx context.Context, ws, actor, expected int64, cfg aisecurity.Config) (out AISecurityConfiguration, err error) {
 	if expected < 0 || len(cfg.Approvals) > 0 {
 		return out, ErrInvalid
 	}
 	cfg.Approvals = []aisecurity.Approval{}
-	if aisecurity.ValidateConfig(cfg) != nil {
+	if aisecurity.ValidateConfig(cfg) != nil || sensitiveCatalogLabels(cfg) {
 		return out, ErrInvalid
 	}
 	raw, e := json.Marshal(cfg)
@@ -73,13 +82,21 @@ func (s *Store) SaveAISecurityConfiguration(ctx context.Context, ws, actor, expe
 			return ErrConflict
 		}
 		var previousKeys, nextKeys []aisecurity.ArtifactPublisher
+		var previousModelScan, nextModelScan aisecurity.ModelScanPolicy
 		if policy := v.Configuration.Policy.ArtifactProvenance; policy != nil {
 			previousKeys = policy.Publishers
+			if policy.ModelScan != nil {
+				previousModelScan = *policy.ModelScan
+			}
 		}
 		if policy := cfg.Policy.ArtifactProvenance; policy != nil {
 			nextKeys = policy.Publishers
+			if policy.ModelScan != nil {
+				nextModelScan = *policy.ModelScan
+			}
 		}
-		if !slices.Equal(previousKeys, nextKeys) {
+		if v.Configuration.Policy.RequireZeroRetentionNoTraining != cfg.Policy.RequireZeroRetentionNoTraining ||
+			!slices.Equal(previousKeys, nextKeys) || !slices.Equal(previousModelScan.Scanners, nextModelScan.Scanners) || !slices.Equal(previousModelScan.RequiredModelIDs, nextModelScan.RequiredModelIDs) {
 			role, err := checkRole(ctx, tx, ws, actor, true)
 			if err != nil {
 				return err
@@ -88,15 +105,7 @@ func (s *Store) SaveAISecurityConfiguration(ctx context.Context, ws, actor, expe
 				return ErrForbidden
 			}
 		}
-		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_configurations SET revision=revision+1,configuration=$2,updated_by=$3,updated_at=now() WHERE workspace_id=$1`, ws, raw, actor)
-		if e != nil {
-			return e
-		}
-		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_approvals SET status='invalidated' WHERE workspace_id=$1 AND status IN ('proposed','approved')`, ws)
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='当前AI目录配置已变化。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
+		if e = writeAIDraft(ctx, tx, ws, actor, raw); e != nil {
 			return e
 		}
 		out, e = aiConfiguration(ctx, tx, ws, false)
@@ -105,11 +114,39 @@ func (s *Store) SaveAISecurityConfiguration(ctx context.Context, ws, actor, expe
 	return
 }
 
+// Callers must hold the configuration row lock and validate the full draft,
+// including the caller's authority to change trust anchors and policies.
+func writeAIDraft(ctx context.Context, tx pgx.Tx, ws, actor int64, raw []byte) error {
+	_, e := tx.Exec(ctx, `UPDATE plume.ai_security_configurations SET revision=revision+1,configuration=$2,updated_by=$3,updated_at=now() WHERE workspace_id=$1`, ws, raw, actor)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec(ctx, `UPDATE plume.ai_security_approvals SET status='invalidated' WHERE workspace_id=$1 AND status IN ('proposed','approved')`, ws)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='当前AI目录配置已变化。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
+		return e
+	}
+	return nil
+}
+
 const aiApprovalColumns = `id,configuration_revision,request_digest,catalog_digest,request_metadata,status,requested_by,reviewed_by,expires_at,created_at,note,COALESCE(task_lease_digest,'')`
 
-func aiScanApproval(row pgx.Row) (v AISecurityApproval, e error) {
+const aiApprovalResultColumns = aiApprovalColumns + `,(SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1)`
+
+func aiScanApprovalResult(row pgx.Row) (AISecurityApproval, error) {
+	return aiScanApproval(row, true)
+}
+
+func aiScanApproval(row pgx.Row, public bool) (v AISecurityApproval, e error) {
 	var raw []byte
-	e = row.Scan(&v.ID, &v.ConfigurationRevision, &v.RequestDigest, &v.CatalogDigest, &raw, &v.Status, &v.RequestedBy, &v.ReviewedBy, &v.ExpiresAt, &v.CreatedAt, &v.Note, &v.LeaseChainDigest)
+	dest := []any{&v.ID, &v.ConfigurationRevision, &v.RequestDigest, &v.CatalogDigest, &raw, &v.Status, &v.RequestedBy, &v.ReviewedBy, &v.ExpiresAt, &v.CreatedAt, &v.Note, &v.LeaseChainDigest}
+	var key flowResultKey
+	if public {
+		dest = append(dest, &key)
+	}
+	e = row.Scan(dest...)
 	if e != nil {
 		return v, storeError(e)
 	}
@@ -127,28 +164,30 @@ func aiScanApproval(row pgx.Row) (v AISecurityApproval, e error) {
 	v.PrincipalID = r.PrincipalID
 	v.ToolID = r.ToolID
 	v.Action = r.Action
-	v.Target = r.Target
-	v.Arguments = r.Arguments
+	var ref CatalogApprovalRequest
+	if e = json.Unmarshal(raw, &ref); e != nil {
+		return
+	}
+	v.TargetRef, v.ArgumentRefs = ref.TargetRef, ref.ArgumentRefs
+	if public && v.TargetRef == 0 {
+		// Unbound legacy entries cannot grant runtime authority. Preserve their
+		// status and correlations without redistributing the old request metadata.
+		v.RequestID = key.ref("ai-approval-request", v.RequestID)
+		v.TaskID = key.ref("ai-decision-task", v.TaskID)
+		v.ApplicationID = key.ref("ai-decision-app", v.ApplicationID)
+		v.PrincipalID = key.ref("ai-decision-principal", v.PrincipalID)
+		v.ToolID = key.ref("ai-approval-tool", v.ToolID)
+		v.Action = key.ref("ai-approval-action", v.Action)
+		v.CatalogDigest, v.RequestDigest, v.LeaseChainDigest = "", "", ""
+		v.LeaseProtocolVersion, v.ArgumentRefs = "", nil
+	}
+	if v.Note != "" {
+		v.Note = v.Status
+	}
 	return
 }
 func aiApproval(ctx context.Context, tx pgx.Tx, ws, id int64) (AISecurityApproval, error) {
-	return aiScanApproval(tx.QueryRow(ctx, `SELECT `+aiApprovalColumns+` FROM plume.ai_security_approvals WHERE workspace_id=$1 AND id=$2`, ws, id))
-}
-func aiApprovals(ctx context.Context, tx pgx.Tx, ws, revision int64) ([]AISecurityApproval, error) {
-	rows, e := tx.Query(ctx, `SELECT `+aiApprovalColumns+` FROM plume.ai_security_approvals WHERE workspace_id=$1 ORDER BY id DESC LIMIT 100`, ws)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	items := []AISecurityApproval{}
-	for rows.Next() {
-		v, e := aiScanApproval(rows)
-		if e != nil {
-			return nil, e
-		}
-		items = append(items, v)
-	}
-	return items, rows.Err()
+	return aiScanApprovalResult(tx.QueryRow(ctx, `SELECT `+aiApprovalResultColumns+` FROM plume.ai_security_approvals WHERE workspace_id=$1 AND id=$2`, ws, id))
 }
 func aiAttachApprovals(ctx context.Context, tx pgx.Tx, ws, revision int64, cfg *aisecurity.Config) error {
 	digest := aisecurity.ConfigDigest(*cfg)
@@ -158,16 +197,25 @@ func aiAttachApprovals(ctx context.Context, tx pgx.Tx, ws, revision int64, cfg *
 	}
 	defer rows.Close()
 	cfg.Approvals = []aisecurity.Approval{}
+	rowsRead := 0
 	for rows.Next() {
-		v, e := aiScanApproval(rows)
+		v, e := aiScanApproval(rows, false)
 		if e != nil {
 			return e
 		}
-		if len(cfg.Approvals) >= 1000 {
+		rowsRead++
+		if rowsRead > 1000 {
 			return ErrRuntimeLimit
 		}
-		if v.ReviewedBy == nil {
+		if v.ReviewedBy == nil || v.TargetRef == 0 {
 			continue
+		}
+		if v.TargetRef > 0 {
+			tool := approvalTool(*cfg, v.ToolID)
+			if v.TargetRef > len(tool.Targets) {
+				return ErrForbidden
+			}
+			v.Target = tool.Targets[v.TargetRef-1]
 		}
 		cfg.Approvals = append(cfg.Approvals, aisecurity.Approval{ID: fmt.Sprint(v.ID), LeaseChainDigest: v.LeaseChainDigest, LeaseProtocolVersion: v.LeaseProtocolVersion, RequestDigest: v.RequestDigest, CatalogDigest: v.CatalogDigest, ApplicationID: v.ApplicationID, PrincipalID: v.PrincipalID, ToolID: v.ToolID, Action: v.Action, Target: v.Target, ApprovedBy: fmt.Sprintf("user:%d", *v.ReviewedBy), ExpiresAt: v.ExpiresAt})
 	}
@@ -186,87 +234,25 @@ func (s *Store) AISecurityBundle(ctx context.Context, ws, actor int64) (out AISe
 			return e
 		}
 		out.AISecurityConfiguration = v
-		rows, e := tx.Query(ctx, `SELECT id,configuration_revision,decision,created_at FROM plume.ai_security_decisions WHERE workspace_id=$1 ORDER BY id DESC LIMIT 100`, ws)
+		decisions, e := aiDecisionHistory.read(ctx, tx, ws, 0, AISecurityHistoryQuery{Limit: 100})
+		out.Decisions = decisions.Items
 		if e != nil {
 			return e
 		}
-		for rows.Next() {
-			var d AISecurityDecisionRecord
-			var raw []byte
-			if e = rows.Scan(&d.ID, &d.ConfigurationRevision, &raw, &d.CreatedAt); e != nil {
-				rows.Close()
-				return e
-			}
-			if e = json.Unmarshal(raw, &d.Decision); e != nil {
-				rows.Close()
-				return e
-			}
-			d.Mode = "evaluation"
-			out.Decisions = append(out.Decisions, d)
-		}
-		e = rows.Err()
-		rows.Close()
+		evaluations, e := aiEvaluationHistory.read(ctx, tx, ws, 0, AISecurityHistoryQuery{Limit: 30})
+		out.Evaluations = evaluations.Items
 		if e != nil {
 			return e
 		}
-		rows, e = tx.Query(ctx, `SELECT id,result,created_at FROM plume.ai_security_evaluations WHERE workspace_id=$1 ORDER BY id DESC LIMIT 30`, ws)
+		approvals, e := aiApprovalHistory.read(ctx, tx, ws, 0, AISecurityHistoryQuery{Limit: 100})
 		if e != nil {
 			return e
 		}
-		for rows.Next() {
-			var id int64
-			var raw []byte
-			var at time.Time
-			if e = rows.Scan(&id, &raw, &at); e != nil {
-				rows.Close()
-				return e
-			}
-			var batch AISecurityEvaluation
-			if e = json.Unmarshal(raw, &batch); e != nil {
-				rows.Close()
-				return e
-			}
-			batch.ID = id
-			batch.CreatedAt = at
-			out.Evaluations = append(out.Evaluations, batch)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
-		}
-		out.Approvals, e = aiApprovals(ctx, tx, ws, v.Revision)
-		if e != nil {
-			return e
-		}
-		out.HistoryCoverage = map[string]AISecurityHistoryWindow{}
-		for _, item := range []struct {
-			collection, table string
-			limit, count      int
-			last              int64
-		}{
-			{"decisions", "plume.ai_security_decisions", 100, len(out.Decisions), 0},
-			{"evaluations", "plume.ai_security_evaluations", 30, len(out.Evaluations), 0},
-			{"approvals", "plume.ai_security_approvals", 100, len(out.Approvals), 0},
-		} {
-			window := AISecurityHistoryWindow{Limit: item.limit}
-			if item.count == item.limit {
-				switch item.collection {
-				case "decisions":
-					item.last = out.Decisions[item.count-1].ID
-				case "evaluations":
-					item.last = out.Evaluations[item.count-1].ID
-				case "approvals":
-					item.last = out.Approvals[item.count-1].ID
-				}
-				if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+item.table+` WHERE workspace_id=$1 AND id<$2)`, ws, item.last).Scan(&window.HasMore); e != nil {
-					return e
-				}
-				if window.HasMore {
-					window.NextCursor = aiOperationsNext(item.last, aiHistoryScope(item.collection, ws, AISecurityHistoryQuery{}))
-				}
-			}
-			out.HistoryCoverage[item.collection] = window
+		out.Approvals = approvals.Items
+		out.HistoryCoverage = map[string]AISecurityHistoryWindow{
+			"decisions":   decisions.AISecurityHistoryWindow,
+			"evaluations": evaluations.AISecurityHistoryWindow,
+			"approvals":   approvals.AISecurityHistoryWindow,
 		}
 		c := v.Configuration
 		out.Coverage = AISecurityCoverage{Mode: "evaluation", Assets: len(c.Applications) + len(c.Documents) + len(c.Models) + len(c.Tools), TrustedSources: 0, Limitations: []string{"服务端目录由授权人员配置，不等于已验证的源端资产/ACL观察。", "控制台请求的应用和主体是评估声明，不是运行时认证身份。", "决策与评测不表示实际检索、模型调用或工具执行；真实执行需客户侧接入及独立来源证据。", "最近100条决策、30批评测与100条审批预览，导出采用相同有界范围。"}}
@@ -275,7 +261,7 @@ func (s *Store) AISecurityBundle(ctx context.Context, ws, actor int64) (out AISe
 	return
 }
 func (s *Store) EvaluateAISecurity(ctx context.Context, ws, actor int64, r aisecurity.Request) (out AISecurityDecisionRecord, err error) {
-	if len(r.Input)+len(r.Output) > 2<<20 {
+	if r.Input != "" || r.Output != "" {
 		return out, ErrInvalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -289,7 +275,11 @@ func (s *Store) EvaluateAISecurity(ctx context.Context, ws, actor int64, r aisec
 		if e = aiAttachApprovals(ctx, tx, ws, v.Revision, &v.Configuration); e != nil {
 			return e
 		}
-		out.Decision = aisecurity.Evaluate(v.Configuration, r, time.Now().UTC())
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		out.Decision = decisionHistoryResult(key, aisecurity.Evaluate(v.Configuration, r, time.Now().UTC()))
 		out.ConfigurationRevision = v.Revision
 		out.Mode = "evaluation"
 		raw, e := json.Marshal(out.Decision)
@@ -312,7 +302,8 @@ func (s *Store) PublishAISecurity(ctx context.Context, ws, actor, expected, eval
 		if role != "owner" && role != "reviewer" {
 			return ErrForbidden
 		}
-		if _, e = tx.Exec(ctx, `SELECT id FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws); e != nil {
+		var packKey flowResultKey
+		if e = tx.QueryRow(ctx, `SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws).Scan(&packKey); e != nil {
 			return e
 		}
 		v, e := aiConfiguration(ctx, tx, ws, true)
@@ -348,25 +339,30 @@ func (s *Store) PublishAISecurity(ctx context.Context, ws, actor, expected, eval
 		if summary.Digest != gate.Pack.Digest {
 			return ErrEvidenceRequired
 		}
-		var latestPack int64
-		if e = tx.QueryRow(ctx, `SELECT id FROM plume.ai_security_regression_packs WHERE workspace_id=$1 AND pack_id=$2 ORDER BY id DESC LIMIT 1`, ws, summary.PackID).Scan(&latestPack); e != nil {
+		latest, e := aiRegressionFamily(ctx, tx, ws, packKey, summary.PackID, summary.Version)
+		if e != nil {
 			return e
 		}
-		if latestPack != summary.ID {
+		if latest.id != summary.ID {
 			return ErrEvidenceRequired
 		}
 		now := time.Now().UTC()
+		if !aisecurity.ModelScanPublicationAllowed(v.Configuration, now) || !aisecurity.DestinationPublicationAllowed(v.Configuration, now) {
+			return ErrEvidenceRequired
+		}
 		if !aiEvaluateRegression(v.Configuration, v.Revision, pack, summary, now).GateEligible {
 			return ErrEvidenceRequired
 		}
-		review, _ := json.Marshal([]AISecurityPublicationReview{{ActorID: actor, ConfigurationRevision: v.Revision, Note: strings.TrimSpace(note), CreatedAt: now, PackDigest: summary.Digest, EngineVersion: aisecurity.RuntimeProtocolVersion, RecheckedAt: &now}})
-		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_evaluations SET result=jsonb_set(result,'{publicationReviews}',COALESCE(result->'publicationReviews','[]'::jsonb)||$3::jsonb) WHERE workspace_id=$1 AND id=$2`, ws, evaluationID, review)
+		e = recordAIPublicationReview(ctx, tx, ws, evaluationID, actor, v.Revision, summary.Digest, now)
 		if e != nil {
 			return e
 		}
 		raw, _ := json.Marshal(v.Configuration)
 		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_configurations SET published_revision=revision,published_configuration=$2,published_digest=$3,published_by=$4,published_at=now() WHERE workspace_id=$1`, ws, raw, digest, actor)
 		if e != nil {
+			return e
+		}
+		if e = queueAIMonitor(ctx, tx, ws); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='当前AI目录配置已变化。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {

@@ -142,7 +142,7 @@ func applyScenarioRuntimeEvidence(ctx context.Context, tx pgx.Tx, ws int64, run 
 			recordID = item.ID
 		}
 	}
-	evidenceRef := scenarioEvidence(run, "runtime_window", "runtime", fmt.Sprintf("runtime-audit:%d/source:%d", recordID, scope.SourceID), fmt.Sprintf("来源%d/服务%s；%s至%s，台账匹配%d项/采用%d项。", scope.SourceID, scope.Service, scope.From.Format(time.RFC3339), scope.To.Format(time.RFC3339), window.Total, len(window.Items)), observedAt, window)
+	evidenceRef := scenarioEvidence(run, "runtime_window", "runtime", fmt.Sprintf("runtime-audit:%d/source:%d", recordID, scope.SourceID), fmt.Sprintf("来源%d；%s至%s，台账匹配%d项/采用%d项。", scope.SourceID, scope.From.Format(time.RFC3339), scope.To.Format(time.RFC3339), window.Total, len(window.Items)), observedAt, scenarioEvidenceResult{ObservationID: recordID, Observed: window.Total, Complete: !window.Truncated})
 	basis, e := scenarioCheckBasis(ctx, tx, "G03")
 	if e != nil {
 		return e
@@ -222,9 +222,9 @@ func applyScenarioRuntimeEvidence(ctx context.Context, tx pgx.Tx, ws int64, run 
 				d := evaluateRuntimeDetection(p, g.events, key, scope.To, subject, required[key])
 				d.SourceID = g.source
 				f := scenarioFinding("runtime_"+flowID(fmt.Sprint(g.source), g.method, key.route, p.Rule, p.ScopeKey, subject), runtimeDetectionTitle(p.Rule), "G03", "按本次采用的版本化技术策略判断所选窗口内已观察请求。", "仅所列来源、接口及观察窗口；客户地域/接收方标签不等于已证实跨境路径。", basis)
-				f.RuleVersion = fmt.Sprintf("%s/%s/v%d/id%d", p.Rule, p.ScopeKey, p.Revision, p.ID)
+				f.RuleVersion = fmt.Sprintf("%s/v%d/id%d", p.Rule, p.Revision, p.ID)
 				f.EvidenceRefs = []string{evidenceRef}
-				f.Observed = fmt.Sprintf("来源%d，%s %s；策略窗口%s至%s；请求%d，命中%d，可观察分母%d；阈值%d，最少请求%d。", g.source, g.method, g.route, d.WindowStart.Format(time.RFC3339), d.WindowEnd.Format(time.RFC3339), d.Requests, d.Matched, d.Observed, p.Threshold, p.MinRequests)
+				f.Observed = fmt.Sprintf("来源%d，%s；策略窗口%s至%s；请求%d，命中%d，可观察分母%d；阈值%d，最少请求%d。", g.source, g.method, d.WindowStart.Format(time.RFC3339), d.WindowEnd.Format(time.RFC3339), d.Requests, d.Matched, d.Observed, p.Threshold, p.MinRequests)
 				if p.Rule == "credential_cleartext_transport" {
 					hops := []string{}
 					for _, o := range g.events {
@@ -239,7 +239,7 @@ func applyScenarioRuntimeEvidence(ctx context.Context, tx pgx.Tx, ws int64, run 
 				if p.Rule == "volume_limit" {
 					f.Observed += fmt.Sprintf(" 数据量单位%s，配置上限%d；未观察到的量不补零。", p.VolumeUnit, p.MaxVolume)
 				}
-				ref := scenarioEvidence(run, f.ID+"_policy", "runtime_policy", fmt.Sprintf("runtime-policy:%d/scope:%s/revision:%d", p.ID, p.ScopeKey, p.Revision), f.Coverage, observedAt, d)
+				ref := scenarioEvidence(run, f.ID+"_policy", "runtime_policy", fmt.Sprintf("runtime-policy:%d/revision:%d", p.ID, p.Revision), f.Coverage, observedAt, scenarioEvidenceResult{Revision: int64(p.Revision), Requests: int64(d.Requests), Observed: d.Observed, Matched: d.Matched})
 				f.EvidenceRefs = append(f.EvidenceRefs, ref)
 				switch {
 				case !g.current:

@@ -71,7 +71,7 @@ func TestGatewayHighImpactApprovalInvalidatedWithoutCatalogChangeCannotExecute(t
 				t.Fatal(err)
 			}
 			now := time.Now().UTC()
-			request := aisecurity.Request{RequestID: "current-approval-mcp-request", Kind: "tool", ApplicationID: "app", PrincipalID: "principal", ToolID: "tool", Action: "update", Target: "record-17", Arguments: map[string]string{"status": "reviewed"}, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+			request := aisecurity.Request{RequestID: "0123456789abcdef0123456789abcdef", Kind: "tool", ApplicationID: "app", PrincipalID: "principal", ToolID: "tool", Action: "update", Target: "record-17", Arguments: map[string]string{"status": "reviewed"}, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
 			var root store.GatewayTask
 			if hasParent {
 				input := store.GatewayTaskInput{ApplicationID: "app", PrincipalID: "principal", CredentialID: credential.ID, Purpose: "support", CatalogDigest: cfg.CatalogDigest, ToolIDs: []string{"tool"}, ToolScopes: []gatewaygovernance.TaskToolScope{{ToolID: "tool", Actions: []string{"update"}, Targets: []string{"record-17"}}}, MaxSteps: 3, BudgetMicros: 100, MaxDelegationDepth: 1, ExpiresAt: now.Add(time.Hour)}

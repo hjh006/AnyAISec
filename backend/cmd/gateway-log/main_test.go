@@ -17,7 +17,7 @@ func TestForwardSkipsInvalidLinesAndRetriesExactBytes(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/runtime/gateway" ||
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/runtime/gateway/results" ||
 			r.Header.Get("Authorization") != "Bearer fixture-token" || r.Header.Get("Content-Type") != "application/json" {
 			t.Error("unexpected delivery request")
 		}
@@ -33,7 +33,8 @@ func TestForwardSkipsInvalidLinesAndRetriesExactBytes(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"accepted":1}`))
 	}))
 	defer server.Close()
 
@@ -45,13 +46,13 @@ func TestForwardSkipsInvalidLinesAndRetriesExactBytes(t *testing.T) {
 		event + "," + strings.Replace(event, "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdee", 1) + "\n\n  " + event)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	rejected, err := forward(ctx, server.Client(), endpoint, "fixture-token", input)
+	rejected, err := forward(ctx, server.Client(), endpoint, "fixture-token", []byte(strings.Repeat("k", 32)), input)
 	if err != nil || rejected != 3 {
 		t.Fatalf("forward returned rejected=%d error=%v", rejected, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(bodies) != 2 || bodies[0] != "["+event+"]" || bodies[0] != bodies[1] {
+	if len(bodies) != 2 || strings.Contains(bodies[0], "/orders/") || !strings.Contains(bodies[0], `"routeRef":`) || strings.Contains(bodies[0], "0123456789abcdef0123456789abcdef") || bodies[0] != bodies[1] {
 		t.Fatal("forwarder changed the validated body or accepted a malformed record")
 	}
 }

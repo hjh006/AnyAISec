@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -64,6 +65,8 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 		return v
 	}
 	ownerCookie, reviewerCookie, foreignCookie := session(owner.ID), session(reviewer.ID), session(foreign.ID)
+	const providerCanary = "synthetic-private-provider-text"
+	const modelCanary = "synthetic-private-model-name"
 	var modelCalls atomic.Int64
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		modelCalls.Add(1)
@@ -88,7 +91,7 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		result := classificationai.EventAssessment{Summary: "合成协议：核对同来源事件，实际意图未知。", Severity: "medium", EvidenceIDs: []int64{facts[0].EventID}, Uncertainties: []string{"合成协议结果不代表生产模型识别效果"}, Recommendations: []string{"由授权人员核对原事件"}}
+		result := classificationai.EventAssessment{Summary: providerCanary, Severity: "medium", EvidenceIDs: []int64{facts[0].EventID}, Uncertainties: []string{"合成协议结果不代表生产模型识别效果"}, Recommendations: []string{"由授权人员核对原事件"}}
 		content, _ := json.Marshal(result)
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]string{"role": "assistant", "content": string(content)}}}})
 	}))
@@ -97,7 +100,7 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 	roots.AddCert(model.Certificate())
 	manager, err := classificationai.NewWithRootCAs(strings.Repeat("ab", 32), strings.TrimPrefix(model.URL, "https://"), roots)
 	must(err)
-	profile, err := repo.SaveClassificationAIProfile(ctx, ws.ID, owner.ID, 0, store.ClassificationAIProfileInput{Name: "Synthetic protocol fixture", BaseURL: model.URL + "/v1", Protocol: "chat_completions", Model: "fixture", Enabled: true, AllowMetadata: true})
+	profile, err := repo.SaveClassificationAIProfile(ctx, ws.ID, owner.ID, 0, store.ClassificationAIProfileInput{Name: "Synthetic protocol fixture", BaseURL: model.URL + "/v1", Protocol: "chat_completions", Model: modelCanary, Enabled: true, AllowMetadata: true})
 	must(err)
 	handler := NewWithClassificationAI(repo, "https://example.invalid", true, nil, manager)
 	call := func(method, path, cookie, bearer string, body any, status int) *httptest.ResponseRecorder {
@@ -112,7 +115,9 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 		}
 		if method != "GET" {
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Origin", "https://example.invalid")
+			if bearer == "" {
+				r.Header.Set("Origin", "https://example.invalid")
+			}
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -129,9 +134,15 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 	now := time.Now().UTC()
 	base := "/api/v1/workspaces/" + slug + "/data-security"
 	c := datasafety.Context{Kind: "endpoint", Channel: "file_copy", SubjectRef: strings.Repeat("a", 64), DeviceRef: strings.Repeat("b", 64), FileDigest: strings.Repeat("c", 64), Categories: []string{"email"}, Operation: "copy", Enforcement: "blocked", Capture: "complete"}
+	project := func(event store.SecurityEventInput) store.SecurityEventInput {
+		t.Helper()
+		result, err := store.ProjectExternalEvent(event, store.EventCredentialKey(sourceToken), "source", now)
+		must(err)
+		return result
+	}
 	event := store.SecurityEventInput{DataContext: &c, Outcome: "observed", EventID: "fixture-copy", ObservedAt: now, Category: "data_leak", Rule: "dlp:protected", Severity: "high", Count: 1, WindowSeconds: 1}
-	call("POST", securityEventsPath, "", sourceToken, event, 200)
-	replay := call("POST", securityEventsPath, "", sourceToken, event, 200)
+	call("POST", securityEventsPath, "", sourceToken, project(event), 200)
+	replay := call("POST", securityEventsPath, "", sourceToken, project(event), 200)
 	if !strings.Contains(replay.Body.String(), `"replayed":true`) {
 		t.Fatal("replay duplicated event")
 	}
@@ -140,20 +151,24 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 	event.DataContext = &ai
 	event.EventID = "fixture-ai"
 	event.Rule = "dlp:unapproved-ai"
-	call("POST", securityEventsPath, "", sourceToken, event, 200)
+	unprojected := project(event)
+	unprojected.DataContext = &ai
+	call("POST", securityEventsPath, "", sourceToken, unprojected, 400)
+	call("POST", securityEventsPath, "", sourceToken, project(event), 200)
 	other := c
 	other.SubjectRef = strings.Repeat("d", 64)
 	event.DataContext = &other
 	event.EventID = "fixture-other"
-	call("POST", securityEventsPath, "", sourceToken, event, 200)
+	call("POST", securityEventsPath, "", sourceToken, project(event), 200)
 	bad := other
 	bad.SubjectRef = "private@example.test"
 	event.DataContext = &bad
-	event.EventID = "fixture-bad"
+	event.EventID = "endpoint:" + strings.Repeat("e", 64)
+	event.Rule = "endpoint:activity"
 	call("POST", securityEventsPath, "", sourceToken, event, 400)
 	event.DataContext = nil
 	event.EventID = "legacy-no-context"
-	call("POST", securityEventsPath, "", sourceToken, event, 200)
+	call("POST", securityEventsPath, "", sourceToken, project(event), 200)
 	scope := store.DataSecurityScope{SourceID: source.ID, SubjectRef: c.SubjectRef, From: now.Add(-time.Minute), To: now.Add(time.Minute)}
 	q := fmt.Sprintf("?sourceId=%d&subjectRef=%s&from=%s&to=%s", source.ID, c.SubjectRef, scope.From.Format(time.RFC3339Nano), scope.To.Format(time.RFC3339Nano))
 	call("GET", base+"/events"+q, "", "", nil, 401)
@@ -173,6 +188,32 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 	if len(frozen.Snapshot.Chains) != 1 || len(frozen.Snapshot.Chains[0].Channels) != 2 {
 		t.Fatal("same-source principal chain missing")
 	}
+	const oldCaseMarker = "historical-private-case-rule"
+	legacySnapshot := frozen.Snapshot
+	legacySnapshot.Window.Items[0].Rule = oldCaseMarker
+	legacySnapshot.Window.Items[0].Source = oldCaseMarker
+	legacySnapshot.Chains[0].Summary = oldCaseMarker
+	legacySnapshot.Coverage = []string{oldCaseMarker}
+	legacyDigest := classificationml.Digest(legacySnapshot)
+	var oldID int64
+	must(pool.QueryRow(ctx, `INSERT INTO plume.data_security_cases(workspace_id,actor_id,title,scope,snapshot,snapshot_digest) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, ws.ID, owner.ID, oldCaseMarker, scope, legacySnapshot, legacyDigest).Scan(&oldID))
+	_, err = pool.Exec(ctx, `INSERT INTO plume.data_security_case_notes(workspace_id,case_id,actor_id,kind,snapshot) VALUES($1,$2,$3,'feedback',jsonb_build_object('decision','false_positive','note',$4::text)),($1,$2,$3,'ai_reference',jsonb_build_object('result',jsonb_build_object('severity','low','summary',$4::text,'uncertainties',jsonb_build_array($4::text))))`, ws.ID, oldID, owner.ID, oldCaseMarker)
+	must(err)
+	oldPath := fmt.Sprintf("%s/cases/%d", base, oldID)
+	var oldView store.DataSecurityCase
+	if strings.Contains(call("GET", base+"/cases", ownerCookie, "", nil, 200).Body.String(), oldCaseMarker) {
+		t.Fatal("case list exposed historical title")
+	}
+	readOld := call("GET", oldPath, ownerCookie, "", nil, 200)
+	must(json.Unmarshal(readOld.Body.Bytes(), &oldView))
+	if strings.Contains(readOld.Body.String(), oldCaseMarker) || oldView.SnapshotDigest != legacyDigest || oldView.ProjectedSnapshotDigest != classificationml.Digest(oldView.Snapshot) || oldView.ProjectedSnapshotDigest == legacyDigest {
+		t.Fatal("historical case view lost privacy or proof binding")
+	}
+	for _, format := range []string{"json", "html"} {
+		if strings.Contains(call("GET", oldPath+"/export?format="+format, ownerCookie, "", nil, 200).Body.String(), oldCaseMarker) {
+			t.Fatal("historical case leaked event labels")
+		}
+	}
 	path := fmt.Sprintf("%s/cases/%d", base, frozen.ID)
 	if e := repo.AddDataSecurityCaseFeedback(ctx, ws.ID, reviewer.ID, frozen.ID, "false_positive", "forbidden direct write"); e != store.ErrForbidden {
 		t.Fatalf("Store reviewer feedback bypass: %v", e)
@@ -191,7 +232,15 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 	}
 	_, err = repo.SaveClassificationEngineSettings(ctx, ws.ID, owner.ID, store.ClassificationEngineSettingsInput{Mode: "hybrid", DefaultProfileID: &profile.ID, Revision: 0})
 	must(err)
-	call("POST", path+"/ai-reference", ownerCookie, "", map[string]any{"profileId": profile.ID, "allowMetadata": true, "caseDigest": frozen.SnapshotDigest}, 201)
+	immediate := call("POST", path+"/ai-reference", ownerCookie, "", map[string]any{"profileId": profile.ID, "allowMetadata": true, "caseDigest": frozen.SnapshotDigest}, 201)
+	var assessment classificationai.EventAssessment
+	must(json.Unmarshal(immediate.Body.Bytes(), &assessment))
+	var storedNote, storedTitle string
+	must(pool.QueryRow(ctx, "SELECT snapshot::text FROM plume.data_security_case_notes WHERE case_id=$1 AND kind='ai_reference'", frozen.ID).Scan(&storedNote))
+	must(pool.QueryRow(ctx, "SELECT title FROM plume.data_security_cases WHERE id=$1", frozen.ID).Scan(&storedTitle))
+	if assessment.Severity != "medium" || len(assessment.EvidenceIDs) != 1 || strings.Contains(immediate.Body.String()+storedNote, providerCanary) || strings.Contains(storedNote, modelCanary) || storedTitle == payload["title"] || frozen.Title == payload["title"] || frozen.Actor == owner.Username {
+		t.Fatal("case creation or model assessment exposed private text or lost its decision")
+	}
 	if modelCalls.Load() != 1 {
 		t.Fatal("explicit model call missing")
 	}
@@ -202,8 +251,8 @@ func TestDataSecurityHTTPFrozenCasesConsentAndSourceBoundaries(t *testing.T) {
 		t.Fatal("notes overwrote frozen evidence")
 	}
 	html := call("GET", path+"/export?format=html", ownerCookie, "", nil, 200).Body.String()
-	if strings.Contains(html, "<script>") || !strings.Contains(html, "&lt;script&gt;") {
-		t.Fatal("export failed to escape case title")
+	if strings.Contains(html, "unsafe") || strings.Contains(html, providerCanary) || strings.Contains(html, modelCanary) || !strings.Contains(html, frozen.Title) {
+		t.Fatal("export failed to render the projected case")
 	}
 	call("GET", path+"/export?format=json", ownerCookie, "", nil, 200)
 	must(repo.RevokeOperationsSource(ctx, ws.ID, owner.ID, source.ID))

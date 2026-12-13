@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
@@ -28,7 +27,7 @@ func (s *server) classificationWorkbenchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+base+"/publications/{id}/review", s.workspace(false, s.reviewClassificationPublication))
 	mux.HandleFunc("GET "+base+"/publications/{id}/export.csv", s.workspace(false, s.exportClassificationPublicationCSV))
 	mux.HandleFunc("GET "+base+"/publications/{id}/export.json", s.workspace(false, s.exportClassificationPublicationJSON))
-	mux.HandleFunc("POST /api/v1/workspaces/{slug}/discovery/rules/test", s.workspace(false, s.testClassificationRule))
+	mux.HandleFunc("POST /api/v1/workspaces/{slug}/discovery/rules/test", s.workspace(false, customerNodeOnly))
 }
 
 func classificationWorkbenchFailure(w http.ResponseWriter, err error) {
@@ -45,10 +44,15 @@ func classificationWorkbenchFailure(w http.ResponseWriter, err error) {
 }
 
 func (s *server) classificationWorkbench(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	q, err := exactQuery(r, "page", "pageSize", "taxonomyId", "q", "source", "system", "kind", "category", "businessLevel", "statutoryCategory", "status")
+	if err != nil {
+		classificationWorkbenchFailure(w, err)
+		return
+	}
 	page, size := 1, 50
 	for key, target := range map[string]*int{"page": &page, "pageSize": &size} {
-		if value := r.URL.Query().Get(key); value != "" {
-			n, e := strconv.Atoi(value)
+		if q.Has(key) {
+			n, e := strconv.Atoi(q.Get(key))
 			if e != nil || n < 1 {
 				fail(w, 400, "分页参数无效。")
 				return
@@ -56,11 +60,14 @@ func (s *server) classificationWorkbench(w http.ResponseWriter, r *http.Request,
 			*target = n
 		}
 	}
-	taxonomy, ok := optionalQueryID(w, r, "taxonomyId")
-	if !ok {
-		return
+	var taxonomy int64
+	if q.Has("taxonomyId") {
+		taxonomy, err = positiveID(q.Get("taxonomyId"))
+		if err != nil {
+			classificationWorkbenchFailure(w, err)
+			return
+		}
 	}
-	q := r.URL.Query()
 	result, err := s.store.ClassificationWorkbench(r.Context(), ws.ID, u.ID, store.ClassificationWorkbenchFilter{Page: page, PageSize: size, Q: q.Get("q"), Source: q.Get("source"), System: q.Get("system"), Kind: q.Get("kind"), Category: q.Get("category"), BusinessLevel: q.Get("businessLevel"), StatutoryCategory: q.Get("statutoryCategory"), Status: q.Get("status"), TaxonomyID: taxonomy})
 	if err != nil {
 		classificationWorkbenchFailure(w, err)
@@ -231,19 +238,11 @@ func (s *server) exportClassificationPublicationCSV(w http.ResponseWriter, r *ht
 	writer.Flush()
 }
 
-func (s *server) testClassificationRule(w http.ResponseWriter, r *http.Request, _ store.User, ws store.Workspace) {
-	if ws.Role != "owner" && ws.Role != "operator" {
-		fail(w, 403, "当前身份仅可查看规则；规则校准由负责人或经办人执行。")
+// Reject retired raw-content uploads before decoding or inspecting the body.
+func customerNodeOnly(w http.ResponseWriter, _ *http.Request, _ store.User, ws store.Workspace) {
+	if !checkIntelligenceEditor(ws) {
+		fail(w, http.StatusForbidden, "该操作需要工作区编辑权限。")
 		return
 	}
-	var input collector.RuleCalibrationInput
-	if !readJSONLimit(w, r, &input, 64<<10) {
-		return
-	}
-	result, err := collector.CalibrateDiscoveryRule(input)
-	if err != nil {
-		fail(w, 400, "规则或合成样本无效，请核对类型、表达式、样本数量及长度。")
-		return
-	}
-	respond(w, 200, result)
+	fail(w, http.StatusGone, "请在客户节点处理原始材料，仅向平台提交结构化结果。")
 }

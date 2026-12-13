@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ func ValidateGatewayConfig(c GatewayConfig) error {
 	providers, apps := map[string]bool{}, map[string]bool{}
 	models := map[string]bool{}
 	for _, p := range c.Providers {
-		if !gatewayID.MatchString(p.ID) || providers[p.ID] || !gatewayText(p.Name, 128) || !gatewayRuntimeID.MatchString(p.Provider) || !gatewayRuntimeID.MatchString(p.ModelID) || !gatewayText(p.UpstreamModel, 255) || !gatewayRuntimeID.MatchString(p.Region) || !slices.Contains([]string{"json", "openai_chat"}, p.ResponseFormat) || !gatewayReference.MatchString(p.EndpointRef) || !gatewayReference.MatchString(p.SecretRef) || p.InputMicrosPerMillion < 0 || p.InputMicrosPerMillion > 1_000_000_000_000 || p.OutputMicrosPerMillion < 0 || p.OutputMicrosPerMillion > 1_000_000_000_000 {
+		if !gatewayID.MatchString(p.ID) || providers[p.ID] || !gatewayText(p.Name, 128) || !gatewayRuntimeID.MatchString(p.Provider) || !gatewayRuntimeID.MatchString(p.ModelID) || !gatewayText(p.UpstreamModel, 255) || dataformat.SensitiveLabel(p.Name, p.UpstreamModel) || !gatewayRuntimeID.MatchString(p.Region) || !slices.Contains([]string{"json", "openai_chat"}, p.ResponseFormat) || !gatewayReference.MatchString(p.EndpointRef) || !gatewayReference.MatchString(p.SecretRef) || p.InputMicrosPerMillion < 0 || p.InputMicrosPerMillion > 1_000_000_000_000 || p.OutputMicrosPerMillion < 0 || p.OutputMicrosPerMillion > 1_000_000_000_000 {
 			return ErrInvalid
 		}
 		providers[p.ID] = true
@@ -56,7 +57,10 @@ func ValidateGatewayConfig(c GatewayConfig) error {
 		}
 	}
 	for _, a := range c.Applications {
-		if !gatewayRuntimeID.MatchString(a.ID) || apps[a.ID] || !gatewayText(a.Name, 128) || !gatewayRuntimeID.MatchString(a.PrincipalID) || a.BudgetMicros < 0 || a.BudgetMicros > 9_000_000_000_000_000 || a.RequestsPerMinute < 0 || a.RequestsPerMinute > 1_000_000 || a.TokensPerMinute < 0 || a.TokensPerMinute > 1_000_000_000 || len(a.ModelIDs) > 200 || len(a.ToolIDs) > 200 {
+		if a.QuotaMode != "" && a.QuotaMode != gatewayQuotaRateOnly && a.QuotaMode != gatewayQuotaBudgetAndRate {
+			return ErrInvalid
+		}
+		if !gatewayRuntimeID.MatchString(a.ID) || apps[a.ID] || !gatewayText(a.Name, 128) || dataformat.SensitiveLabel(a.Name) || !gatewayRuntimeID.MatchString(a.PrincipalID) || a.BudgetMicros < 0 || a.BudgetMicros > 9_000_000_000_000_000 || a.RequestsPerMinute < 0 || a.RequestsPerMinute > 1_000_000 || a.TokensPerMinute < 0 || a.TokensPerMinute > 1_000_000_000 || len(a.ModelIDs) > 200 || len(a.ToolIDs) > 200 {
 			return ErrInvalid
 		}
 		apps[a.ID] = true
@@ -141,6 +145,10 @@ func (s *Store) GatewayOverview(ctx context.Context, ws, actor int64) (out Gatew
 		if e != nil {
 			return e
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		rows, e = tx.Query(ctx, `SELECT id,application_id,name,prefix,enabled AND (expires_at IS NULL OR expires_at>statement_timestamp()),created_at,expires_at,workload_binding_id,workload_binding_revision,revoked_at,COALESCE(revocation_reason,'') FROM plume.ai_gateway_credentials WHERE workspace_id=$1 ORDER BY (enabled AND (expires_at IS NULL OR expires_at>statement_timestamp())) DESC,id DESC LIMIT 1001`, ws)
 		if e != nil {
 			return e
@@ -151,7 +159,7 @@ func (s *Store) GatewayOverview(ctx context.Context, ws, actor int64) (out Gatew
 				rows.Close()
 				return e
 			}
-			out.Credentials = append(out.Credentials, v)
+			out.Credentials = append(out.Credentials, gatewayTaskCredentialResult(key, v))
 		}
 		e = rows.Err()
 		rows.Close()
@@ -215,50 +223,60 @@ func (s *Store) SaveGatewayConfig(ctx context.Context, ws, actor, expected int64
 		if e := gatewayRole(ctx, tx, ws, actor, true); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, `INSERT INTO plume.ai_gateway_settings(workspace_id) VALUES($1) ON CONFLICT DO NOTHING`, ws); e != nil {
-			return e
-		}
-		old, e := gatewayConfig(ctx, tx, ws, " FOR UPDATE")
-		if e != nil {
-			return e
-		}
-		if old.Revision != expected {
-			return ErrConflict
-		}
-		// This row lock is shared by authorization, settlement and configuration writes across nodes.
-		for _, a := range in.Applications {
-			if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_accounts(workspace_id,application_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, ws, a.ID); e != nil {
-				return e
-			}
-			var used int64
-			if e = tx.QueryRow(ctx, `SELECT reserved_micros+spent_micros FROM plume.ai_gateway_accounts WHERE workspace_id=$1 AND application_id=$2 FOR UPDATE`, ws, a.ID).Scan(&used); e != nil {
-				return e
-			}
-			if a.BudgetMicros < used {
-				return ErrGatewayBudget
-			}
-		}
-		in.Revision = expected + 1
-		raw, e := json.Marshal(in)
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_settings SET revision=$2,configuration=$3,updated_at=now() WHERE workspace_id=$1`, ws, in.Revision, raw); e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, `DELETE FROM plume.ai_gateway_cache WHERE workspace_id=$1`, ws); e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='网关配置已变化，请重新核对范围。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
-			return e
-		}
-		if e = identityAudit(ctx, tx, ws, actor, "gateway.config_saved", fmt.Sprint(in.Revision), in); e != nil {
-			return e
-		}
-		out = in
-		return nil
+		return writeGatewayConfig(ctx, tx, ws, actor, expected, in, &out)
 	})
 	return
+}
+
+// The caller has verified owner membership and the complete gateway configuration.
+func writeGatewayConfig(ctx context.Context, tx pgx.Tx, ws, actor, expected int64, in GatewayConfig, out *GatewayConfig) error {
+	if _, e := tx.Exec(ctx, `INSERT INTO plume.ai_gateway_settings(workspace_id) VALUES($1) ON CONFLICT DO NOTHING`, ws); e != nil {
+		return e
+	}
+	old, e := gatewayConfig(ctx, tx, ws, " FOR UPDATE")
+	if e != nil {
+		return e
+	}
+	if old.Revision != expected {
+		return ErrConflict
+	}
+	// This row lock is shared by authorization, settlement and configuration writes across nodes.
+	for _, a := range in.Applications {
+		if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_accounts(workspace_id,application_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, ws, a.ID); e != nil {
+			return e
+		}
+		var used int64
+		if e = tx.QueryRow(ctx, `SELECT reserved_micros+spent_micros FROM plume.ai_gateway_accounts WHERE workspace_id=$1 AND application_id=$2 FOR UPDATE`, ws, a.ID).Scan(&used); e != nil {
+			return e
+		}
+		if a.enforcesCostQuota() && a.BudgetMicros < used {
+			return ErrGatewayBudget
+		}
+	}
+	in.Revision = expected + 1
+	raw, e := json.Marshal(in)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_settings SET revision=$2,configuration=$3,updated_at=now() WHERE workspace_id=$1`, ws, in.Revision, raw); e != nil {
+		return e
+	}
+	if e := queueControlCheck(ctx, tx, ws); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `DELETE FROM plume.ai_gateway_cache WHERE workspace_id=$1`, ws); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='网关配置已变化，请重新核对范围。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
+		return e
+	}
+	if e = identityAudit(ctx, tx, ws, actor, "gateway.config_saved", fmt.Sprint(in.Revision), map[string]any{
+		"summaryVersion": 1, "revision": in.Revision, "enabled": in.Enabled, "applicationCount": len(in.Applications), "providerCount": len(in.Providers),
+	}); e != nil {
+		return e
+	}
+	*out = in
+	return nil
 }
 
 func (s *Store) CreateGatewayCredential(ctx context.Context, ws, actor int64, app, name string) (out GatewayCredential, token string, err error) {
@@ -289,11 +307,11 @@ func (s *Store) CreateGatewayCredential(ctx context.Context, ws, actor int64, ap
 		if count >= 1000 {
 			return ErrConflict
 		}
-		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_credentials(workspace_id,application_id,name,prefix,token_hash) VALUES($1,$2,$3,$4,$5) RETURNING id,application_id,name,prefix,enabled,created_at`, ws, app, name, token[:12], hex.EncodeToString(hash[:])).Scan(&out.ID, &out.ApplicationID, &out.Name, &out.Prefix, &out.Enabled, &out.CreatedAt)
+		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_credentials(workspace_id,application_id,name,prefix,token_hash) VALUES($1,$2,'','',$3) RETURNING id,application_id,'credential-'||id::text,prefix,enabled,created_at`, ws, app, hex.EncodeToString(hash[:])).Scan(&out.ID, &out.ApplicationID, &out.Name, &out.Prefix, &out.Enabled, &out.CreatedAt)
 		if e != nil {
 			return e
 		}
-		return identityAudit(ctx, tx, ws, actor, "gateway.credential_created", fmt.Sprint(out.ID), out)
+		return identityAudit(ctx, tx, ws, actor, "gateway.credential_created", fmt.Sprint(out.ID), map[string]any{"summaryVersion": 1, "credentialId": out.ID, "enabled": out.Enabled})
 	})
 	if err != nil {
 		token = ""

@@ -214,8 +214,18 @@ func (s *Store) ListHostProtectionNodes(ctx context.Context, workspace, actor in
 			if err := rows.Scan(&node.SourceID, &node.Source, &node.SourceRevokedAt, &node.ReceivedAt, &report); err != nil {
 				return err
 			}
+			node.Source = operationsSourceLabel(node.SourceID)
 			node.AssetID, node.ObservedAt, node.Fleet = report.AssetID, report.ObservedAt, report.Fleet
 			node.Exposures, node.ExposuresTruncated = report.Exposures, report.ExposuresTruncated
+			for i := range node.Exposures {
+				e := &node.Exposures[i]
+				if e.Advisory != "" && !publicAdvisoryID.MatchString(e.Advisory) {
+					e.Advisory = "历史公告"
+				}
+				if e.UpatchID != "" && !publicPatchID.MatchString(e.UpatchID) {
+					e.UpatchID = "历史补丁"
+				}
+			}
 			node.Fresh = node.SourceRevokedAt == nil && node.Fleet.Status != "stale" && node.ObservedAt.After(cutoff) && node.Fleet.LastSeen.After(cutoff)
 			items = append(items, node)
 		}
@@ -251,7 +261,7 @@ func OperationsCheckNoteLabel(note string) string {
 	const suffix = "。该结果为已授权来源的声明，需结合范围和证据复核。"
 	if strings.HasPrefix(note, prefix) && strings.HasSuffix(note, suffix) {
 		rule := strings.TrimSuffix(strings.TrimPrefix(note, prefix), suffix)
-		return prefix + OperationsRuleLabel(rule) + suffix
+		return prefix + operationsPublicRuleLabel(rule) + suffix
 	}
 	return note
 }
@@ -272,5 +282,5 @@ func OperationsEvidenceSummaryLabel(summary string) string {
 	if !found {
 		return summary
 	}
-	return summary[:start] + OperationsRuleLabel(rule) + categoryMarker + rest
+	return "来源声明" + ruleMarker + operationsPublicRuleLabel(rule) + categoryMarker + rest
 }

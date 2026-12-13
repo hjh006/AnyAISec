@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -50,7 +52,14 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 	input := ControlActionInput{Kind: "revoke_select", OperationsSourceID: source.ID, AssetID: asset.ID, CheckID: check.ID, Reason: "Remove observed direct table SELECT", DurationMinutes: 5}
 	action, err := repo.CreateControlAction(ctx, ws.ID, f.owner.ID, input)
 	f.must(t, err)
-	if action.Spec.Host != config.Host || action.Spec.Database != config.Database || action.Spec.Schema != "inventory" || action.Spec.Table != "actual_contacts" || action.Spec.Role != "PUBLIC" || !action.Spec.ExpectedSelect {
+	plan, err := repo.TransferInventory(ctx, ws.ID, f.owner.ID, job.ID, InventoryTransferRequest{})
+	f.must(t, err)
+	if !plan.PendingControls {
+		t.Fatal("unresolved control was not surfaced in transfer preview")
+	}
+	var key flowResultKey
+	f.must(t, f.pool.QueryRow(ctx, "SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1", ws.ID).Scan(&key))
+	if action.Spec.Host != key.ref("pg-host", config.Host) || action.Spec.Database != key.ref("database", config.Database) || action.Spec.Schema != key.ref("schema", "inventory") || action.Spec.Table != key.ref("table", "actual_contacts") || action.Spec.Role != "PUBLIC" || !action.Spec.ExpectedSelect {
 		t.Fatalf("target not derived from real source metadata: %+v", action.Spec)
 	}
 	_, err = repo.CreateControlAction(ctx, ws.ID, f.viewer.ID, input)
@@ -64,7 +73,7 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 	f.want(t, err, ErrNotFound)
 	action, err = repo.ApproveControlAction(ctx, ws.ID, f.reviewer.ID, action.ID, action.Revision)
 	f.must(t, err)
-	if action.Status != "approved" || action.ApprovedBy != f.reviewer.Username {
+	if action.Status != "approved" || action.ApprovedBy != fmt.Sprintf("成员 #%d", f.reviewer.ID) {
 		t.Fatal("independent approval missing")
 	}
 	other, err := repo.ClaimPostgresControl(ctx, otherToken, "other-lease")
@@ -74,7 +83,7 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 	}
 	command, err := repo.ClaimPostgresControl(ctx, token, "original-lease")
 	f.must(t, err)
-	if command == nil || command.ID != action.ID || command.Phase != "apply" || command.Lease != "original-lease" {
+	if command == nil || command.ID != action.ID || command.Phase != "apply" || command.Lease != "original-lease" || command.Spec.Host != config.Host || command.Spec.Database != config.Database || command.Spec.Schema != "inventory" || command.Spec.Table != "actual_contacts" || command.Spec.Role != "PUBLIC" {
 		t.Fatalf("bad command %+v", command)
 	}
 	had, has := true, false
@@ -129,8 +138,8 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 	}
 	detected := time.Now().UTC()
 	incident, err := repo.SaveGovernanceOps(ctx, ws.ID, f.owner.ID, 0, governanceops.Input{
-		Kind: "incident", Title: "Access control review", Owner: "Security", ActivityID: activity.ID, CheckIDs: []int64{check.ID},
-		Applicability: "unknown", ApplicabilityReason: "Review needed",
+		Kind: "incident", Title: "incident", Owner: "security", ActivityID: activity.ID, CheckIDs: []int64{check.ID},
+		Applicability: "unknown", ApplicabilityReason: "pending_evidence",
 		Details: governanceops.Details{Level: "unknown", OperatorType: "other", DetectedAt: &detected},
 	}, GovernanceOpsScope{ActivityID: activity.ID, AssetID: asset.ID})
 	f.must(t, err)
@@ -220,4 +229,67 @@ func TestControlScopeChangedAndGatewayTTL(t *testing.T) {
 	}
 	_, err = repo.RuntimeControlCommands(ctx, token)
 	f.want(t, err, ErrAutomationUnauthorized)
+}
+
+func TestControlReceiptRollbackRequiresAnEligibleLifecycleState(t *testing.T) {
+	f := newOperationsFixture(t)
+	ctx, repo, ws := f.ctx, f.repo, f.workspace
+	token := operationsTestDigest(f.slug + "-ttl")
+	source, err := repo.CreateRuntimeSource(ctx, ws.ID, f.owner.ID, "Fixture gateway", "Fixture app", "gateway", token)
+	f.must(t, err)
+	_, err = repo.DeliverRuntimeBatch(ctx, "gateway", token, operationsTestDigest(f.slug+"-observed"), []runtimesecurity.Observation{{Method: "GET", Route: "/items", Status: 200, ObservedAt: time.Now().UTC()}})
+	f.must(t, err)
+	proposal, err := repo.CreateControlAction(ctx, ws.ID, f.owner.ID, ControlActionInput{Kind: "block_api", RuntimeSourceID: source.ID, Method: "GET", Route: "/items", Reason: "Temporary fixture control", DurationMinutes: 5})
+	f.must(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiry := now.Add(-time.Minute)
+	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET created_at=$2,updated_at=$2,expires_at=$3 WHERE id=$1`, proposal.ID, now.Add(-time.Hour), expiry)
+	f.must(t, err)
+	receipt := ControlReceipt{ActionID: proposal.ID, Revision: proposal.Revision, Result: ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: now}}
+	f.want(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt), ErrConflict)
+	// Both approved and applied gateway controls appear in the TTL release feed.
+	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET status='approved',approved_by=$2 WHERE id=$1`, proposal.ID, f.reviewer.ID)
+	f.must(t, err)
+	receipt.Result.ObservedAt = expiry.Add(-time.Second)
+	f.want(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt), ErrConflict)
+	receipt.Result.ObservedAt = expiry
+	f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt))
+	f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt))
+	receipt.Result.ObservedAt = now
+	f.want(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt), ErrConflict)
+
+	// A retained terminal receipt remains idempotent after the 24-hour intake
+	// window. Only its exact replay by the bound source can be acknowledged.
+	receipt.Result.ObservedAt = now.Add(-25 * time.Hour)
+	body, err := json.Marshal(receipt)
+	f.must(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET receipt_digest=$2,created_at=$3,updated_at=$3 WHERE id=$1`, proposal.ID, operationsTestDigest(string(body)), now.Add(-26*time.Hour))
+	f.must(t, err)
+	f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt))
+	receipt.Result.ObservedAt = receipt.Result.ObservedAt.Add(time.Second)
+	f.want(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt), ErrInvalid)
+}
+
+func TestPostgresControlExpiryDoesNotAuthorizeRollback(t *testing.T) {
+	f := newOperationsFixture(t)
+	ctx, repo, ws := f.ctx, f.repo, f.workspace
+	job, _, asset, _ := operationsPostgresFixture(t, f)
+	token := operationsTestDigest(f.slug + "-expiry")
+	source, err := repo.CreateOperationsSource(ctx, ws.ID, f.owner.ID, OperationsSourceInput{Name: "Fixture source", Kind: "postgres_control", OwnerTeam: "Security", JobID: job.ID}, token)
+	f.must(t, err)
+	action, err := repo.CreateControlAction(ctx, ws.ID, f.owner.ID, ControlActionInput{Kind: "revoke_select", OperationsSourceID: source.ID, AssetID: asset.ID, Reason: "Fixture", DurationMinutes: 5})
+	f.must(t, err)
+	action, err = repo.ApproveControlAction(ctx, ws.ID, f.reviewer.ID, action.ID, action.Revision)
+	f.must(t, err)
+	cmd, err := repo.ClaimPostgresControl(ctx, token, "fixture-expired-claim")
+	f.must(t, err)
+	if cmd == nil {
+		t.Fatal("missing apply claim")
+	}
+	now := time.Now().UTC()
+	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET expires_at=$2 WHERE id=$1`, action.ID, now.Add(-time.Second))
+	f.must(t, err)
+	before, after := false, true
+	r := ControlReceipt{ActionID: action.ID, Revision: cmd.Revision, Lease: cmd.Lease, Result: ControlResult{Phase: "rollback", Success: true, Code: "select_restored", HadSelect: &before, HasSelect: &after, ObservedAt: now}}
+	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", token, r), ErrConflict)
 }

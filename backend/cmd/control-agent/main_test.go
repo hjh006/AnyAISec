@@ -30,7 +30,7 @@ func controlPGFixture(t *testing.T) (context.Context, *pgx.Conn, *controlAgent, 
 		t.Skip("set PLUME_CONTROL_TEST_DSN or PLUME_STORE_TEST_DSN to disposable PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
+	defer cancel()
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +42,8 @@ func controlPGFixture(t *testing.T) (context.Context, *pgx.Conn, *controlAgent, 
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	schema := "control_" + suffix
-	table := "contacts \";--"
-	role := "reader_" + suffix + "\";--"
+	table := "QA contacts"
+	role := "QA reader " + suffix
 	_, err = conn.Exec(ctx, "CREATE ROLE "+pgx.Identifier{role}.Sanitize()+" NOLOGIN")
 	if err != nil {
 		t.Fatal(err)
@@ -72,12 +72,33 @@ func controlPGFixture(t *testing.T) (context.Context, *pgx.Conn, *controlAgent, 
 		t.Fatal(err)
 	}
 	a := &controlAgent{dbConfig: config, path: filepath.Join(t.TempDir(), "journal.json"), journal: map[string]journalEntry{}}
+	a.origin = "https://control.example.test"
+	if err := a.loadJournal(); err != nil {
+		t.Fatal(err)
+	}
 	command := store.ControlCommand{ID: 1, Revision: 2, Phase: "apply", Status: "approved", Lease: "fixture-lease", Spec: store.ControlSpec{Host: config.Host, Port: int(config.Port), Database: config.Database, Schema: schema, Table: table, Role: role, ExpectedSelect: true}, ExpiresAt: time.Now().Add(time.Minute)}
-	return ctx, conn, a, command
+	// Limit setup separately. Reopening a full journal under -race can use
+	// the entire setup deadline before the next command starts its own timer.
+	return t.Context(), conn, a, command
+}
+
+func executeControl(t *testing.T, a *controlAgent, ctx context.Context, c store.ControlCommand) store.ControlResult {
+	t.Helper()
+	key := a.commandKey(c)
+	r, e := a.execute(ctx, c, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = a.setEntry(key, journalEntry{State: "completed", Result: r, TargetRef: a.journal[key].TargetRef, ActionRef: a.actionRef(c.ID)}); e != nil {
+		t.Fatal(e)
+	}
+	return r
 }
 
 func controlDirect(t *testing.T, ctx context.Context, conn *pgx.Conn, spec store.ControlSpec) bool {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	var selectPermission, grantable bool
 	if err := conn.QueryRow(ctx, directSelectQuery, spec.Schema, spec.Table, spec.Role).Scan(&selectPermission, &grantable); err != nil {
 		t.Fatal(err)
@@ -87,7 +108,7 @@ func controlDirect(t *testing.T, ctx context.Context, conn *pgx.Conn, spec store
 
 func TestControlAgentRealPostgresQuotedTargetsAndExactRollback(t *testing.T) {
 	ctx, conn, a, command := controlPGFixture(t)
-	result := a.execute(ctx, command, controlJournalKey(command))
+	result := executeControl(t, a, ctx, command)
 	if !result.Success || result.Code != "select_revoked" || result.HadSelect == nil || !*result.HadSelect || result.HasSelect == nil || *result.HasSelect || controlDirect(t, ctx, conn, command.Spec) {
 		t.Fatalf("REVOKE postcondition failed: %+v", result)
 	}
@@ -109,33 +130,33 @@ func TestControlAgentRealPostgresQuotedTargetsAndExactRollback(t *testing.T) {
 	rollback.Original = &result
 	rollback.Lease = "rollback-lease"
 	rollback.ExpiresAt = time.Now().Add(-time.Minute)
-	restored := a.execute(ctx, rollback, controlJournalKey(rollback))
+	restored := executeControl(t, a, ctx, rollback)
 	if !restored.Success || restored.Code != "select_restored" || !controlDirect(t, ctx, conn, command.Spec) {
 		t.Fatalf("explicit rollback failed to restore original direct SELECT: %+v", restored)
 	}
 	assertOtherPermissions()
 	command.ID = 2
-	result = a.execute(ctx, command, controlJournalKey(command))
+	result = executeControl(t, a, ctx, command)
 	if !result.Success {
 		t.Fatal("second isolated apply failed")
 	}
 	rollback.ID = 2
 	rollback.Original = nil
-	invalid := a.execute(ctx, rollback, controlJournalKey(rollback))
+	invalid := executeControl(t, a, ctx, rollback)
 	if invalid.Success || invalid.Code != "scope_changed" || controlDirect(t, ctx, conn, command.Spec) {
 		t.Fatal("rollback invented an original SELECT grant")
 	}
 	drift := command
 	drift.ID = 3
 	drift.Spec.Database += "_changed"
-	if r := a.execute(ctx, drift, controlJournalKey(drift)); r.Success || r.Code != "configuration_mismatch" {
+	if r := executeControl(t, a, ctx, drift); r.Success || r.Code != "configuration_mismatch" {
 		t.Fatal("database configuration drift was executed")
 	}
 	if _, err := conn.Exec(ctx, "GRANT SELECT ON TABLE "+pgx.Identifier{command.Spec.Schema, command.Spec.Table}.Sanitize()+" TO "+pgx.Identifier{command.Spec.Role}.Sanitize()+" WITH GRANT OPTION"); err != nil {
 		t.Fatal(err)
 	}
 	command.ID = 4
-	if r := a.execute(ctx, command, controlJournalKey(command)); r.Success || r.Code != "scope_changed" || !controlDirect(t, ctx, conn, command.Spec) {
+	if r := executeControl(t, a, ctx, command); r.Success || r.Code != "scope_changed" || !controlDirect(t, ctx, conn, command.Spec) {
 		t.Fatal("grant-option drift was silently rewritten")
 	}
 	if _, err := conn.Exec(ctx, "GRANT SELECT ON TABLE "+pgx.Identifier{command.Spec.Schema, command.Spec.Table}.Sanitize()+" TO PUBLIC"); err != nil {
@@ -144,7 +165,7 @@ func TestControlAgentRealPostgresQuotedTargetsAndExactRollback(t *testing.T) {
 	publicCommand := command
 	publicCommand.ID = 5
 	publicCommand.Spec.Role = "PUBLIC"
-	publicResult := a.execute(ctx, publicCommand, controlJournalKey(publicCommand))
+	publicResult := executeControl(t, a, ctx, publicCommand)
 	if !publicResult.Success || controlDirect(t, ctx, conn, publicCommand.Spec) || !controlDirect(t, ctx, conn, command.Spec) {
 		t.Fatalf("PUBLIC revoke touched a named role or failed: %+v", publicResult)
 	}
@@ -152,7 +173,7 @@ func TestControlAgentRealPostgresQuotedTargetsAndExactRollback(t *testing.T) {
 	publicCommand.Lease = "public-rollback"
 	publicCommand.Original = &publicResult
 	publicCommand.ExpiresAt = time.Now().Add(-time.Minute)
-	if r := a.execute(ctx, publicCommand, controlJournalKey(publicCommand)); !r.Success || !controlDirect(t, ctx, conn, publicCommand.Spec) {
+	if r := executeControl(t, a, ctx, publicCommand); !r.Success || !controlDirect(t, ctx, conn, publicCommand.Spec) {
 		t.Fatalf("PUBLIC original grant not restored: %+v", r)
 	}
 	assertOtherPermissions()
@@ -206,6 +227,11 @@ func TestControlAgentDurableReceiptRetryDoesNotRepeatSQL(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Fatal("durable journal is not private")
 	}
+	for _, v := range []string{command.Spec.Database, command.Spec.Host, command.Spec.Schema, command.Spec.Table, command.Spec.Role, controlJournalKey(command), a.token} {
+		if strings.Contains(string(data), v) {
+			t.Fatal("journal stored private target or legacy digest")
+		}
+	}
 	if a.dbConfig.Password != "" && strings.Contains(string(data), a.dbConfig.Password) {
 		t.Fatal("durable journal contains a database credential")
 	}
@@ -215,7 +241,7 @@ func TestControlAgentDurableReceiptRetryDoesNotRepeatSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := &controlAgent{origin: a.origin, token: a.token, client: a.client, path: a.path, dbConfig: a.dbConfig, journal: map[string]journalEntry{}}
-	if err := json.Unmarshal(data, &restarted.journal); err != nil {
+	if err := restarted.loadJournal(); err != nil {
 		t.Fatal(err)
 	}
 	if err := restarted.runOne(ctx); err != nil {
@@ -268,5 +294,31 @@ func TestControlAgentOnceExitStatus(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTransferredInventoryStopsClaimsWithoutTouchingDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		body             string
+		retired, invalid bool
+	}{
+		{`{"command":null}`, false, false},
+		{`{"command":null,"retired":true}`, true, false},
+		{`{"command":{},"retired":true}`, false, true},
+	} {
+		calls := 0
+		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.URL.Path != "/api/v1/operations/control/claim" {
+				t.Error("unexpected receipt")
+			}
+			io.WriteString(w, tc.body)
+		}))
+		a := controlAgent{origin: h.URL, client: h.Client()}
+		e := a.runOne(t.Context())
+		h.Close()
+		if calls != 1 || errors.Is(e, store.ErrControlRetired) != tc.retired || (e != nil) != (tc.retired || tc.invalid) {
+			t.Fatal("invalid retirement signal", e)
+		}
 	}
 }

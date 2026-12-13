@@ -38,32 +38,61 @@ type RuntimeFinding struct {
 	Detection       *RuntimeDetection `json:"detection,omitempty"`
 }
 
-func (s *Store) ListRuntimeFindings(ctx context.Context, workspaceID int64) ([]RuntimeFinding, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, f.service, f.method, f.route, f.rule, f.source_id, f.source, f.baseline_scan_id,
-		       f.check_id, c.status, f.first_seen, f.last_positive_at, f.previous_check_id, f.retest_at,
-		       risk.metadata, NULLIF(f.detection,'{}'::jsonb)
-		FROM plume.runtime_findings f
-		JOIN plume.checks c ON c.id = f.check_id AND c.workspace_id = f.workspace_id
-		LEFT JOIN LATERAL (
-			SELECT jsonb_build_object('revision', t.revision, 'severity', t.severity, 'ownerTeam', t.owner_team,
-			       'dueDate', COALESCE(to_char(t.due_date, 'YYYY-MM-DD'), ''), 'reason', t.reason,
-			       'updatedBy', u.username, 'updatedAt', t.created_at) AS metadata
-			FROM plume.runtime_risk_triage t JOIN plume.users u ON u.id = t.actor_id
-			WHERE t.finding_id = f.id ORDER BY t.revision DESC LIMIT 1
-		) risk ON true
-		WHERE f.workspace_id = $1 ORDER BY f.id DESC LIMIT $2
-	`, workspaceID, maxRuntimeFindingCycles)
+// RuntimeFindingResults returns only result fields. The overview ranks the
+// newest observations across all findings before limiting its response.
+func (s *Store) RuntimeFindingResults(ctx context.Context, workspaceID int64, recent bool) ([]RuntimeFinding, error) {
+	rows, err := s.runtimeFindingRows(ctx, workspaceID, recent)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RuntimeFinding, error) {
-		var finding RuntimeFinding
-		err := row.Scan(&finding.ID, &finding.Service, &finding.Method, &finding.Route, &finding.Rule,
-			&finding.SourceID, &finding.Source, &finding.BaselineScanID, &finding.CheckID, &finding.CheckStatus,
-			&finding.FirstSeen, &finding.LastSeen, &finding.PreviousCheckID, &finding.RetestAt, &finding.Risk, &finding.Detection)
-		return finding, err
+		finding, key, err := scanRuntimeFinding(row)
+		if err != nil {
+			return RuntimeFinding{}, err
+		}
+		result := runtimeFindingResult(finding)
+		result.Route = key.runtimeRoute(finding.Route)
+		result.Service = key.service(finding.Service)
+		result.Source = operationsSourceLabel(finding.SourceID)
+		if risk := finding.Risk; risk != nil {
+			risk.OwnerTeam = key.riskTeam(risk.OwnerTeam)
+			risk.Reason = runtimeRiskReason(risk.Reason)
+			result.Risk = risk
+		}
+		return result, nil
 	})
+}
+
+func (s *Store) runtimeFindingRows(ctx context.Context, workspaceID int64, recent bool) (pgx.Rows, error) {
+	limit, order := maxRuntimeFindingCycles, "f.id DESC"
+	if recent {
+		limit, order = 5, "f.last_positive_at DESC, f.id DESC"
+	}
+	return s.pool.Query(ctx, `
+		SELECT f.id, f.service, f.method, f.route, f.rule, f.source_id, f.source, f.baseline_scan_id,
+		       f.check_id, c.status, f.first_seen, f.last_positive_at, f.previous_check_id, f.retest_at,
+		       risk.metadata, NULLIF(f.detection,'{}'::jsonb), w.data_flow_result_key
+		FROM plume.runtime_findings f
+		JOIN plume.workspaces w ON w.id=f.workspace_id
+		JOIN plume.checks c ON c.id = f.check_id AND c.workspace_id = f.workspace_id
+		LEFT JOIN LATERAL (
+			SELECT jsonb_build_object('revision', t.revision, 'severity', t.severity, 'ownerTeam', t.owner_team,
+			       'dueDate', COALESCE(to_char(t.due_date, 'YYYY-MM-DD'), ''), 'reason', t.reason,
+			       'updatedBy', '成员 #'||t.actor_id::text, 'updatedAt', t.created_at) AS metadata
+			FROM plume.runtime_risk_triage t
+			WHERE t.finding_id = f.id ORDER BY t.revision DESC LIMIT 1
+		) risk ON true
+		WHERE f.workspace_id = $1 ORDER BY `+order+` LIMIT $2
+	`, workspaceID, limit)
+}
+
+func scanRuntimeFinding(row pgx.CollectableRow) (RuntimeFinding, flowResultKey, error) {
+	var finding RuntimeFinding
+	var key []byte
+	err := row.Scan(&finding.ID, &finding.Service, &finding.Method, &finding.Route, &finding.Rule,
+		&finding.SourceID, &finding.Source, &finding.BaselineScanID, &finding.CheckID, &finding.CheckStatus,
+		&finding.FirstSeen, &finding.LastSeen, &finding.PreviousCheckID, &finding.RetestAt, &finding.Risk, &finding.Detection, &key)
+	return finding, key, err
 }
 
 type runtimeFindingBatch struct {
@@ -112,12 +141,22 @@ func recordRuntimeFindings(ctx context.Context, tx pgx.Tx, batch runtimeFindingB
 		`, batch.workspaceID); err != nil {
 			return err
 		}
-		if scanID > 0 {
-			limited, err = evaluateRuntimeFindings(ctx, savepoint, batch, scanID, baseline, observations)
+		// Legacy OpenAPI rows have no source or customer-key generation tied
+		// to a route HMAC. An opaque name cannot establish presence or absence.
+		comparable := make([]runtimesecurity.Observation, 0, len(observations))
+		unbound := hasOpaqueRuntimeBaseline(baseline)
+		for _, o := range observations {
+			_, documented := baseline[runtimeRouteKey{o.Method, runtimesecurity.RouteKey(o.Route)}]
+			if !runtimesecurity.ValidGatewayRouteResult(o.Route) && (documented || !unbound) {
+				comparable = append(comparable, o)
+			}
+		}
+		if scanID > 0 && len(comparable) > 0 {
+			limited, err = evaluateRuntimeFindings(ctx, savepoint, batch, scanID, baseline, comparable)
 			if err != nil {
 				return err
 			}
-			if err := persistRuntimeRetests(ctx, savepoint, batch, scanID, baseline, observations); err != nil {
+			if err := persistRuntimeRetests(ctx, savepoint, batch, scanID, baseline, comparable); err != nil {
 				return err
 			}
 		}

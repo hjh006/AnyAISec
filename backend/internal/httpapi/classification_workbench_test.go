@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,9 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	call("GET", base+"/workbench?page=0", nil, ownCookie, 400)
 	call("GET", base+"/workbench?pageSize=1000", nil, ownCookie, 400)
 	call("GET", base+"/workbench?taxonomyId=-1", nil, ownCookie, 400)
+	for _, query := range []string{"page=1&page=2", "q=%zz", "kind=field&kind=asset", "taxonomyId=1&taxonomyId=2", "pageSize="} {
+		call("GET", base+"/workbench?"+query, nil, ownCookie, 400)
+	}
 	var initial store.ClassificationWorkbenchPage
 	must(json.Unmarshal(call("GET", base+"/workbench", nil, reviewCookie, 200).Body.Bytes(), &initial))
 	if initial.Total != 2 || initial.Counts.Total != 2 {
@@ -136,6 +140,11 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Asset.ID != second.ID || filtered.Counts.Total != 2 {
 		t.Fatal("filtered rows and workspace facets conflated")
 	}
+	var beyond store.ClassificationWorkbenchPage
+	must(json.Unmarshal(call("GET", base+"/workbench?q=Second&category=business&pageSize=1&page=2&taxonomyId="+fmt.Sprint(node.ID), nil, reviewCookie, 200).Body.Bytes(), &beyond))
+	if len(beyond.Items) != 0 || beyond.Total != filtered.Total || beyond.Counts != filtered.Counts || !reflect.DeepEqual(beyond.Facets, filtered.Facets) {
+		t.Fatal("empty page lost matching count, global totals or facets")
+	}
 	publicationInput := map[string]any{"title": "Reviewed result fixture", "note": "Synthetic publication only", "items": []map[string]any{{"assetId": asset.ID, "revision": 1}}}
 	call("POST", base+"/publications", publicationInput, reviewCookie, 403)
 	var publication store.ClassificationPublication
@@ -158,8 +167,8 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	}
 	csvRows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(exported.Body.String(), "\ufeff"))).ReadAll()
 	must(err)
-	if len(csvRows) != 2 || csvRows[1][1] != "'=SUM(1,2)" {
-		t.Fatal("CSV metadata was interpreted as a formula or frozen row missing")
+	if len(csvRows) != 2 || csvRows[1][1] != fmt.Sprintf("资产 #%d", asset.ID) || strings.Contains(exported.Body.String(), "SUM(1,2)") {
+		t.Fatal("CSV contained an original asset name or lost the asset reference")
 	}
 	var frozen store.ClassificationPublication
 	must(json.Unmarshal(call("GET", pubPath+"/export.json", nil, reviewCookie, 200).Body.Bytes(), &frozen))
@@ -188,16 +197,11 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	rulePath := "/api/v1/workspaces/" + slug + "/discovery/rules/test"
 	calibration := `{"rule":{"key":"fixture.email","version":1,"name":"Email fixture","kind":"regexp","target":"content","category":"email","expression":"^[^ @]+@[^ @]+\\.[^ @]+$","dictionary":[],"status":"draft"},"samples":[{"value":"synthetic-private-value@example.invalid","expected":true},{"value":"no-match","expected":false}]}`
 	rawCall("POST", rulePath, calibration, reviewCookie, "https://console.invalid", 403)
-	response := rawCall("POST", rulePath, calibration, ownCookie, "https://console.invalid", 200)
+	response := rawCall("POST", rulePath, calibration, ownCookie, "https://console.invalid", 410)
 	if strings.Contains(response.Body.String(), "synthetic-private-value") {
 		t.Fatal("calibration reflected sample contents")
 	}
-	var result struct{ Matched, Scanned, TruePositive, TrueNegative int }
-	must(json.Unmarshal(response.Body.Bytes(), &result))
-	if result.Matched != 1 || result.Scanned != 2 || result.TruePositive != 1 || result.TrueNegative != 1 {
-		t.Fatal("calibration not using actual matching semantics")
-	}
-	rawCall("POST", rulePath, strings.Repeat(" ", 65<<10), ownCookie, "https://console.invalid", 413)
+	rawCall("POST", rulePath, strings.Repeat(" ", 65<<10), ownCookie, "https://console.invalid", 410)
 }
 
 func TestClassificationCSVCellsRemainLiteral(t *testing.T) {

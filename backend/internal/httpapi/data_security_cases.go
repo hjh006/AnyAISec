@@ -188,8 +188,8 @@ func (s *server) exportDataSecurityCase(w http.ResponseWriter, r *http.Request, 
 		raw, _ := json.MarshalIndent(c, "", "  ")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="data-security-case-%d.html"`, id))
-		t := template.Must(template.New("case").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}}</title><style>body{font:15px/1.7 system-ui;max-width:1100px;margin:40px auto;padding:0 24px;color:#17324a}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f7fb;padding:24px}h1{color:#205a86}</style><h1>{{.Title}}</h1><p>冻结证据摘要：{{.Digest}}</p><p>来源投影、规则关联与人工反馈分别保留；AI仅作参考，不自动认定人员、泄漏或监管符合，也不代替独立复核。</p><pre>{{.JSON}}</pre></html>`))
-		_ = t.Execute(w, map[string]string{"Title": c.Title, "Digest": c.SnapshotDigest, "JSON": string(raw)})
+		t := template.Must(template.New("case").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}}</title><style>body{font:15px/1.7 system-ui;max-width:1100px;margin:40px auto;padding:0 24px;color:#17324a}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f7fb;padding:24px}h1{color:#205a86}</style><h1>{{.Title}}</h1><p>冻结证据摘要：{{.Digest}}</p>{{if .ProjectedDigest}}<p>导出结果摘要：{{.ProjectedDigest}}</p>{{end}}<p>来源投影、规则关联与人工反馈分别保留；AI仅作参考，不自动认定人员、泄漏或监管符合，也不代替独立复核。</p><pre>{{.JSON}}</pre></html>`))
+		_ = t.Execute(w, map[string]string{"Title": c.Title, "Digest": c.SnapshotDigest, "ProjectedDigest": c.ProjectedSnapshotDigest, "JSON": string(raw)})
 	default:
 		operationsFailure(w, store.ErrInvalid)
 	}

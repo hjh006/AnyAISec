@@ -150,7 +150,10 @@ func runtimeExtendedHTTPFixture(t *testing.T, rule string) *extendedHTTPFixture 
 	p.SourceID = f.source.ID
 	p.ScopeKey = "http-retest"
 	p.Method = "POST"
-	p.Route = "/extended-http/" + rule
+	// These review fixtures contain historical evidence fields unavailable on
+	// the result-only gateway wire. Scope their policy to this source and
+	// method; verified customer route binding is tested on the ingest path.
+	fixtureRoute := "/extended-http/" + rule
 	p.WindowMinutes = 1
 	p.MinRequests = 1
 	p.Threshold = 1
@@ -184,7 +187,7 @@ func runtimeExtendedHTTPFixture(t *testing.T, rule string) *extendedHTTPFixture 
 	_, e = pool.Exec(t.Context(), `UPDATE plume.runtime_detection_policies SET created_at=$2 WHERE id=$1`, f.policy.ID, f.base.Add(-time.Minute))
 	extendedHTTPMust(t, e)
 	volume := int64(20)
-	f.good = runtimesecurity.Observation{Method: "POST", Route: p.Route, Status: 200, ObservedAt: f.base, SubjectRef: strings.Repeat("a", 64), ClientIP: "192.0.2.1", Transport: "https", TransportHop: "proxy_upstream", InspectedLocations: []string{"request", "response"}, Context: &runtimesecurity.RuntimeContext{ClientCountry: "CN", DestinationCountry: "CN", DestinationDomain: "registered.example", Recipient: "registered", Volume: &volume, VolumeUnit: "records"}, DataFields: []runtimesecurity.DataField{{Name: "phone", Location: "request", Category: "phone", Method: "format", Count: 1, Observed: 1}}}
+	f.good = runtimesecurity.Observation{Method: "POST", Route: fixtureRoute, Status: 200, ObservedAt: f.base, SubjectRef: strings.Repeat("a", 64), ClientIP: "192.0.2.1", Transport: "https", TransportHop: "proxy_upstream", InspectedLocations: []string{"request", "response"}, Context: &runtimesecurity.RuntimeContext{ClientCountry: "CN", DestinationCountry: "CN", DestinationDomain: "registered.example", Recipient: "registered", Volume: &volume, VolumeUnit: "records"}, DataFields: []runtimesecurity.DataField{{Name: "phone", Location: "request", Category: "phone", Method: "format", Count: 1, Observed: 1}}}
 	bad := cloneExtendedHTTPObservation(f.good)
 	positive := []runtimesecurity.Observation{bad}
 	switch rule {
@@ -217,7 +220,7 @@ func runtimeExtendedHTTPFixture(t *testing.T, rule string) *extendedHTTPFixture 
 	}
 	positive[0] = bad
 	f.deliver(t, f.base, positive...)
-	findings, e := repo.ListRuntimeFindings(t.Context(), ws.ID)
+	findings, e := repo.RuntimeFindingResults(t.Context(), ws.ID, false)
 	extendedHTTPMust(t, e)
 	for _, item := range findings {
 		if item.Rule == rule && item.SourceID == f.source.ID {
@@ -234,9 +237,9 @@ func runtimeExtendedHTTPFixture(t *testing.T, rule string) *extendedHTTPFixture 
 func (f *extendedHTTPFixture) pass(t *testing.T) {
 	t.Helper()
 	at := f.base.Add(10 * time.Second)
-	raw, e := json.Marshal(store.EvidenceInput{Kind: "remediation", SourceSystem: "HTTP synthetic correction", SourceRecord: "fixture:fixed", Summary: "Scoped technical configuration corrected", ObservedAt: at})
+	raw, e := json.Marshal(map[string]any{"kind": "remediation", "observedAt": at})
 	extendedHTTPMust(t, e)
-	f.request(t, "POST", fmt.Sprintf("/checks/%d/evidence", f.checkID), f.ownerSession, string(raw), "https://example.invalid", 204)
+	f.request(t, "POST", fmt.Sprintf("/checks/%d/evidence/results", f.checkID), f.ownerSession, string(raw), "https://example.invalid", 204)
 	_, e = f.pool.Exec(t.Context(), `UPDATE plume.check_evidence SET created_at=$2 WHERE check_id=$1 AND kind='remediation'`, f.checkID, at)
 	extendedHTTPMust(t, e)
 	f.deliver(t, f.anchor, cloneExtendedHTTPObservation(f.good))
@@ -256,8 +259,8 @@ func TestExtendedRuntimeNineRulesHTTPAutomaticRetestAndIndependentReview(t *test
 				t.Fatal("draft bypassed automatic retest", draft)
 			}
 			f.request(t, "POST", path+"/submit", f.ownerSession, "{}", "https://example.invalid", 409)
-			f.request(t, "POST", path+"/evidence", f.ownerSession, `{"kind":"remediation","rawValue":"raw-fixture-person-needle"}`, "https://example.invalid", 400)
-			f.request(t, "POST", path+"/evidence", f.viewerSession, "{}", "https://example.invalid", 403)
+			f.request(t, "POST", path+"/evidence/results", f.ownerSession, `{"kind":"remediation","rawValue":"raw-fixture-person-needle"}`, "https://example.invalid", 400)
+			f.request(t, "POST", path+"/evidence/results", f.viewerSession, "{}", "https://example.invalid", 403)
 			f.request(t, "POST", path+"/submit", f.ownerSession, "{}", "https://evil.invalid", 403)
 			f.request(t, "GET", path, f.foreignSession, "", "", 404)
 			f.pass(t)
@@ -289,7 +292,7 @@ func TestExtendedRuntimeNineRulesHTTPAutomaticRetestAndIndependentReview(t *test
 				t.Fatal("existing nested proof contract lost")
 			}
 			proof := report.RuntimeFinding.Detection.AutomaticRetest
-			if report.Check.Status != "verified" || report.RuntimeRetest == nil || report.RuntimeRetest.State != "verified" || report.RuntimeRetest.Reason == "" || proof == nil || proof.Version != 1 || proof.OriginalPolicy.ID != f.policy.ID || proof.AdoptedPolicy.ID != f.policy.ID || proof.OriginalPolicy.Revision != f.policy.Revision || proof.AdoptedPolicy.Revision != f.policy.Revision || proof.OriginalPolicy.Rule != rule || proof.AdoptedPolicy.Rule != rule || proof.PolicyRevision != f.policy.Revision || proof.ScopeKey != f.policy.ScopeKey || proof.ScopeDigest == "" || proof.Requests == 0 || proof.Observed == 0 || !proof.WindowStart.Equal(f.end.Add(-time.Minute)) || !proof.WindowEnd.Equal(f.end) {
+			if report.Check.Status != "verified" || report.RuntimeRetest == nil || report.RuntimeRetest.State != "verified" || report.RuntimeRetest.Reason == "" || proof == nil || proof.Version != 1 || proof.OriginalPolicy.ID != f.policy.ID || proof.AdoptedPolicy.ID != f.policy.ID || proof.OriginalPolicy.Revision != f.policy.Revision || proof.AdoptedPolicy.Revision != f.policy.Revision || proof.OriginalPolicy.Rule != rule || proof.AdoptedPolicy.Rule != rule || proof.PolicyRevision != f.policy.Revision || proof.ScopeKey != fmt.Sprintf("policy:%d", f.policy.ID) || proof.ScopeDigest == "" || proof.Requests == 0 || proof.Observed == 0 || !proof.WindowStart.Equal(f.end.Add(-time.Minute)) || !proof.WindowEnd.Equal(f.end) {
 				t.Fatalf("verified export lost automatic retest scope/version/window: %+v", report)
 			}
 			for _, secret := range []string{"raw-fixture-person-needle", f.sourceToken, f.ownerSession, f.reviewSession} {

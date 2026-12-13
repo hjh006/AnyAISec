@@ -74,6 +74,12 @@ func mongoDiscoveryURI(dsn, database string) (*url.URL, bool, error) {
 	return u, multipleHosts, nil
 }
 
+// Ignore driver diagnostics because command replies and errors can contain sampled documents.
+type discoveryMongoLogSink struct{}
+
+func (discoveryMongoLogSink) Info(int, string, ...any)    {}
+func (discoveryMongoLogSink) Error(error, string, ...any) {}
+
 func mongoDiscoveryOptions(dsn, database string, insecure, localDocker bool) (*options.ClientOptions, error) {
 	u, multipleHosts, e := mongoDiscoveryURI(dsn, database)
 	if e != nil {
@@ -96,6 +102,7 @@ func mongoDiscoveryOptions(dsn, database string, insecure, localDocker bool) (*o
 		dsn = u.String()
 	}
 	opts := options.Client().ApplyURI(dsn).SetServerSelectionTimeout(5 * time.Second).SetConnectTimeout(5 * time.Second).SetMaxPoolSize(1).SetRetryWrites(false)
+	opts.SetLoggerOptions(options.Logger().SetSink(discoveryMongoLogSink{}))
 	if !requireTLS && (devLoopback || localDocker) {
 		opts.SetTLSConfig(nil).SetDirect(true)
 	} else {

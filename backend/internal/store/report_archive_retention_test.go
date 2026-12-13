@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -74,12 +75,21 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 		_, _ = pool.Exec(c, `DELETE FROM plume.workspaces WHERE id=ANY($1::bigint[])`, []int64{ws.ID, foreignWS.ID})
 		_, _ = pool.Exec(c, `DELETE FROM plume.users WHERE username=ANY($1::text[])`, users)
 	})
+	const private = "synthetic-private-archive-qa"
+	assertResults := func(label string, v any) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		must(err)
+		if strings.Contains(string(raw), private) {
+			t.Errorf("%s copied the private fixture", label)
+		}
+	}
 	var job int64
-	must(pool.QueryRow(ctx, `INSERT INTO plume.automation_jobs(workspace_id,actor_id,provider,source,token_digest)VALUES($1,$2,'postgresql','fixture',$3)RETURNING id`, ws.ID, owner.ID, fmt.Sprintf("%x", sha256.Sum256([]byte(slug)))).Scan(&job))
+	must(pool.QueryRow(ctx, `INSERT INTO plume.automation_jobs(workspace_id,actor_id,provider,source,token_digest)VALUES($1,$2,'postgresql',$4,$3)RETURNING id`, ws.ID, owner.ID, fmt.Sprintf("%x", sha256.Sum256([]byte(slug))), private+"-job").Scan(&job))
 	ids := []int64{}
 	for i := 0; i < 32; i++ {
 		var run int64
-		must(pool.QueryRow(ctx, `INSERT INTO plume.automation_runs(job_id,run_id,payload_digest,status,observed_at)VALUES($1,$2,$3,'success',clock_timestamp())RETURNING id`, job, fmt.Sprintf("retention-%d", i), strings.Repeat("b", 64)).Scan(&run))
+		must(pool.QueryRow(ctx, `INSERT INTO plume.automation_runs(job_id,run_id,payload_digest,status,observed_at)VALUES($1,$2,$3,'success',clock_timestamp())RETURNING id`, job, fmt.Sprintf("%s-run-%d", private, i), strings.Repeat("b", 64)).Scan(&run))
 		_, e := pool.Exec(ctx, `INSERT INTO plume.automation_report_archives(automation_run_id,generated_at,status,summary,report)VALUES($1,clock_timestamp(),'ready','{"counts":{},"identification":null}',jsonb_build_object('scope',jsonb_build_object('basis','fixture'),'ordinal',$2::int))`, run, i)
 		must(e)
 		ids = append(ids, run)
@@ -94,6 +104,7 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 		t.Fatal("unknown purpose reports were silently rotated", page)
 	}
 	old := page.Items[31]
+	assertResults("archive list", page)
 	for _, q := range []string{`DELETE FROM plume.automation_report_archives WHERE automation_run_id=$1`, `DELETE FROM plume.automation_runs WHERE id=$1`} {
 		_, e := pool.Exec(ctx, q, old.ID)
 		want(archiveRetentionError(e), ErrReportArchiveProtected)
@@ -124,14 +135,40 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 	must(err)
 	addEvidence := func(actor int64, at time.Time) int64 {
 		var id int64
-		must(pool.QueryRow(ctx, `INSERT INTO plume.check_evidence(check_id,kind,source_system,source_record,summary,observed_at,created_by)VALUES($1,'observation','fixture','disposition-review','Human recorded retention disposition evidence',$2,$3)RETURNING id`, check.ID, at, actor).Scan(&id))
+		must(pool.QueryRow(ctx, `INSERT INTO plume.check_evidence(check_id,kind,source_system,source_record,summary,observed_at,created_by)VALUES($1,'observation',$4,$4,$4,$2,$3)RETURNING id`, check.ID, at, actor, private+"-evidence").Scan(&id))
 		return id
 	}
 	staleEvidence := addEvidence(owner.ID, time.Now().Add(-time.Hour))
 	_, err = repo.SetReportArchiveRetention(ctx, ws.ID, viewer, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "hold", Basis: "investigation hold"})
 	want(err, ErrForbidden)
-	old, err = repo.SetReportArchiveRetention(ctx, ws.ID, operator, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "hold", Basis: "Preserve for active investigation"})
+	old, err = repo.SetReportArchiveRetention(ctx, ws.ID, operator, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "hold", Basis: private + "-hold", EvidenceID: staleEvidence})
 	must(err)
+	assertResults("hold response", old)
+	var storedSnapshot string
+	must(pool.QueryRow(ctx, `SELECT e.snapshot::text || e.note || a.hold_reason || a.retention_basis FROM plume.report_archive_retention_events e JOIN plume.automation_report_archives a ON a.automation_run_id=e.archive_id WHERE e.archive_id=$1 AND e.action='hold'`, old.ID).Scan(&storedSnapshot))
+	assertResults("persisted hold and evidence", storedSnapshot)
+	// A historical immutable event may contain free text and unknown nested
+	// fields. History uses only the typed result and the original is untouched.
+	var legacyID int64
+	must(pool.QueryRow(ctx, `INSERT INTO plume.report_archive_retention_events(workspace_id,archive_id,actor_id,action,note,evidence_id,snapshot)
+		VALUES($1,$2,$3,'extend',$4,$5,jsonb_build_object('contentDigest',$6::text,'retention',jsonb_build_object('revision',2,'state','retained','basis',$4::text,'holdReason',$4::text),'evidence',jsonb_build_object('id',$5::bigint,'checkId',$7::bigint,'summary',$4::text,'sourceRecord',$4::text),'unknown',$4::text)) RETURNING id`, ws.ID, old.ID, operator, private, staleEvidence, old.ContentDigest, check.ID).Scan(&legacyID))
+	historical, err := repo.ReportArchiveRetentionHistory(ctx, ws.ID, viewer, old.ID, 0, 2)
+	must(err)
+	assertResults("legacy retention history", historical)
+	if len(historical.Items) != 2 || historical.Items[0].ID != legacyID || historical.Items[0].Snapshot["contentDigest"] != old.ContentDigest || historical.Items[0].EvidenceID == nil || *historical.Items[0].EvidenceID != staleEvidence {
+		t.Fatal("lost historical archive identity or integrity reference")
+	}
+	var intact bool
+	must(pool.QueryRow(ctx, `SELECT note=$2 AND snapshot->>'unknown'=$2 FROM plume.report_archive_retention_events WHERE id=$1`, legacyID, private).Scan(&intact))
+	var originalHash string
+	must(pool.QueryRow(ctx, `SELECT encode(sha256(convert_to(snapshot::text,'UTF8')),'hex') FROM plume.report_archive_retention_events WHERE id=$1`, legacyID).Scan(&originalHash))
+	if historical.Items[0].SnapshotDigest != originalHash {
+		t.Fatal("legacy history cannot be verified against its immutable snapshot")
+	}
+	if !intact {
+		t.Fatal("read rewrote immutable retention evidence")
+	}
+
 	_, err = repo.SetReportArchiveRetention(ctx, ws.ID, reviewer, old.ID, ReportArchiveRetentionInput{Revision: 1, Action: "release_hold", Basis: "stale", EvidenceID: staleEvidence})
 	want(err, ErrConflict)
 	_, err = repo.SetReportArchiveRetention(ctx, ws.ID, reviewer, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "release_hold", Basis: "old receipt", EvidenceID: staleEvidence})
@@ -144,8 +181,11 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 	old, err = repo.SetReportArchiveRetention(ctx, ws.ID, reviewer, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "release_hold", Basis: "Independent review of actual release evidence", EvidenceID: freshEvidence})
 	must(err)
 	future := time.Now().Add(48 * time.Hour)
-	old, err = repo.SetReportArchiveRetention(ctx, ws.ID, operator, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "extend", Basis: "Specific report retention decision", RetainUntil: &future})
+	old, err = repo.SetReportArchiveRetention(ctx, ws.ID, operator, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "extend", Basis: "合同约定", RetainUntil: &future})
 	must(err)
+	if old.Retention.Basis != "合同约定" {
+		t.Fatal("bounded retention basis was lost")
+	}
 	shorter := future.Add(-time.Hour)
 	_, err = repo.SetReportArchiveRetention(ctx, ws.ID, owner.ID, old.ID, ReportArchiveRetentionInput{Revision: old.Retention.Revision, Action: "extend", Basis: "attempt to shorten", RetainUntil: &shorter})
 	want(err, ErrConflict)
@@ -165,6 +205,10 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 	}
 	second, err = repo.SetReportArchiveRetention(ctx, ws.ID, reviewer, second.ID, ReportArchiveRetentionInput{Revision: second.Retention.Revision, Action: "allow_rotation", Basis: "No ongoing purpose; assessed scope and retention decision", EvidenceID: freshEvidence})
 	must(err)
+	// An already eligible archive can carry a pre-upgrade disposition note.
+	_, err = pool.Exec(ctx, `UPDATE plume.automation_report_archives SET retention_basis=$2 WHERE automation_run_id=$1`, second.ID, private+"-legacy-disposition")
+	must(err)
+
 	prune()
 	_, _, err = repo.ReportArchiveVerifiedBytes(ctx, ws.ID, viewer, second.ID)
 	want(err, ErrNotFound)
@@ -173,6 +217,9 @@ func TestReportArchiveRetentionGuardsRotationAndIntegrity(t *testing.T) {
 	if len(history.Items) != 1 || history.Items[0].Action != "rotation_purged" || history.Items[0].Snapshot["contentDigest"] != second.ContentDigest || !history.HasMore {
 		t.Fatal("missing deletion tombstone", history)
 	}
+	must(pool.QueryRow(ctx, `SELECT note||snapshot::text FROM plume.report_archive_retention_events WHERE archive_id=$1 AND action='rotation_purged'`, second.ID).Scan(&storedSnapshot))
+	assertResults("rotation tombstone", storedSnapshot)
+
 	_, err = pool.Exec(ctx, `DELETE FROM plume.report_archive_retention_events WHERE archive_id=$1`, second.ID)
 	if err == nil {
 		t.Fatal("direct history deletion allowed")

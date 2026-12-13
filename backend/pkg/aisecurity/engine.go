@@ -245,6 +245,7 @@ func inspect(text string, limit int, patterns []string, profiles ...*InspectionP
 		profile = profiles[0]
 	}
 	stringsToCheck := inspectionStrings(text, profile != nil)
+	facts.Categories = append(facts.Categories, embeddedTextCategories(stringsToCheck)...)
 	additional, code := inspectAdditional(stringsToCheck, profile)
 	if code != "" {
 		return nil, code
@@ -496,6 +497,13 @@ func Evaluate(c Config, r Request, now time.Time) Decision {
 		if model == nil || !model.Enabled || !slices.Contains(app.ModelIDs, model.ID) || !slices.Contains(model.AllowedApplicationIDs, app.ID) {
 			return deny("model_not_allowed")
 		}
+		admission := modelScanAdmission(c.Policy.ArtifactProvenance, *model, now)
+		if !admission.allowed() {
+			return deny("model_scan_evidence_required")
+		}
+		if admission.Status == "passed" {
+			d.Coverage = append(d.Coverage, "model_scan_attestation_and_catalog_pin_verified")
+		}
 		// A JSON model request must obey the same fixed-selector text adapter as
 		// execution. Plain text remains a non-executable policy preview only.
 		if json.Valid([]byte(r.Input)) {
@@ -509,8 +517,8 @@ func Evaluate(c Config, r Request, now time.Time) Decision {
 		if !slices.Contains(c.Policy.AllowedModelRegions, model.Region) {
 			return deny("model_region_denied")
 		}
-		if c.Policy.RequireDataHandling && !currentDataHandling(model.Handling, now) {
-			return deny("destination_handling_missing_or_expired")
+		if code := c.Policy.destinationDenial(model.Handling, now); code != "" {
+			return deny(code)
 		}
 		// Conservatively include the catalog data available to this app+principal even
 		// if a caller omits documentIds. Omission cannot downgrade trusted categories.
@@ -555,8 +563,8 @@ func Evaluate(c Config, r Request, now time.Time) Decision {
 		if tool == nil || !tool.Enabled || !slices.Contains(app.ToolIDs, tool.ID) || !slices.Contains(tool.AllowedApplicationIDs, app.ID) || !slices.Contains(tool.AllowedPrincipalIDs, principal.ID) {
 			return deny("tool_not_allowed")
 		}
-		if c.Policy.RequireDataHandling && !currentDataHandling(tool.Handling, now) {
-			return deny("destination_handling_missing_or_expired")
+		if code := c.Policy.destinationDenial(tool.Handling, now); code != "" {
+			return deny(code)
 		}
 		for _, doc := range sourceDocs {
 			if code := sourceUseAllowed(doc, purpose, tool.Handling, true, now); code != "" {

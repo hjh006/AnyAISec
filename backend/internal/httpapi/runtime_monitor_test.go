@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -89,13 +90,17 @@ func TestRuntimeMonitorRoutes(t *testing.T) {
 	get(monitorPath+"?hours=2", true, http.StatusBadRequest)
 	get(auditPath+"?sourceId=-1", true, http.StatusBadRequest)
 	get(auditPath+"?status=5xx", true, http.StatusBadRequest)
+	get(auditPath+"?route="+url.QueryEscape("/orders/{id}"), true, http.StatusBadRequest)
 	monitor := get(monitorPath+"?hours=1", true, http.StatusOK)
 	var data store.RuntimeMonitor
 	must(json.Unmarshal(monitor.Body.Bytes(), &data))
 	if data.Totals.Requests != 1 || data.Totals.Responses5xx != 1 {
 		t.Fatalf("unexpected monitor totals: %+v", data.Totals)
 	}
-	const query = "?hours=24&method=get&status=503&route=orders"
+	if len(data.TopRoutes) != 1 || !strings.HasPrefix(data.TopRoutes[0].Route, "/~") {
+		t.Fatal("missing signed route reference")
+	}
+	query := "?hours=24&method=get&status=503&route=" + url.QueryEscape(data.TopRoutes[0].Route)
 	list := get(auditPath+query, true, http.StatusOK)
 	export := get(auditPath+"/export"+query, true, http.StatusOK)
 	if !strings.Contains(export.Header().Get("Content-Disposition"), "attachment") || list.Body.String() != export.Body.String() {
@@ -103,7 +108,7 @@ func TestRuntimeMonitorRoutes(t *testing.T) {
 	}
 	var audit store.RuntimeAudit
 	must(json.Unmarshal(export.Body.Bytes(), &audit))
-	if len(audit.Items) != 1 || audit.Items[0].Route != "/orders/{id}" || audit.Items[0].Status != 503 {
+	if len(audit.Items) != 1 || audit.Items[0].Route != data.TopRoutes[0].Route || strings.Contains(export.Body.String(), "/orders") || audit.Items[0].Status != 503 {
 		t.Fatalf("unexpected exported audit: %+v", audit)
 	}
 }

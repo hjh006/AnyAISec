@@ -198,7 +198,7 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Addr: *listen, Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -213,10 +213,10 @@ func run() error {
 	} else {
 		e = server.ListenAndServeTLS(*cert, *key)
 	}
-	if errors.Is(e, http.ErrServerClosed) {
-		return nil
+	if e != nil && !errors.Is(e, http.ErrServerClosed) {
+		return errors.New("AI security listener or TLS configuration unavailable")
 	}
-	return e
+	return nil
 }
 func main() {
 	if e := run(); e != nil {

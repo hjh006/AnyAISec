@@ -16,13 +16,13 @@ func instant(s string) *time.Time {
 	return &v
 }
 func baseInput(kind string) Input {
-	return Input{Kind: kind, Title: "Governance case", Owner: "privacy", CheckIDs: []int64{1}, EvidenceIDs: []int64{1, 2, 3}, RegulationIDs: []string{"cn-pipl-2021"}, Applicability: "applicable", ApplicabilityReason: "Reviewed scope and evidence"}
+	return Input{Kind: kind, Title: kind, Owner: "privacy", CheckIDs: []int64{1}, EvidenceIDs: []int64{1, 2, 3}, RegulationIDs: []string{"cn-pipl-2021"}, Applicability: "applicable", ApplicabilityReason: "scope_verified"}
 }
 
 func TestStrictKindsAndSubjectProjection(t *testing.T) {
 	now := time.Now()
 	valid := baseInput("rights_request")
-	valid.Details = Details{RequestType: "delete", SubjectRef: strings.Repeat("a", 64), ReceivedAt: instant("2026-01-01T01:00:00+08:00"), IdentityStatus: "pending"}
+	valid.Details = Details{RequestType: "delete", SubjectRef: "ref:" + strings.Repeat("a", 32), ReceivedAt: instant("2026-01-01T01:00:00+08:00"), IdentityStatus: "pending"}
 	b, _ := json.Marshal(valid)
 	if _, err := Decode(b); err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestStrictKindsAndSubjectProjection(t *testing.T) {
 	for _, replacement := range []string{
 		strings.Replace(string(b), `"details":{`, `"details":{"rawPrompt":"secret",`, 1),
 		strings.Replace(string(b), `"details":{`, `"details":{"artifactDigest":"",`, 1),
-		strings.Replace(string(b), strings.Repeat("a", 64), "someone@example.com", 1),
+		strings.Replace(string(b), "ref:"+strings.Repeat("a", 32), "someone@example.com", 1),
 		strings.Replace(string(b), `2026-01-01T01:00:00+08:00`, `2026-01-01T01:00:00`, 1),
 		string(b) + ` {}`,
 	} {
@@ -164,5 +164,97 @@ func TestUnsupportedLabelingAndUnknownScopeStayUnverified(t *testing.T) {
 	in.EvidenceIDs = nil
 	if err := CompletionReady(in, false, now); !errors.Is(err, ErrEvidence) {
 		t.Fatal("unchecked exemption", err)
+	}
+}
+
+func TestResultFieldsRejectSourceTextAndPreserveWithdrawalBinding(t *testing.T) {
+	now := time.Now().UTC()
+	const raw = "client-canary@example.invalid"
+	in := baseInput("audit")
+	zero := int64(0)
+	in.Details = Details{Scope: "personal_data", Auditor: "ref:" + strings.Repeat("1", 32), AuditorGroup: "ref:" + strings.Repeat("2", 32), LeadAuditor: "ref:" + strings.Repeat("3", 32), IndependenceNote: "independence_verified", ReportRef: "ref:" + strings.Repeat("4", 32), ProcessorPeople: &zero, ScaleEvidenceID: 1, CompletedAt: &now}
+	in.Receipts = []Receipt{{Purpose: "audit_report", EvidenceID: 1}}
+	data, _ := json.Marshal(in)
+	out, err := Decode(data)
+	if err != nil || out.Details.ProcessorPeople == nil || *out.Details.ProcessorPeople != 0 || CompletionReady(out, false, now) != nil {
+		t.Fatal("structured audit lost zero scale or proof", err)
+	}
+	for _, mutate := range []func(*Input){
+		func(i *Input) { i.Title = raw }, func(i *Input) { i.Owner = raw }, func(i *Input) { i.ApplicabilityReason = raw },
+		func(i *Input) { i.Details.Auditor = raw }, func(i *Input) { i.Details.IndependenceNote = raw }, func(i *Input) { i.Details.ReportRef = raw },
+		func(i *Input) { i.Details.PreviousAuditorGroups = []string{raw} }, func(i *Input) { i.Receipts = []Receipt{{Purpose: "audit_report", EvidenceID: 1, System: raw}} },
+	} {
+		i := in
+		mutate(&i)
+		data, _ = json.Marshal(i)
+		if _, err = Decode(data); err == nil {
+			t.Fatal("governance result accepted original text")
+		}
+	}
+	if (Action{Action: "request_changes", Revision: 1, Note: raw}).Valid() {
+		t.Fatal("review note accepted original text")
+	}
+	in = baseInput("consent")
+	in.Title = raw
+	in.Details = Details{SubjectRef: strings.Repeat("a", 64), Purpose: raw, LawfulBasis: "consent", NoticeVersion: "v1", GrantedAt: &now, Systems: []string{"tenant CRM"}}
+	in.Receipts = []Receipt{{Purpose: "consent_grant", EvidenceID: 1}}
+	safe := in.LegacyConsentResult(42)
+	if !safe.ResultFields() || safe.Validate(now) != nil || !safe.Details.GrantedAt.Equal(now) || safe.Details.Systems[0] == in.Details.Systems[0] || safe.Details.SubjectRef == in.LegacyConsentResult(43).Details.SubjectRef {
+		t.Fatal("legacy consent result lost scope or reused identity")
+	}
+	data, _ = json.Marshal(safe)
+	if strings.Contains(string(data), raw) || strings.Contains(string(data), "tenant CRM") {
+		t.Fatal("legacy case text copied")
+	}
+	safe.Details.WithdrawalAt = &now
+	safe.Receipts = append(safe.Receipts, Receipt{Purpose: "withdrawal_propagation", EvidenceID: 2, System: safe.Details.Systems[0]})
+	if !safe.ResultFields() || CompletionReady(safe, true, now) != nil {
+		t.Fatal("legitimate withdrawal cannot use original system reference")
+	}
+}
+
+func TestLegacyCaseResultLinksAndDecisions(t *testing.T) {
+	const private = "synthetic.customer@example.invalid"
+	now := time.Now()
+	legacyDigest := strings.Repeat("d", 64)
+	cases := map[string]Details{
+		"rights_request": {RequestType: "delete", SubjectRef: legacyDigest, ReceivedAt: &now, IdentityStatus: "verified", Systems: []string{private}, Outcome: private, RetentionException: private},
+		"consent":        {SubjectRef: legacyDigest, Purpose: private, LawfulBasis: private, NoticeVersion: private, Systems: []string{private}},
+		"vendor":         {Name: private, ProcessingScope: private, ContractRef: private, Relationship: "joint", CrossBorder: "no", Subprocessors: []string{private}},
+		"audit":          {Scope: private, Auditor: private, AuditorGroup: private, PreviousAuditorGroups: []string{private, "other", private}, LeadAuditor: private, ReportRef: private, IndependenceNote: private},
+		"incident":       {Level: "significant", OperatorType: "other", DetectedAt: &now, IndustryRule: private, Channels: []string{private}},
+		"labeling":       {ServiceScope: "public", Modality: "text", ArtifactDigest: legacyDigest, StandardVersion: private, ExplicitStatus: "present", ImplicitStatus: "present", ExportStatus: "absent", ProviderCode: private, ContentID: private, VerificationMethod: "metadata"},
+	}
+	for kind, d := range cases {
+		t.Run(kind, func(t *testing.T) {
+			in := baseInput(kind)
+			in.Title, in.Owner, in.ApplicabilityReason = private, private, private
+			in.Details = d
+			switch kind {
+			case "rights_request":
+				in.Receipts = []Receipt{{Purpose: "rights_execution", EvidenceID: 1, System: private}}
+			case "incident":
+				in.Receipts = []Receipt{{Purpose: "initial_report", EvidenceID: 1, System: private}}
+			}
+			out := in.ResultView(48, now)
+			raw, _ := json.Marshal(out)
+			if out.Validate(now) != nil || !out.ResultFields() || out.Title == "" || len(out.EvidenceIDs) != 3 || strings.Contains(string(raw), private) || strings.Contains(string(raw), legacyDigest) {
+				t.Fatal("historical result exposed source text or lost evidence")
+			}
+			switch kind {
+			case "rights_request":
+				if out.Receipts[0].System != out.Details.Systems[0] || out.Details.Outcome != "" || out.Details.RetentionException != "" {
+					t.Fatal("lost system link or inferred decision")
+				}
+			case "audit":
+				if out.Details.AuditorGroup != out.Details.PreviousAuditorGroups[0] || out.Details.AuditorGroup != out.Details.PreviousAuditorGroups[2] || out.Details.AuditorGroup == out.Details.PreviousAuditorGroups[1] || out.Details.IndependenceNote != "" {
+					t.Fatal("auditor grouping or independence changed")
+				}
+			case "incident":
+				if out.Receipts[0].System != out.Details.Channels[0] {
+					t.Fatal("lost reporting channel")
+				}
+			}
+		})
 	}
 }

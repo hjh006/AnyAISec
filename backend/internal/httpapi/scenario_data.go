@@ -9,6 +9,7 @@ import (
 )
 
 const applicationObservationsPath = "/api/v1/application-agent/observations"
+const applicationResultsPath = "/api/v1/application-agent/results"
 
 func (s *server) scenarioDataRoutes(mux *http.ServeMux) {
 	s.scenarioCheckRoutes(mux)
@@ -17,7 +18,10 @@ func (s *server) scenarioDataRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/application-sources", s.workspace(false, s.applicationSources))
 	mux.HandleFunc("POST "+base+"/application-sources", s.workspace(false, s.createApplicationSource))
 	mux.HandleFunc("DELETE "+base+"/application-sources/{id}", s.workspace(false, s.revokeApplicationSource))
-	mux.HandleFunc("POST "+applicationObservationsPath, s.applicationObservations)
+	mux.HandleFunc("POST "+applicationObservationsPath, func(w http.ResponseWriter, _ *http.Request) {
+		fail(w, http.StatusGone, "请升级客户侧应用采集器后上报配置结果。")
+	})
+	mux.HandleFunc("POST "+applicationResultsPath, s.applicationResults)
 }
 func (s *server) scenarioData(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	ids := map[string]int64{}
@@ -87,7 +91,7 @@ func (s *server) revokeApplicationSource(w http.ResponseWriter, r *http.Request,
 	}
 	w.WriteHeader(204)
 }
-func (s *server) applicationObservations(w http.ResponseWriter, r *http.Request) {
+func (s *server) applicationResults(w http.ResponseWriter, r *http.Request) {
 	digest, ok := discoveryAuth(w, r)
 	if !ok {
 		return
@@ -100,7 +104,7 @@ func (s *server) applicationObservations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var input store.ApplicationSubmission
-	if !readJSON(w, r, &input) {
+	if !readCustomerJSON(w, r, &input, maxRequestBytes) {
 		return
 	}
 	receipt, err := s.store.ReceiveApplicationObservation(r.Context(), digest, input)

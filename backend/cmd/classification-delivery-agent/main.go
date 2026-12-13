@@ -8,7 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,12 +22,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/internal/telemetryref"
 )
 
 type configuration struct {
 	Platform, Token, Endpoint, ReceiverToken, CAFile string
 	Local                                            bool
+	ReferenceKey                                     []byte
+}
+
+var errDeliveryTransport = errors.New("transport")
+
+func (cfg *configuration) setReferenceKey(encoded string) error {
+	if encoded == "" {
+		cfg.ReferenceKey = nil
+		return nil
+	}
+	key, err := collector.CatalogReferenceKey(encoded)
+	if err != nil || strings.EqualFold(encoded, cfg.Token) || strings.EqualFold(encoded, cfg.ReceiverToken) ||
+		string(key) == cfg.Token || string(key) == cfg.ReceiverToken {
+		return errors.New("SCARLET_DELIVERY_REF_KEY_HEX must be a separate customer-only 32-byte hex key")
+	}
+	cfg.ReferenceKey = key
+	return nil
 }
 
 func validURL(raw string, local bool) bool {
@@ -39,7 +58,7 @@ func validURL(raw string, local bool) bool {
 		return true
 	}
 	ip := net.ParseIP(u.Hostname())
-	return local && u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
+	return local && u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && ip.IsLoopback())
 }
 func newClient(cfg configuration) (*http.Client, error) {
 	if !validURL(cfg.Platform, cfg.Local) || !validURL(cfg.Endpoint, cfg.Local) || cfg.Token == "" || strings.ContainsAny(cfg.Token+cfg.ReceiverToken, "\r\n") {
@@ -68,7 +87,7 @@ func newClient(cfg configuration) (*http.Client, error) {
 func post(ctx context.Context, client *http.Client, url, token string, body []byte, key string) (int, []byte, error) {
 	r, e := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if e != nil {
-		return 0, nil, e
+		return 0, nil, errors.New("invalid delivery request")
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
@@ -77,26 +96,41 @@ func post(ctx context.Context, client *http.Client, url, token string, body []by
 	}
 	if key != "" {
 		r.Header.Set("Idempotency-Key", key)
+	} else {
+		r.Header.Set("X-Scarlet-Node-Protocol", "results-v2")
 	}
 	resp, e := client.Do(r)
 	if e != nil {
-		return 0, nil, errors.New("transport")
+		return 0, nil, errDeliveryTransport
 	}
 	defer resp.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, 2<<20+1))
-	if e != nil || len(raw) > 2<<20 {
+	if e != nil {
+		return resp.StatusCode, nil, errDeliveryTransport
+	}
+	if len(raw) > 2<<20 {
 		return resp.StatusCode, nil, errors.New("response")
 	}
 	return resp.StatusCode, raw, nil
 }
+func postPlatform(ctx context.Context, client *http.Client, cfg configuration, path string, body []byte) (int, []byte, error) {
+	url := strings.TrimRight(cfg.Platform, "/") + "/api/v1/classification-delivery-agent/" + path
+	status, raw, err := post(ctx, client, url, cfg.Token, body, "")
+	// The platform may have committed before its response was interrupted.
+	if errors.Is(err, errDeliveryTransport) && ctx.Err() == nil {
+		return post(ctx, client, url, cfg.Token, body, "")
+	}
+	return status, raw, err
+}
+
 func runOnce(ctx context.Context, cfg configuration, client *http.Client) (bool, error) {
-	nonce := make([]byte, 24)
+	nonce := make([]byte, 32)
 	if _, e := rand.Read(nonce); e != nil {
 		return false, e
 	}
-	lease := base64.RawURLEncoding.EncodeToString(nonce)
+	lease := hex.EncodeToString(nonce)
 	body, _ := json.Marshal(map[string]string{"leaseId": lease})
-	status, raw, e := post(ctx, client, strings.TrimRight(cfg.Platform, "/")+"/api/v1/classification-delivery-agent/claim", cfg.Token, body, "")
+	status, raw, e := postPlatform(ctx, client, cfg, "claim", body)
 	if e != nil {
 		return false, e
 	}
@@ -112,7 +146,8 @@ func runOnce(ctx context.Context, cfg configuration, client *http.Client) (bool,
 	}
 	receipt := store.ClassificationDeliveryReceipt{DeliveryID: claim.ID, LeaseID: lease, PayloadDigest: claim.PayloadDigest, Status: "failed", ErrorCode: "configuration"}
 	canonical, hash, e := store.CanonicalClassificationDelivery(claim.Payload)
-	if e == nil && hash == claim.PayloadDigest && claim.Endpoint == cfg.Endpoint {
+	if e == nil && hash == claim.PayloadDigest && claim.Endpoint == cfg.Endpoint &&
+		store.MatchesClassificationDeliveryResult(canonical, claim.ClassificationDelivery) {
 		status, ack, e := post(ctx, client, cfg.Endpoint, cfg.ReceiverToken, canonical, fmt.Sprintf("scarlet-delivery:%d", claim.ID))
 		receipt.ErrorCode = "transport"
 		if e == nil {
@@ -130,21 +165,25 @@ func runOnce(ctx context.Context, cfg configuration, client *http.Client) (bool,
 				if decoder.Decode(&result) == nil && decoder.Decode(new(any)) == io.EOF && result.DeliveryID == claim.ID && result.PayloadDigest == hash && result.Status == "accepted" && len(result.RemoteRef) <= 200 && !strings.ContainsAny(result.RemoteRef, "\r\n\x00") {
 					receipt.Status = "accepted"
 					receipt.ErrorCode = ""
-					receipt.RemoteRef = result.RemoteRef
-					if strings.Contains(receipt.RemoteRef, cfg.Token) || cfg.ReceiverToken != "" && strings.Contains(receipt.RemoteRef, cfg.ReceiverToken) {
-						receipt.RemoteRef = "[redacted]"
+					if result.RemoteRef != "" && len(cfg.ReferenceKey) == 32 {
+						receipt.RemoteRef = "hmac-sha256:" + telemetryref.Alias(cfg.ReferenceKey, "classification-delivery-ref", result.RemoteRef, 32)
 					}
 				}
 			}
 		}
 	}
 	report, _ := json.Marshal(receipt)
-	status, _, e = post(ctx, client, strings.TrimRight(cfg.Platform, "/")+"/api/v1/classification-delivery-agent/receipts", cfg.Token, report, "")
+	status, raw, e = postPlatform(ctx, client, cfg, "receipts", report)
 	if e != nil {
 		return true, e
 	}
 	if status != 200 {
 		return true, fmt.Errorf("receipt rejected (%d); redelivery uses the same idempotency key", status)
+	}
+	var saved store.ClassificationDelivery
+	if json.Unmarshal(raw, &saved) != nil || saved.ID != receipt.DeliveryID || saved.PayloadDigest != receipt.PayloadDigest ||
+		saved.Status != receipt.Status || saved.RemoteRef != receipt.RemoteRef || saved.ErrorCode != receipt.ErrorCode {
+		return true, errors.New("invalid platform receipt acknowledgement")
 	}
 	return true, nil
 }
@@ -157,6 +196,9 @@ func main() {
 	interval := flag.Duration("interval", 10*time.Second, "Poll interval, at least 1s")
 	flag.Parse()
 	cfg := configuration{Platform: *platform, Endpoint: *endpoint, Token: os.Getenv("SCARLET_CLASSIFICATION_DELIVERY_TOKEN"), ReceiverToken: os.Getenv("SCARLET_DELIVERY_RECEIVER_TOKEN"), CAFile: *ca, Local: *local}
+	if err := cfg.setReferenceKey(os.Getenv("SCARLET_DELIVERY_REF_KEY_HEX")); err != nil {
+		log.Fatal(err)
+	}
 	client, e := newClient(cfg)
 	if e != nil {
 		log.Fatal(e)

@@ -12,15 +12,14 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func discoverMySQL(ctx context.Context, c DiscoveryConfig, dsn string, insecure, localDocker bool) (DiscoveryResult, error) {
-	tidb := c.Provider == "mysql" && c.System == "tidb"
+func mysqlDiscoveryConfig(c DiscoveryConfig, dsn string, insecure, localDocker bool) (*mysql.Config, error) {
 	cfg, e := mysql.ParseDSN(dsn)
-	if e != nil || cfg.Net != "tcp" || cfg.DBName != c.Database || cfg.MultiStatements || cfg.AllowAllFiles {
-		return DiscoveryResult{}, errors.New("MySQL连接要求单TCP主机、指定数据库且禁止multiStatements/local files")
+	if e != nil || cfg.Net != "tcp" || cfg.DBName != c.Database || cfg.MultiStatements || cfg.AllowAllFiles || !ValidDatabaseScopes(c) {
+		return nil, errors.New("MySQL连接要求单TCP主机、指定数据库且禁止multiStatements/local files")
 	}
 	host, port, e := net.SplitHostPort(cfg.Addr)
 	if e != nil || host == "" || port == "" {
-		return DiscoveryResult{}, errors.New("MySQL主机无效")
+		return nil, errors.New("MySQL主机无效")
 	}
 	if localDocker {
 		cfg.TLSConfig = "false"
@@ -39,6 +38,17 @@ func discoverMySQL(ctx context.Context, c DiscoveryConfig, dsn string, insecure,
 	cfg.InterpolateParams = false
 	cfg.ParseTime = false
 	cfg.Params = nil
+	// Driver handshake errors may contain server-supplied text.
+	cfg.Logger = &mysql.NopLogger{}
+	return cfg, nil
+}
+
+func discoverMySQL(ctx context.Context, c DiscoveryConfig, dsn string, insecure, localDocker bool) (DiscoveryResult, error) {
+	tidb := c.Provider == "mysql" && c.System == "tidb"
+	cfg, e := mysqlDiscoveryConfig(c, dsn, insecure, localDocker)
+	if e != nil {
+		return DiscoveryResult{}, e
+	}
 	connector, e := mysql.NewConnector(cfg)
 	if e != nil {
 		return DiscoveryResult{}, errors.New("MySQL连接配置无效")

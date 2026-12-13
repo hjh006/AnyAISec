@@ -94,6 +94,9 @@ func TestOperationsReportHTTPScopesExportsAndSchedules(t *testing.T) {
 	call("GET", "/operations-reports", foreignToken, "", 404)
 	call("GET", "/operations-reports?sourceId=1&sourceId=2", ownerToken, "", 400)
 	call("GET", "/runtime-evidence?from=invalid", ownerToken, "", 400)
+	for _, path := range []string{"/runtime-evidence?sourceID=1", "/runtime-evidence?route=%zz", "/operations-reports?service=%ff", "/scenario-check-runs?scenario=personal&service=%00", "/ai-gateway/usage?requestId=%zz", "/ai-gateway/finops?before=&before=", "/ai-gateway/usage?requestID=1"} {
+		call("GET", path, ownerToken, "", 400)
+	}
 	var report store.OperationsInvestigationReport
 	must(json.Unmarshal(call("POST", "/operations-reports", ownerToken, string(raw), 201).Body.Bytes(), &report))
 	if report.ID == 0 || report.Window.Total != 1 || report.SnapshotDigest == "" || len(report.Analysis) == 0 {
@@ -101,13 +104,13 @@ func TestOperationsReportHTTPScopesExportsAndSchedules(t *testing.T) {
 	}
 	id := fmt.Sprint(report.ID)
 	html := call("GET", "/operations-reports/"+id+"/export?format=html", ownerToken, "", 200).Body.String()
-	if strings.Contains(html, "<script>") || !strings.Contains(html, "&lt;script&gt;") || !strings.Contains(html, report.SnapshotDigest) {
+	if strings.Contains(html, "<script>") || strings.Contains(html, "fixture()") || !strings.Contains(html, report.SnapshotDigest) {
 		t.Fatal("HTML escaping/evidence digest missing")
 	}
 	csvText := call("GET", "/operations-reports/"+id+"/export?format=csv", ownerToken, "", 200).Body.String()
 	rows, e := csv.NewReader(strings.NewReader(strings.TrimPrefix(csvText, "\ufeff"))).ReadAll()
 	must(e)
-	if len(rows) < 4 || rows[1][2] != "'"+title || !strings.Contains(csvText, report.SnapshotDigest) {
+	if len(rows) < 4 || rows[1][2] != "运行调查报告" || strings.Contains(csvText, "fixture()") || !strings.Contains(csvText, report.SnapshotDigest) {
 		t.Fatal("CSV formula/evidence escaping missing")
 	}
 	var exported store.OperationsInvestigationReport
@@ -117,19 +120,29 @@ func TestOperationsReportHTTPScopesExportsAndSchedules(t *testing.T) {
 	}
 	query := "?sourceId=" + fmt.Sprint(source.ID) + "&clientIp=192.0.2.21&service=" + url.QueryEscape(service) + "&from=" + url.QueryEscape(scope.From.Format(time.RFC3339Nano)) + "&to=" + url.QueryEscape(scope.To.Format(time.RFC3339Nano))
 	var window store.RuntimeEvidenceWindow
-	must(json.Unmarshal(call("GET", "/runtime-evidence"+query, ownerToken, "", 200).Body.Bytes(), &window))
+	must(json.Unmarshal(call("GET", "/runtime-evidence"+strings.Replace(query, "&clientIp=192.0.2.21", "", 1), ownerToken, "", 200).Body.Bytes(), &window))
+	call("GET", "/runtime-evidence"+query, ownerToken, "", 400)
+	if len(window.Items) != 1 || len(window.Items[0].Observation.DataFields) != 1 || window.Items[0].Observation.ClientIP != "" || !strings.HasPrefix(window.Items[0].Observation.Route, "/~") || !strings.HasPrefix(window.Items[0].Service, "~") {
+		t.Fatal("runtime evidence did not project retained data")
+	}
+	filtered := call("GET", "/runtime-evidence?sourceId="+fmt.Sprint(source.ID)+"&service="+url.QueryEscape(window.Items[0].Service)+"&route="+url.QueryEscape(window.Items[0].Observation.Route), reviewToken, "", 200).Body.String()
+	if strings.Contains(filtered, service) || strings.Contains(filtered, "/contacts") || strings.Contains(filtered, "192.0.2.21") || strings.Contains(filtered, "password") || !strings.Contains(filtered, "credential") {
+		t.Fatal("filtered result exposed a private identifier or lost its category")
+	}
 	if window.Total != 1 {
 		t.Fatal("runtime scope filters")
 	}
 	runScope := scope
 	runScope.ClientIP = "192.0.2.21"
 	runRaw, _ := json.Marshal(store.ScenarioCheckRunInput{Scenario: "personal", Scope: &runScope})
+	call("POST", "/scenario-check-runs", ownerToken, string(runRaw), 400)
+	runRaw, _ = json.Marshal(store.ScenarioCheckRunInput{Scenario: "personal", Scope: &scope})
 	var run store.ScenarioCheckRun
 	must(json.Unmarshal(call("POST", "/scenario-check-runs", ownerToken, string(runRaw), 201).Body.Bytes(), &run))
 	var history struct {
 		Items []store.ScenarioCheckRun `json:"items"`
 	}
-	must(json.Unmarshal(call("GET", "/scenario-check-runs"+query+"&scenario=personal", ownerToken, "", 200).Body.Bytes(), &history))
+	must(json.Unmarshal(call("GET", "/scenario-check-runs"+strings.Replace(query, "&clientIp=192.0.2.21", "", 1)+"&scenario=personal", ownerToken, "", 200).Body.Bytes(), &history))
 	if len(history.Items) != 1 {
 		t.Fatal("scope-filtered history missing")
 	}

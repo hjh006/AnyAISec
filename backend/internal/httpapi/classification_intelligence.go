@@ -10,12 +10,14 @@ func (s *server) classificationIntelligenceRoutes(mux *http.ServeMux) {
 	s.classificationDeliveryRoutes(mux)
 	const base = "/api/v1/workspaces/{slug}/classification"
 	mux.HandleFunc("GET "+base+"/knowledge", s.workspace(false, s.classificationKnowledge))
-	mux.HandleFunc("POST "+base+"/knowledge", s.workspace(false, s.saveClassificationKnowledge))
-	mux.HandleFunc("PUT "+base+"/knowledge/{id}", s.workspace(false, s.saveClassificationKnowledge))
+	mux.HandleFunc("POST "+base+"/knowledge", s.workspace(false, customerNodeOnly))
+	mux.HandleFunc("PUT "+base+"/knowledge/{id}", s.workspace(false, customerNodeOnly))
+	mux.HandleFunc("POST "+base+"/knowledge/references", s.workspace(false, s.saveClassificationKnowledge))
+	mux.HandleFunc("PUT "+base+"/knowledge/references/{id}", s.workspace(false, s.saveClassificationKnowledge))
 	mux.HandleFunc("POST "+base+"/knowledge/search", s.workspace(false, s.searchClassificationKnowledge))
 	mux.HandleFunc("POST "+base+"/knowledge/suggest", s.workspace(false, s.suggestClassificationKnowledge))
 	mux.HandleFunc("GET "+base+"/training/models", s.workspace(false, s.classificationTrainingModels))
-	mux.HandleFunc("POST "+base+"/training/models", s.workspace(false, s.trainClassificationModel))
+	mux.HandleFunc("POST "+base+"/training/models", s.workspace(false, customerNodeOnly))
 	mux.HandleFunc("GET "+base+"/training/models/{id}", s.workspace(false, s.classificationTrainingModel))
 	mux.HandleFunc("POST "+base+"/training/models/{id}/predict", s.workspace(false, s.predictClassificationModel))
 }
@@ -28,7 +30,7 @@ func (s *server) classificationKnowledge(w http.ResponseWriter, r *http.Request,
 	respond(w, 200, map[string]any{"items": items})
 }
 func (s *server) saveClassificationKnowledge(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	var input store.ClassificationKnowledgeInput
+	var input store.ClassificationKnowledgeSelectionInput
 	if !readJSONLimit(w, r, &input, 64<<10) {
 		return
 	}
@@ -40,7 +42,7 @@ func (s *server) saveClassificationKnowledge(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	out, e := s.store.SaveClassificationKnowledge(r.Context(), ws.ID, u.ID, id, input)
+	out, e := s.store.SaveClassificationKnowledgeReference(r.Context(), ws.ID, u.ID, id, input)
 	if e != nil {
 		classificationAIFailure(w, e)
 		return
@@ -148,34 +150,6 @@ func (s *server) classificationTrainingModels(w http.ResponseWriter, r *http.Req
 		return
 	}
 	respond(w, 200, map[string]any{"items": items})
-}
-func (s *server) trainClassificationModel(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	if !checkIntelligenceEditor(ws) {
-		classificationAIFailure(w, store.ErrForbidden)
-		return
-	}
-	var input store.ClassificationTrainingInput
-	if !readJSONLimit(w, r, &input, 600<<10) {
-		return
-	}
-	release, ok := s.classificationAISlot(w)
-	if !ok {
-		return
-	}
-	defer release()
-	out, e := s.store.TrainClassificationModel(r.Context(), ws.ID, u.ID, input)
-	if e != nil {
-		failTrainingInput(w, e)
-		return
-	}
-	respond(w, 201, out)
-}
-func failTrainingInput(w http.ResponseWriter, e error) {
-	if e == store.ErrInvalid {
-		fail(w, 400, "请提供名称、至少6条训练样本（至少两类、每类2条）及2条独立评估样本；文本不得重复，最多500条、每条1000字符，阈值0.5–0.99。")
-		return
-	}
-	classificationAIFailure(w, e)
 }
 func (s *server) classificationTrainingModel(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	id, ok := discoveryID(w, r)

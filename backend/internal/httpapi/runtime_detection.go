@@ -14,7 +14,12 @@ func (s *server) runtimeDetectionRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) runtimeDetectionPolicyHistory(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
-	items, err := s.store.RuntimeDetectionPolicyHistory(r.Context(), ws.ID, user.ID, r.URL.Query().Get("rule"))
+	query, err := exactQuery(r, "rule")
+	if err != nil {
+		runtimeDetectionFailure(w, err)
+		return
+	}
+	items, err := s.store.RuntimeDetectionPolicyHistory(r.Context(), ws.ID, user.ID, query.Get("rule"))
 	if err != nil {
 		runtimeDetectionFailure(w, err)
 		return
@@ -36,6 +41,10 @@ func (s *server) saveRuntimeDetectionPolicy(w http.ResponseWriter, r *http.Reque
 	if !readJSONLimit(w, r, &input, 8192) {
 		return
 	}
+	if input.Route != "" && !store.IsRuntimeResultRoute(input.Route) {
+		runtimeDetectionFailure(w, store.ErrInvalid)
+		return
+	}
 	item, err := s.store.SaveRuntimeDetectionPolicy(r.Context(), ws.ID, user.ID, input)
 	if err != nil {
 		runtimeDetectionFailure(w, err)
@@ -52,6 +61,8 @@ func runtimeDetectionFailure(w http.ResponseWriter, err error) {
 		fail(w, 403, "只有工作区负责人可以修改检测策略。")
 	case errors.Is(err, store.ErrConflict):
 		fail(w, 409, "策略版本已更新，请刷新后重新修改。")
+	case errors.Is(err, store.ErrEvidenceRequired):
+		fail(w, 422, "请选择该来源已上报的网关路由。")
 	default:
 		storeFailure(w, err)
 	}

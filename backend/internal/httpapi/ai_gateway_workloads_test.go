@@ -33,7 +33,17 @@ func TestWorkloadBindingHTTPImportsPublicTrustAndExchangesSignedMachineAssertion
 		t.Fatal("workload binding create DTO")
 	}
 	path := base + "/workloads/" + strconv.FormatInt(binding.ID, 10)
-	identityHTTPRequest(t, f.handler, "GET", base+"/workloads?limit=1", "", f.viewerCookie, "", 200)
+	member := identityHTTPRequest(t, f.handler, "GET", base+"/workloads?limit=1", "", f.viewerCookie, "", 200)
+	for _, field := range []string{in.Name, in.Issuer, in.Audience, in.Subject, "synthetic-http-key", encode(pub)} {
+		if strings.Contains(member.Body.String(), field) {
+			t.Fatal("member binding inventory disclosed a configured trust coordinate")
+		}
+	}
+	management := identityHTTPRequest(t, f.handler, "GET", base+"/workloads?limit=1", "", f.cookie, "", 200)
+	var adminPage store.GatewayWorkloadPage
+	if e := json.Unmarshal(management.Body.Bytes(), &adminPage); e != nil || len(adminPage.Items) != 1 || adminPage.Items[0].Issuer != in.Issuer || adminPage.Items[0].Subject != in.Subject || !strings.Contains(string(adminPage.Items[0].JWKS), encode(pub)) {
+		t.Fatal("owner could not recover exact public binding configuration", e)
+	}
 	identityHTTPRequest(t, f.handler, "GET", base+"/workloads?limit=", "", f.cookie, "", 400)
 	identityHTTPRequest(t, f.handler, "GET", base+"/workloads?before=invalid", "", f.cookie, "", 400)
 	unsafe := in

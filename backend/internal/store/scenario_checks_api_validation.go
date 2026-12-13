@@ -44,7 +44,7 @@ func appendScenarioAPIValidation(ctx context.Context, tx pgx.Tx, ws int64, run *
 				f.Observed += fmt.Sprintf(" 批准基线摘要%s；匿名HTTP%d/同对象=%t；字段检查%d、A格式命中%d、匿名命中%d；响应头检查%d、不符%s。", result.PolicyDigest, result.AnonymousStatus, result.AnonymousObjectConfirmed, result.SensitiveChecked, result.OwnerSensitiveCount, result.AnonymousSensitiveCount, result.HeaderChecked, strings.Join(result.HeaderMismatches, ","))
 			}
 			f.Expected = apiValidationExpected(result.Rule)
-			f.EvidenceRefs = []string{scenarioEvidence(run, f.ID+"_evidence", "api_validation", fmt.Sprintf("api-validation:%d", v.ID), f.Coverage, &v.Result.ObservedAt, v)}
+			f.EvidenceRefs = []string{scenarioEvidence(run, f.ID+"_evidence", "api_validation", fmt.Sprintf("api-validation:%d", v.ID), f.Coverage, &v.Result.ObservedAt, scenarioEvidenceResult{ObservationID: v.ID, Requests: int64(result.Requests), Complete: result.ComparisonComplete})}
 			current := run.Scope.SourceID == 0 && s.current && s.state == "approved" && v.Revision == s.revision && v.State == "complete" && v.ProjectionState == "complete" && v.Result.ObservedAt.After(run.Scope.From) && !v.Result.ObservedAt.After(run.Scope.To) && run.Scope.SubjectRef == "" && run.Scope.ClientIP == "" && v.Result.ObservedAt.After(time.Now().Add(-time.Duration(max(60, 3*v.Plan.IntervalMinutes))*time.Minute))
 			if current {
 				switch validationRuleOutcome(result, v.Mode) {

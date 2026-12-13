@@ -24,11 +24,12 @@ var ErrDataFlowLimit = errors.New("data flow graph exceeds node or edge limit")
 var errDataFlowBusy = errors.New("data flow snapshot is already being captured")
 
 type DataFlowFilter struct {
-	Service    string `json:"service"`
-	Category   string `json:"category"`
-	SubjectRef string `json:"subjectRef"`
-	TraceRef   string `json:"traceRef"`
-	Focus      string `json:"focus"`
+	unavailable bool
+	Service     string `json:"service"`
+	Category    string `json:"category"`
+	SubjectRef  string `json:"subjectRef"`
+	TraceRef    string `json:"traceRef"`
+	Focus       string `json:"focus"`
 }
 type DataFlowSummary struct {
 	Nodes                 int `json:"nodes"`
@@ -52,11 +53,12 @@ type DataFlowEvidence struct {
 	Warnings   []string       `json:"warnings,omitempty"`
 }
 type DataFlowTableTarget struct {
-	System   string `json:"system"`
-	Source   string `json:"source"`
-	Database string `json:"database"`
-	Schema   string `json:"schema"`
-	Table    string `json:"table"`
+	CatalogKey string `json:"catalogKey,omitempty"`
+	System     string `json:"system"`
+	Source     string `json:"source"`
+	Database   string `json:"database"`
+	Schema     string `json:"schema"`
+	Table      string `json:"table"`
 }
 type DataFlowNode struct {
 	Target            *DataFlowTableTarget `json:"target,omitempty"`
@@ -105,6 +107,7 @@ type DataFlowSnapshotSummary struct {
 	Warnings  []string        `json:"warnings"`
 }
 type DataFlowSnapshot struct {
+	StructureVerified bool `json:"structureVerified"`
 	DataFlowSnapshotSummary
 	Graph DataFlowGraph `json:"graph"`
 }
@@ -232,8 +235,23 @@ func validateDataFlowFilter(f DataFlowFilter) error {
 }
 
 func readDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, filter DataFlowFilter) (DataFlowGraph, error) {
+	key, err := loadFlowResultKey(ctx, tx, workspaceID)
+	if err != nil {
+		return DataFlowGraph{}, err
+	}
+	return buildDataFlowGraph(ctx, tx, workspaceID, filter, key)
+}
+func buildDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, input DataFlowFilter, key flowResultKey) (DataFlowGraph, error) {
+	filter, err := key.queryFilter(ctx, tx, workspaceID, input)
+	if err != nil {
+		return DataFlowGraph{}, err
+	}
 	now := time.Now().UTC()
-	b := flowBuilder{graph: DataFlowGraph{Scope: filter, GeneratedAt: now, WindowStart: now.Add(-7 * 24 * time.Hour), RetentionDays: 7, Nodes: []DataFlowNode{}, Edges: []DataFlowEdge{}, Warnings: []string{"scope_is_connected_sources", "runtime_window_7_days", "database_family_is_not_table_lineage"}}, nodes: map[string]*DataFlowNode{}, edges: map[string]*DataFlowEdge{}, targets: map[string]string{}}
+	b := flowBuilder{graph: DataFlowGraph{Scope: input, GeneratedAt: now, WindowStart: now.Add(-7 * 24 * time.Hour), RetentionDays: 7, Nodes: []DataFlowNode{}, Edges: []DataFlowEdge{}, Warnings: []string{"scope_is_connected_sources", "runtime_window_7_days", "database_family_is_not_table_lineage"}}, nodes: map[string]*DataFlowNode{}, edges: map[string]*DataFlowEdge{}, targets: map[string]string{}}
+	if filter.unavailable {
+		err = readFlowSnapshotStatus(ctx, tx, workspaceID, &b.graph)
+		return b.graph, err
+	}
 	rows, err := tx.Query(ctx, `SELECT a.id,a.name,a.statutory_category,a.category,a.business_level,a.classification_revision,j.source,i.source_database,i.inspection,r.run_id,r.observed_at
  FROM plume.postgres_asset_inspections i JOIN plume.assets a ON a.id=i.asset_id
  JOIN plume.automation_jobs j ON j.id=i.job_id AND j.workspace_id=a.workspace_id
@@ -353,6 +371,9 @@ func readDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, filter
 		return b.graph, fmt.Errorf("%w: observation budget 5000", ErrDataFlowLimit)
 	}
 	for _, event := range entries {
+		if event.Route == "" {
+			continue
+		}
 		e := DataFlowEvidence{Kind: event.Kind, Source: event.Source, SourceID: event.SourceID, Record: fmt.Sprint(event.ID), ObservedAt: event.ObservedAt, Requests: 1, TraceRef: event.TraceRef, SpanRef: event.SpanRef, Warnings: event.CaptureWarnings}
 		cats := []string{}
 		for _, f := range event.DataFields {
@@ -361,12 +382,12 @@ func readDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, filter
 			}
 		}
 		api := b.api(event.Service, event.Method, event.Route, cats, e, "observed")
-		if event.SubjectRef != "" {
+		if securityHex(event.SubjectRef, 64) {
 			subject := b.node(DataFlowNode{ID: "subject:" + flowID(fmt.Sprint(event.SourceID), event.SubjectRef), Kind: "subject", Label: "去标识主体 " + event.SubjectRef[:12], Service: event.Service, Evidence: []DataFlowEvidence{e}})
 			b.edge(subject, api, "subject_access", cats, e)
 		}
 		for _, target := range event.DatabaseTargets {
-			id := b.targets[catalogFlowTargetKey(target.System, target.Source, target.Database, target.Schema, target.Table)]
+			id := b.targets[eventCatalogTargetKey(target)]
 			if id == "" || id == "ambiguous" {
 				b.graph.Warnings = flowCategories(b.graph.Warnings, []string{"unmatched_database_target"})
 				continue
@@ -395,6 +416,7 @@ func readDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, filter
 	for _, edge := range b.edges {
 		b.graph.Edges = append(b.graph.Edges, *edge)
 	}
+	filter.Focus = key.rawFocus(input.Focus, b.graph.Nodes)
 	b.graph = filterDataFlowGraph(b.graph, filter)
 	if len(b.graph.Nodes) > 1000 || len(b.graph.Edges) > 3000 {
 		return b.graph, ErrDataFlowLimit
@@ -402,14 +424,20 @@ func readDataFlowGraph(ctx context.Context, tx pgx.Tx, workspaceID int64, filter
 	slices.SortFunc(b.graph.Nodes, func(a, c DataFlowNode) int { return strings.Compare(a.ID, c.ID) })
 	slices.SortFunc(b.graph.Edges, func(a, c DataFlowEdge) int { return strings.Compare(a.ID, c.ID) })
 	b.graph.Summary = summarizeDataFlow(b.graph)
+	err = readFlowSnapshotStatus(ctx, tx, workspaceID, &b.graph)
+	return b.graph, err
+}
+
+func readFlowSnapshotStatus(ctx context.Context, tx pgx.Tx, workspaceID int64, g *DataFlowGraph) error {
 	var status DataFlowSnapshotStatus
-	err = tx.QueryRow(ctx, `SELECT status,last_attempt_at,error FROM plume.data_flow_snapshot_status WHERE workspace_id=$1`, workspaceID).Scan(&status.Status, &status.LastAttemptAt, &status.Error)
-	if err == nil {
-		b.graph.SnapshotStatus = &status
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return b.graph, err
+	err := tx.QueryRow(ctx, `SELECT status,last_attempt_at,error FROM plume.data_flow_snapshot_status WHERE workspace_id=$1`, workspaceID).Scan(&status.Status, &status.LastAttemptAt, &status.Error)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	return b.graph, nil
+	if err == nil {
+		g.SnapshotStatus = &status
+	}
+	return err
 }
 
 func filterDataFlowGraph(graph DataFlowGraph, f DataFlowFilter) DataFlowGraph {
@@ -496,7 +524,10 @@ func summarizeDataFlow(g DataFlowGraph) DataFlowSummary {
 	return s
 }
 func readDataFlowEvents(ctx context.Context, tx pgx.Tx, workspaceID int64, f DataFlowFilter, limit int) ([]DataFlowInvestigationEntry, error) {
-	query := `SELECT e.id,s.id,s.name,s.service,s.kind,e.observation FROM plume.data_flow_observations e JOIN plume.runtime_security_sources s ON s.id=e.source_id AND s.workspace_id=e.workspace_id
+	if f.unavailable {
+		return []DataFlowInvestigationEntry{}, nil
+	}
+	query := `SELECT e.id,s.id,s.name,s.service,s.kind,e.observation,e.observed_at FROM plume.data_flow_observation_facts e JOIN plume.runtime_security_sources s ON s.id=e.source_id AND s.workspace_id=e.workspace_id
  WHERE e.workspace_id=$1 AND e.observed_at>=statement_timestamp()-interval '7 days' AND ($2='' OR s.service=$2)
  AND ($3='' OR e.observation->>'subjectRef'=$3) AND ($4='' OR e.observation->>'traceRef'=$4)
  AND ($5='' OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(e.observation->'dataFields','[]')) f WHERE f->>'category'=$5 AND ((f->>'count')::bigint>0 OR f->>'method'='metadata')))
@@ -512,7 +543,7 @@ func readDataFlowEvents(ctx context.Context, tx pgx.Tx, workspaceID int64, f Dat
 	}
 	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DataFlowInvestigationEntry, error) {
 		var e DataFlowInvestigationEntry
-		err := row.Scan(&e.ID, &e.SourceID, &e.Source, &e.Service, &e.Kind, &e.Observation)
+		err := row.Scan(&e.ID, &e.SourceID, &e.Source, &e.Service, &e.Kind, &e.Observation, &e.ObservedAt)
 		return e, err
 	})
 	if entries == nil {
@@ -530,8 +561,14 @@ func (s *Store) DataFlows(ctx context.Context, workspaceID, actorID int64, f Dat
 		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
 			return err
 		}
-		var err error
-		graph, err = readDataFlowGraph(ctx, tx, workspaceID, f)
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		graph, err = buildDataFlowGraph(ctx, tx, workspaceID, f, key)
+		if err == nil {
+			graph = key.graph(graph, key.scope(f, true), false)
+		}
 		return err
 	})
 	return graph, storeError(err)
@@ -544,18 +581,6 @@ func (s *Store) DataFlowSummary(ctx context.Context, workspaceID int64) (DataFlo
 		return err
 	})
 	return result, err
-}
-func persistDataFlowObservations(ctx context.Context, tx pgx.Tx, workspaceID, sourceID, actorID int64, service, kind, batchID string, observations []runtimesecurity.Observation) error {
-	for i, o := range observations {
-		if _, err := tx.Exec(ctx, `INSERT INTO plume.data_flow_observations(workspace_id,source_id,batch_id,ordinal,observed_at,observation)
-   SELECT $1,id,$3,$4,$5,$6 FROM plume.runtime_security_sources WHERE id=$2 AND workspace_id=$1 AND service=$7 AND kind=$8
-   ON CONFLICT(source_id,batch_id,ordinal) DO NOTHING`, workspaceID, sourceID, batchID, i, o.ObservedAt, o, service, kind); err != nil {
-			return err
-		}
-	}
-	_, err := tx.Exec(ctx, `DELETE FROM plume.data_flow_observations WHERE source_id=$1 AND
- (observed_at<statement_timestamp()-interval '7 days' OR id IN (SELECT id FROM plume.data_flow_observations WHERE source_id=$1 ORDER BY observed_at DESC,id DESC OFFSET 20000))`, sourceID)
-	return err
 }
 func flowDigest(g DataFlowGraph) string {
 	type node struct {
@@ -596,20 +621,25 @@ func saveDataFlowSnapshot(ctx context.Context, tx pgx.Tx, workspaceID, actorID i
 	if !locked {
 		return 0, errDataFlowBusy
 	}
-	graph, err := readDataFlowGraph(ctx, tx, workspaceID, f)
+	key, err := loadFlowResultKey(ctx, tx, workspaceID)
 	if err != nil {
 		return 0, err
 	}
+	graph, err := buildDataFlowGraph(ctx, tx, workspaceID, f, key)
+	if err != nil {
+		return 0, err
+	}
+	graph = key.graph(graph, key.scope(f, true), false)
 	graph.SnapshotStatus = nil
 	digest := flowDigest(graph)
 	var id int64
 	var last string
-	err = tx.QueryRow(ctx, `SELECT id,digest FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND scope=$2 AND status='ready' ORDER BY id DESC LIMIT 1`, workspaceID, f).Scan(&id, &last)
+	err = tx.QueryRow(ctx, `SELECT id,digest FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND scope=$2 AND result_protocol=1 AND status='ready' ORDER BY id DESC LIMIT 1`, workspaceID, graph.Scope).Scan(&id, &last)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
 	if last != digest {
-		if err := tx.QueryRow(ctx, `INSERT INTO plume.data_flow_snapshots(workspace_id,actor_id,origin,scope,digest,payload) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, workspaceID, actorID, origin, f, digest, graph).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO plume.data_flow_snapshots(workspace_id,actor_id,origin,scope,digest,payload,result_protocol) VALUES($1,$2,$3,$4,$5,$6,1) RETURNING id`, workspaceID, actorID, origin, graph.Scope, digest, graph).Scan(&id); err != nil {
 			return 0, err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND id IN(SELECT id FROM plume.data_flow_snapshots WHERE workspace_id=$1 ORDER BY id DESC OFFSET 30)`, workspaceID); err != nil {
@@ -673,7 +703,7 @@ func (s *Store) CaptureDataFlowSnapshot(ctx context.Context, workspaceID, actorI
 	}
 	var id int64
 	var captureErr error
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		role, err := checkRole(ctx, tx, workspaceID, actorID, true)
 		if err != nil {
 			return err
@@ -703,9 +733,21 @@ func (s *Store) CaptureDataFlowSnapshot(ctx context.Context, workspaceID, actorI
 }
 func readDataFlowSnapshot(ctx context.Context, tx pgx.Tx, workspaceID, id int64) (DataFlowSnapshot, error) {
 	var s DataFlowSnapshot
-	err := tx.QueryRow(ctx, `SELECT id,created_at,origin,scope,digest,payload FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND id=$2 AND status='ready'`, workspaceID, id).Scan(&s.ID, &s.CreatedAt, &s.Origin, &s.Scope, &s.Digest, &s.Graph)
-	s.Summary, s.Warnings = s.Graph.Summary, s.Graph.Warnings
-	return s, storeError(err)
+	key, err := loadFlowResultKey(ctx, tx, workspaceID)
+	if err != nil {
+		return s, err
+	}
+	var protocol int
+	err = tx.QueryRow(ctx, `SELECT id,created_at,origin,scope,digest,payload,result_protocol FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND id=$2 AND status='ready'`, workspaceID, id).Scan(&s.ID, &s.CreatedAt, &s.Origin, &s.Scope, &s.Digest, &s.Graph, &protocol)
+	if err != nil {
+		return s, storeError(err)
+	}
+	s.StructureVerified = s.Scope == s.Graph.Scope && flowDigest(s.Graph) == s.Digest
+	s.Origin = flowOrigin(s.Origin)
+	s.Scope = key.scope(s.Scope, protocol == 1)
+	s.Graph = key.graph(s.Graph, s.Scope, protocol == 1)
+	s.Summary, s.Warnings, s.Digest = s.Graph.Summary, s.Graph.Warnings, flowDigest(s.Graph)
+	return s, nil
 }
 func (s *Store) DataFlowSnapshot(ctx context.Context, workspaceID, actorID, id int64) (DataFlowSnapshot, error) {
 	var snapshot DataFlowSnapshot
@@ -725,14 +767,38 @@ func (s *Store) ListDataFlowSnapshots(ctx context.Context, workspaceID, actorID 
 		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id,created_at,origin,scope,digest,payload->'summary',payload->'warnings' FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND status='ready' ORDER BY id DESC LIMIT 30`, workspaceID)
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT id,created_at,origin,scope,digest,payload->'summary',payload->'warnings',result_protocol,
+			CASE WHEN result_protocol=0 THEN jsonb_build_object(
+				'nodes',(SELECT jsonb_agg(jsonb_build_object('id',n->'id','kind',n->'kind','category',n->'category','businessLevel',n->'businessLevel','statutoryCategory',n->'statutoryCategory','categories',n->'categories')) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload->'nodes')='array' THEN payload->'nodes' ELSE '[]' END) n),
+				'edges',(SELECT jsonb_agg(jsonb_build_object('from',e->'from','to',e->'to','relation',e->'relation','categories',e->'categories')) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload->'edges')='array' THEN payload->'edges' ELSE '[]' END) e)
+			) END
+			FROM plume.data_flow_snapshots WHERE workspace_id=$1 AND status='ready' ORDER BY id DESC LIMIT 30`, workspaceID)
 		if err != nil {
 			return err
 		}
 		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DataFlowSnapshotSummary, error) {
 			var s DataFlowSnapshotSummary
-			err := row.Scan(&s.ID, &s.CreatedAt, &s.Origin, &s.Scope, &s.Digest, &s.Summary, &s.Warnings)
-			return s, err
+			var protocol int
+			var raw []byte
+			if err := row.Scan(&s.ID, &s.CreatedAt, &s.Origin, &s.Scope, &s.Digest, &s.Summary, &s.Warnings, &protocol, &raw); err != nil {
+				return s, err
+			}
+			s.Origin = flowOrigin(s.Origin)
+			s.Scope = key.scope(s.Scope, protocol == 1)
+			s.Warnings = flowWarnings(s.Warnings)
+			if protocol == 0 {
+				var shape DataFlowGraph
+				if err := json.Unmarshal(raw, &shape); err != nil {
+					return s, err
+				}
+				g := key.graph(shape, s.Scope, false)
+				s.Digest, s.Summary = flowDigest(g), g.Summary
+			}
+			return s, nil
 		})
 		return err
 	})
@@ -755,7 +821,8 @@ func dataFlowEventMatchesFocus(event DataFlowInvestigationEntry, focus DataFlowN
 	case "table":
 		if focus.Target != nil {
 			for _, target := range event.DatabaseTargets {
-				if catalogFlowTargetKey(target.System, target.Source, target.Database, target.Schema, target.Table) == catalogFlowTargetKey(focus.Target.System, focus.Target.Source, focus.Target.Database, focus.Target.Schema, focus.Target.Table) {
+				key := eventCatalogTargetKey(target)
+				if key == focus.Target.CatalogKey || key == catalogFlowTargetKey(focus.Target.System, focus.Target.Source, focus.Target.Database, focus.Target.Schema, focus.Target.Table) {
 					return true
 				}
 			}
@@ -786,29 +853,42 @@ func (s *Store) InvestigateDataFlows(ctx context.Context, workspaceID, actorID i
 		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
 			return err
 		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		f, err = key.queryFilter(ctx, tx, workspaceID, f)
+		if err != nil {
+			return err
+		}
 		if f.Focus == "" {
-			var err error
-			result.Items, err = readDataFlowEvents(ctx, tx, workspaceID, f, 501)
+			entries, err := readDataFlowEvents(ctx, tx, workspaceID, f, result.Limit+1)
+			if err != nil {
+				return err
+			}
+			result.Items, err = key.investigationEntries(ctx, tx, workspaceID, entries)
 			return err
 		}
 		graph, err := readDataFlowGraph(ctx, tx, workspaceID, f)
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(graph.Nodes, func(node DataFlowNode) bool { return node.ID == f.Focus })
+		rawFocus := key.rawFocus(f.Focus, graph.Nodes)
+		index := slices.IndexFunc(graph.Nodes, func(node DataFlowNode) bool { return node.ID == rawFocus })
 		if index < 0 {
 			return nil
 		}
-		entries, err := readDataFlowEvents(ctx, tx, workspaceID, f, 0)
+		entries, err := readDataFlowEvents(ctx, tx, workspaceID, f, 5001)
 		if err != nil {
 			return err
 		}
+		var matchedEvents []DataFlowInvestigationEntry
 		for _, event := range entries {
 			if graph.Nodes[index].Kind == "table" {
 				matched := false
 				api := "api:" + flowID(event.Service, event.Method, runtimesecurity.RouteKey(event.Route))
 				for _, edge := range graph.Edges {
-					if edge.From == api && edge.To == f.Focus && edge.Relation == "database_target" {
+					if edge.From == api && edge.To == rawFocus && edge.Relation == "database_target" {
 						matched = true
 						break
 					}
@@ -818,13 +898,14 @@ func (s *Store) InvestigateDataFlows(ctx context.Context, workspaceID, actorID i
 				}
 			}
 			if dataFlowEventMatchesFocus(event, graph.Nodes[index]) {
-				result.Items = append(result.Items, event)
-				if len(result.Items) == 501 {
+				matchedEvents = append(matchedEvents, event)
+				if len(matchedEvents) == result.Limit+1 {
 					break
 				}
 			}
 		}
-		return nil
+		result.Items, err = key.investigationEntries(ctx, tx, workspaceID, matchedEvents)
+		return err
 	})
 	if len(result.Items) > 500 {
 		result.Items = result.Items[:500]

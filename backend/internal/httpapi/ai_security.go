@@ -5,12 +5,22 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
 func (s *server) aiSecurityRoutes(mux *http.ServeMux) {
 	const base = "/api/v1/workspaces/{slug}/ai-security"
 	mux.HandleFunc("GET "+base, s.workspace(false, s.getAISecurity))
+	mux.HandleFunc("GET "+base+"/automation", s.workspace(false, s.aiMonitor))
+	mux.HandleFunc("PUT "+base+"/automation", s.workspace(false, s.aiMonitor))
+	mux.HandleFunc("POST "+base+"/automation/check", s.workspace(true, s.aiMonitor))
+	mux.HandleFunc("GET "+base+"/automation/setup", s.workspace(false, s.aiSetup))
+	mux.HandleFunc("POST "+base+"/automation/prepare", s.workspace(true, s.aiPrepare))
+	mux.HandleFunc("POST "+base+"/automation/gateway", s.workspace(true, s.aiSetup))
+	mux.HandleFunc("POST "+base+"/automation/intake", s.workspace(false, s.registerAIIntake))
+	mux.HandleFunc("GET "+base+"/markets", s.workspace(false, s.aiMarkets))
+	mux.HandleFunc("GET "+base+"/market-readiness", s.workspace(false, s.aiMarketReadiness))
 	mux.HandleFunc("GET "+base+"/inventory", s.workspace(false, s.getAISecurityInventory))
 	mux.HandleFunc("GET "+base+"/inventory/agents", s.workspace(false, s.getAIAgentInventory))
 	mux.HandleFunc("POST "+base+"/inventory/agents/import", s.workspace(true, s.importAIAgentInventory))
@@ -36,7 +46,12 @@ func (s *server) getAISecurityInventory(w http.ResponseWriter, r *http.Request, 
 	respond(w, http.StatusOK, v)
 }
 func (s *server) getAIAgentInventory(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	q := r.URL.Query()
+	q, err := exactQuery(r, "applicationId", "principalId")
+	if err != nil || q.Has("applicationId") && strings.TrimSpace(q.Get("applicationId")) == "" ||
+		q.Has("principalId") && strings.TrimSpace(q.Get("principalId")) == "" {
+		fail(w, http.StatusBadRequest, "请核对应用和身份筛选范围。")
+		return
+	}
 	result, err := s.store.AIAgentInventory(r.Context(), ws.ID, u.ID, q.Get("applicationId"), q.Get("principalId"))
 	if err != nil {
 		operationsFailure(w, err)
@@ -91,11 +106,17 @@ func (s *server) putAISecurity(w http.ResponseWriter, r *http.Request, u store.U
 	respond(w, 200, v)
 }
 func (s *server) evaluateAISecurity(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	var in aisecurity.Request
-	if !readJSONLimit(w, r, &in, 2<<20) {
+	var in struct {
+		FixtureID string `json:"fixtureId"`
+	}
+	if !readJSONLimit(w, r, &in, 1024) {
 		return
 	}
-	v, e := s.store.EvaluateAISecurity(r.Context(), ws.ID, u.ID, in)
+	if in.FixtureID != "catalog-baseline" {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	v, e := s.store.RunAISecurityEvaluations(r.Context(), ws.ID, u.ID)
 	if e != nil {
 		operationsFailure(w, e)
 		return
@@ -134,13 +155,13 @@ func (s *server) publishAISecurity(w http.ResponseWriter, r *http.Request, u sto
 }
 func (s *server) requestAISecurityApproval(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var in struct {
-		ExpectedRevision int64              `json:"expectedRevision"`
-		Request          aisecurity.Request `json:"request"`
+		ExpectedRevision int64                        `json:"expectedRevision"`
+		Request          store.CatalogApprovalRequest `json:"request"`
 	}
 	if !readJSONLimit(w, r, &in, 64<<10) {
 		return
 	}
-	v, e := s.store.RequestAISecurityApproval(r.Context(), ws.ID, u.ID, in.ExpectedRevision, in.Request)
+	v, e := s.store.RequestCatalogToolApproval(r.Context(), ws.ID, u.ID, in.ExpectedRevision, in.Request)
 	if e != nil {
 		operationsFailure(w, e)
 		return

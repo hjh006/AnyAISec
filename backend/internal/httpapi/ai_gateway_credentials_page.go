@@ -11,9 +11,9 @@ func (s *server) gatewayCredentialPageRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) getGatewayCredentialPage(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	q := r.URL.Query()
+	q, qerr := exactQuery(r, "before", "limit", "state", "applicationId")
 	limit, err := gatewayTaskLimit(r)
-	if err != nil || len(q["before"]) > 1 || len(q["state"]) > 1 || len(q["applicationId"]) > 1 {
+	if err != nil || qerr != nil {
 		gatewayFailure(w, store.ErrInvalid)
 		return
 	}

@@ -26,6 +26,7 @@ type RuntimeSource struct {
 	CreatedAt         time.Time  `json:"createdAt"`
 	RevokedAt         *time.Time `json:"revokedAt,omitempty"`
 	LastSeen          *time.Time `json:"lastSeen,omitempty"`
+	RequireActivity   *bool      `json:"requireActivity,omitempty"`
 	FindingsWarning   string     `json:"findingsWarning,omitempty"`
 	FindingsWarningAt *time.Time `json:"findingsWarningAt,omitempty"`
 }
@@ -36,31 +37,34 @@ type RuntimeReceipt struct {
 }
 
 type RuntimeRoute struct {
-	SourceID        int64     `json:"sourceId"`
-	Source          string    `json:"source"`
-	Service         string    `json:"service"`
-	Kind            string    `json:"kind"`
-	Method          string    `json:"method"`
-	Route           string    `json:"route"`
-	Posture         string    `json:"posture"`
-	Requests        int64     `json:"requests"`
-	Responses4xx    int64     `json:"responses4xx"`
-	Responses5xx    int64     `json:"responses5xx"`
-	LastSeen        time.Time `json:"lastSeen"`
-	DatabaseSystems []string  `json:"databaseSystems"`
+	BaselineRevision int64     `json:"baselineRevision,omitempty"`
+	BaselineBasis    string    `json:"baselineBasis,omitempty"`
+	SourceID         int64     `json:"sourceId"`
+	Source           string    `json:"source"`
+	Service          string    `json:"service"`
+	Kind             string    `json:"kind"`
+	Method           string    `json:"method"`
+	Route            string    `json:"route"`
+	Posture          string    `json:"posture"`
+	Requests         int64     `json:"requests"`
+	Responses4xx     int64     `json:"responses4xx"`
+	Responses5xx     int64     `json:"responses5xx"`
+	LastSeen         time.Time `json:"lastSeen"`
+	DatabaseSystems  []string  `json:"databaseSystems"`
 }
 
 type runtimeRouteKey struct{ method, route string }
 
 type runtimeAggregate struct {
-	Method          string    `json:"method"`
-	RouteKey        string    `json:"route_key"`
-	Route           string    `json:"route"`
-	Requests        int       `json:"requests"`
-	Responses4xx    int       `json:"responses_4xx"`
-	Responses5xx    int       `json:"responses_5xx"`
-	LastSeen        time.Time `json:"last_seen"`
-	DatabaseSystems []string  `json:"database_systems"`
+	GatewayResultVerified bool      `json:"gateway_result_verified"`
+	Method                string    `json:"method"`
+	RouteKey              string    `json:"route_key"`
+	Route                 string    `json:"route"`
+	Requests              int       `json:"requests"`
+	Responses4xx          int       `json:"responses_4xx"`
+	Responses5xx          int       `json:"responses_5xx"`
+	LastSeen              time.Time `json:"last_seen"`
+	DatabaseSystems       []string  `json:"database_systems"`
 }
 
 const (
@@ -68,12 +72,13 @@ const (
 	maxRuntimeRoutes        = 1000
 	maxRuntimeReceipts      = 20000
 	maxRuntimePostureRoutes = 1000
-	runtimeSourceColumns    = "id, name, service, kind, created_at, revoked_at, last_seen, COALESCE(findings_warning, ''), findings_warning_at"
+	runtimeSourceColumns    = `id, name, service, kind, created_at, revoked_at, last_seen, COALESCE(findings_warning, ''), findings_warning_at,
+		CASE WHEN revoked_at IS NULL THEN require_activity END`
 )
 
 func runtimeSourceFields(source *RuntimeSource) []any {
 	return []any{&source.ID, &source.Name, &source.Service, &source.Kind, &source.CreatedAt, &source.RevokedAt,
-		&source.LastSeen, &source.FindingsWarning, &source.FindingsWarningAt}
+		&source.LastSeen, &source.FindingsWarning, &source.FindingsWarningAt, &source.RequireActivity}
 }
 
 func runtimeOwner(ctx context.Context, tx pgx.Tx, workspaceID, actorID int64) error {
@@ -88,6 +93,14 @@ func runtimeOwner(ctx context.Context, tx pgx.Tx, workspaceID, actorID int64) er
 }
 
 func (s *Store) CreateRuntimeSource(ctx context.Context, workspaceID, actorID int64, name, service, kind, tokenDigest string) (RuntimeSource, error) {
+	return s.createRuntimeSource(ctx, workspaceID, actorID, name, service, kind, tokenDigest, false)
+}
+
+func (s *Store) CreateRuntimeSourceResult(ctx context.Context, workspaceID, actorID int64, name, service, kind, tokenDigest string) (RuntimeSource, error) {
+	return s.createRuntimeSource(ctx, workspaceID, actorID, name, service, kind, tokenDigest, true)
+}
+
+func (s *Store) createRuntimeSource(ctx context.Context, workspaceID, actorID int64, name, service, kind, tokenDigest string, public bool) (RuntimeSource, error) {
 	if (kind != "gateway" && kind != "otlp") || !validAutomationAssetSource(name) ||
 		!validAutomationAssetSource(service) || !digestPattern.MatchString(tokenDigest) {
 		return RuntimeSource{}, ErrInvalid
@@ -110,27 +123,48 @@ func (s *Store) CreateRuntimeSource(ctx context.Context, workspaceID, actorID in
 		if count >= maxRuntimeSources {
 			return ErrRuntimeLimit
 		}
-		return tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			INSERT INTO plume.runtime_security_sources (workspace_id, actor_id, kind, name, service, token_digest)
 			VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+runtimeSourceColumns,
 			workspaceID, actorID, kind, name, service, tokenDigest,
 		).Scan(runtimeSourceFields(&source)...)
+		if err != nil || !public {
+			return err
+		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err == nil {
+			source = key.runtimeSourceResult(source)
+		}
+		return err
 	})
 	return source, storeError(err)
 }
 
-func (s *Store) ListRuntimeSources(ctx context.Context, workspaceID int64) ([]RuntimeSource, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+runtimeSourceColumns+`
-		FROM plume.runtime_security_sources WHERE workspace_id = $1 ORDER BY id DESC
-	`, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RuntimeSource, error) {
-		var source RuntimeSource
-		err := row.Scan(runtimeSourceFields(&source)...)
-		return source, err
+func (k flowResultKey) runtimeSourceResult(source RuntimeSource) RuntimeSource {
+	source.Name = operationsSourceLabel(source.ID)
+	source.Service = k.service(source.Service)
+	source.FindingsWarning = resultEnum(source.FindingsWarning, "evaluation_failed", "scope_limited")
+	return source
+}
+
+func (s *Store) ListRuntimeSources(ctx context.Context, workspaceID int64) (sources []RuntimeSource, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, "SELECT "+runtimeSourceColumns+` FROM plume.runtime_security_sources WHERE workspace_id=$1 ORDER BY id DESC`, workspaceID)
+		if err != nil {
+			return err
+		}
+		sources, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (RuntimeSource, error) {
+			var source RuntimeSource
+			err := row.Scan(runtimeSourceFields(&source)...)
+			return key.runtimeSourceResult(source), err
+		})
+		return err
 	})
+	return sources, storeError(err)
 }
 
 func (s *Store) RevokeRuntimeSource(ctx context.Context, workspaceID, actorID, sourceID int64) error {
@@ -203,9 +237,26 @@ func (s *Store) DeliverRuntimeBatch(ctx context.Context, kind, tokenDigest, batc
 		if err != nil {
 			return RuntimeReceipt{}, ErrInvalid
 		}
+		normalized.GatewayRouteVerified = kind == "gateway" && normalized.GatewayRouteVerified && runtimesecurity.ValidGatewayRouteResult(normalized.Route)
+		if normalized.GatewayKeyRef != "" || normalized.GatewayContractRouteRef != "" {
+			if !normalized.GatewayRouteVerified || !gatewayContractRef.MatchString(normalized.GatewayEventID) || !gatewayContractRef.MatchString(normalized.GatewayKeyRef) || !gatewayContractRef.MatchString(normalized.GatewayContractRouteRef) {
+				return RuntimeReceipt{}, ErrInvalid
+			}
+		}
+		if i > 0 && normalized.GatewayKeyRef != projected[0].GatewayKeyRef {
+			return RuntimeReceipt{}, ErrInvalid
+		}
 		projected[i] = normalized
 	}
 	observations = projected
+	var eventSet, eventPayload string
+	if kind == "gateway" {
+		var err error
+		eventSet, eventPayload, err = runtimesecurity.GatewayBatchDigests(observations)
+		if err != nil {
+			return RuntimeReceipt{}, ErrInvalid
+		}
+	}
 	aggregates, digest, lastSeen, err := prepareRuntimeBatch(kind, observations)
 	if err != nil {
 		return RuntimeReceipt{}, err
@@ -238,13 +289,48 @@ func (s *Store) DeliverRuntimeBatch(ctx context.Context, kind, tokenDigest, batc
 			return nil
 		}
 
+		// Trace exporters may reorder spans in the same batch during retry.
+		// Match their stored multiset digest, including receipts from prior versions.
+		// A reused batch ID takes priority so a changed payload still conflicts.
+		matchSpans := kind == "otlp" && !slices.ContainsFunc(observations, func(o runtimesecurity.Observation) bool {
+			return o.TraceRef == "" || o.SpanRef == ""
+		})
 		var previousDigest string
+		var previousSet, previousPayload *string
 		err = tx.QueryRow(ctx, `
-			SELECT payload_digest, accepted FROM plume.runtime_security_batches WHERE source_id = $1 AND batch_id = $2
-		`, sourceID, batchID).Scan(&previousDigest, &receipt.Accepted)
+			SELECT payload_digest, accepted, gateway_event_set, gateway_event_payload FROM plume.runtime_security_batches
+			WHERE source_id=$1 AND (batch_id=$2 OR ($3 AND payload_digest=$4) OR gateway_event_set=NULLIF($5,''))
+			ORDER BY (gateway_event_set=NULLIF($5,'')) DESC NULLS LAST, (batch_id=$2) DESC LIMIT 1
+		`, sourceID, batchID, matchSpans, digest, eventSet).Scan(&previousDigest, &receipt.Accepted, &previousSet, &previousPayload)
 		if err == nil {
 			if previousDigest != digest {
 				return ErrConflict
+			}
+			if eventSet != "" && previousSet != nil {
+				if *previousSet != eventSet || previousPayload == nil {
+					return ErrConflict
+				}
+				if *previousPayload != eventPayload && (observations[0].GatewayKeyRef == "" || *previousPayload != runtimesecurity.GatewayLegacyPayloadDigest(observations)) {
+					return ErrConflict
+				}
+			}
+			// The original wire digest proves an exact replay of a legacy
+			// receipt. Teach it the new identity without changing its old key.
+			if eventSet != "" && previousSet == nil {
+				// A pre-versioned receipt proves no customer key or canonical operation.
+				if observations[0].GatewayKeyRef != "" {
+					eventPayload = runtimesecurity.GatewayLegacyPayloadDigest(observations)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE plume.runtime_security_batches SET gateway_event_set=$3,gateway_event_payload=$4 WHERE source_id=$1 AND batch_id=$2`, sourceID, batchID, eventSet, eventPayload); err != nil {
+					return err
+				}
+			}
+			if slices.ContainsFunc(aggregates, func(a runtimeAggregate) bool { return a.GatewayResultVerified }) {
+				if _, err := tx.Exec(ctx, `UPDATE plume.runtime_security_routes r SET gateway_result_verified=true
+					FROM jsonb_to_recordset($2::jsonb) AS i(method text,route_key text,gateway_result_verified boolean)
+					WHERE r.source_id=$1 AND r.method=i.method AND r.route_key=i.route_key AND i.gateway_result_verified AND NOT r.gateway_result_verified`, sourceID, aggregates); err != nil {
+					return err
+				}
 			}
 			receipt.Replayed = true
 			return nil
@@ -266,13 +352,19 @@ func (s *Store) DeliverRuntimeBatch(ctx context.Context, kind, tokenDigest, batc
 		if err := mergeRuntimeRoutes(ctx, tx, sourceID, aggregates); err != nil {
 			return err
 		}
+		if kind == "gateway" {
+			if err := recordGatewayBaselineWitnesses(ctx, tx, workspaceID, sourceID, observations); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO plume.runtime_security_batches (source_id, batch_id, payload_digest, accepted, expires_at)
-			VALUES ($1, $2, $3, $4, GREATEST($5::timestamptz, clock_timestamp()) + interval '168 hours')
-		`, sourceID, batchID, digest, receipt.Accepted, lastSeen); err != nil {
+			INSERT INTO plume.runtime_security_batches (source_id, batch_id, payload_digest, accepted, expires_at, gateway_event_set, gateway_event_payload)
+			VALUES ($1, $2, $3, $4, GREATEST($5::timestamptz, clock_timestamp()) + interval '168 hours', NULLIF($6,''), NULLIF($7,''))
+		`, sourceID, batchID, digest, receipt.Accepted, lastSeen, eventSet, eventPayload); err != nil {
 			return err
 		}
-		auditCount, err = persistRuntimeMonitor(ctx, tx, sourceID, auditCount, observations)
+		var auditIDs []int64
+		auditCount, auditIDs, err = persistRuntimeMonitor(ctx, tx, sourceID, auditCount, observations)
 		if err != nil {
 			return err
 		}
@@ -297,7 +389,7 @@ func (s *Store) DeliverRuntimeBatch(ctx context.Context, kind, tokenDigest, batc
 				return err
 			}
 		}
-		if err := persistDataFlowObservations(ctx, tx, workspaceID, sourceID, actorID, service, kind, batchID, observations); err != nil {
+		if err := persistDataFlowObservations(ctx, tx, workspaceID, sourceID, batchID, observations, auditIDs); err != nil {
 			return err
 		}
 		return captureDataFlowSnapshot(ctx, tx, workspaceID, actorID, "runtime")
@@ -333,6 +425,7 @@ func prepareRuntimeBatch(kind string, observations []runtimesecurity.Observation
 
 		route := buckets[key]
 		route.Method, route.RouteKey = key.method, key.route
+		route.GatewayResultVerified = route.GatewayResultVerified || observation.GatewayRouteVerified
 		if route.Route == "" || observation.Route < route.Route {
 			route.Route = observation.Route
 		}
@@ -372,16 +465,17 @@ func prepareRuntimeBatch(kind string, observations []runtimesecurity.Observation
 func mergeRuntimeRoutes(ctx context.Context, tx pgx.Tx, sourceID int64, aggregates []runtimeAggregate) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO plume.runtime_security_routes AS previous
-		    (source_id, method, route_key, route, requests, responses_4xx, responses_5xx, last_seen, database_systems)
-		SELECT $1, method, route_key, route, requests, responses_4xx, responses_5xx, last_seen, database_systems
+		    (source_id, method, route_key, route, requests, responses_4xx, responses_5xx, last_seen, database_systems,gateway_result_verified)
+		SELECT $1, method, route_key, route, requests, responses_4xx, responses_5xx, last_seen, database_systems,gateway_result_verified
 		FROM jsonb_to_recordset($2) AS items(
 			method text, route_key text, route text, requests bigint, responses_4xx bigint,
-			responses_5xx bigint, last_seen timestamptz, database_systems text[])
+			responses_5xx bigint, last_seen timestamptz, database_systems text[],gateway_result_verified boolean)
 		ON CONFLICT (source_id, method, route_key) DO UPDATE SET
 			requests = previous.requests + excluded.requests,
 			responses_4xx = previous.responses_4xx + excluded.responses_4xx,
 			responses_5xx = previous.responses_5xx + excluded.responses_5xx,
 			last_seen = GREATEST(previous.last_seen, excluded.last_seen),
+			gateway_result_verified = previous.gateway_result_verified OR excluded.gateway_result_verified,
 			database_systems = ARRAY(SELECT DISTINCT system
 				FROM unnest(previous.database_systems || excluded.database_systems) AS system ORDER BY system)
 	`, sourceID, aggregates); err != nil {
@@ -421,7 +515,22 @@ func (s *Store) RuntimePosture(ctx context.Context, workspaceID int64) ([]Runtim
 		if err != nil || len(routes) == 0 {
 			return err
 		}
-		return reconcileRuntimePosture(ctx, tx, workspaceID, routes)
+		if err := reconcileRuntimePosture(ctx, tx, workspaceID, routes); err != nil {
+			return err
+		}
+		if err := applyGatewayBaselinePosture(ctx, tx, workspaceID, routes); err != nil {
+			return err
+		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		for i := range routes {
+			routes[i].Route = key.runtimeRoute(routes[i].Route)
+			routes[i].Source = operationsSourceLabel(routes[i].SourceID)
+			routes[i].Service = key.service(routes[i].Service)
+		}
+		return nil
 	})
 	return routes, storeError(err)
 }
@@ -466,12 +575,16 @@ func reconcileRuntimePosture(ctx context.Context, tx pgx.Tx, workspaceID int64, 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	unbound := make(map[string]bool, len(baselines))
+	for service, baseline := range baselines {
+		unbound[service] = hasOpaqueRuntimeBaseline(baseline)
+	}
 	for i := range routes {
 		route := &routes[i]
 		baseline := baselines[route.Service]
 		deprecated, documented := baseline[runtimeRouteKey{route.Method, runtimesecurity.RouteKey(route.Route)}]
 		switch {
-		case baseline == nil:
+		case baseline == nil || runtimesecurity.ValidGatewayRouteResult(route.Route) || unbound[route.Service] && !documented:
 			route.Posture = "no_baseline"
 		case !documented:
 			route.Posture = "observed_only"

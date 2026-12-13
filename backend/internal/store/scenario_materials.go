@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -293,13 +294,26 @@ func scenarioRecordFacts(ctx context.Context, tx pgx.Tx, ws int64, data *Scenari
 	if e != nil {
 		return e
 	}
-	current := !r.Stale && r.FactsDigest == assessmentFactsDigest(filtered) && r.ActivityDigest == assessmentActivityDigest(actualActivity)
+	tmpl, e := readAssessmentTemplate(ctx, tx, ws, r.TemplateRevisionID)
+	if e != nil {
+		return e
+	}
+	r.Answers = resultAnswers(tmpl, r.Answers)
+	current := !r.Stale && (r.FactsDigest == assessmentFactsDigest(resultFacts(filtered)) || r.FactsDigest == assessmentFactsDigest(filtered)) && matchesAssessmentActivity(actualActivity, r.ActivityDigest)
 	fact := AssessmentFact{Key: "scenario_assessment", State: "known", Value: fmt.Sprintf("评估#%d（%s），状态%s，修订%d，当前事实匹配=%t。", r.ID, r.Kind, r.Status, r.Revision, current), Source: "assessment_record", Record: fmt.Sprintf("assessment:%d/revision:%d", r.ID, r.Revision)}
 	data.Facts = append(data.Facts, fact)
-	for _, answer := range r.Answers {
+	references := storedAssessmentAnswers(tmpl, r.Answers)
+	for i, answer := range r.Answers {
 		provided := strings.TrimSpace(answer.Value) != "" && answer.Value != "unknown" || len(answer.Values) > 0 && !classificationFilterValue("unknown", answer.Values...) || answer.Number != nil || len(answer.EvidenceIDs) > 0
 		if provided {
-			data.Facts = append(data.Facts, AssessmentFact{Key: "scenario_answer_" + answer.Key, State: "known", Value: assessmentFactJSON(answer), Source: "assessment_answer_declared", Record: fact.Record + "/answer:" + answer.Key})
+			ref := references[i]
+			key := ref.Key
+			// These fixed keys drive scenario material links. All other custom
+			// question and choice text stays inside the answering workflow.
+			if slices.Contains([]string{"purpose", "evidence", "subject_count", "factors", "path", "applicable"}, answer.Key) {
+				key = answer.Key
+			}
+			data.Facts = append(data.Facts, AssessmentFact{Key: "scenario_answer_" + key, State: "known", Value: assessmentFactJSON(ref), Source: "assessment_answer_declared", Record: fact.Record + "/answer:" + ref.Key})
 		}
 	}
 	if current && r.Status == "approved" {

@@ -238,3 +238,19 @@ func (s *Store) RecordGatewayDenied(ctx context.Context, in GatewayDeniedEvent) 
 	})
 	return
 }
+
+func (s *Store) SettleGateway(ctx context.Context, in GatewaySettlement) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return settleGatewayTx(ctx, tx, in)
+	})
+}
+
+func (s *Store) CompleteGatewayTask(ctx context.Context, in gatewaygovernance.TaskCompleteInput) (gatewaygovernance.TaskGrant, error) {
+	return s.completeGatewayTask(ctx, in)
+}
+func (s *Store) CompleteRenewedGatewayTaskStep(ctx context.Context, slug, hash, id string, in gatewaygovernance.TaskCompleteInput) (out gatewaygovernance.TaskGrant, err error) {
+	if err = s.renewedTaskScope(ctx, slug, hash, id, &in.TaskCheckInput); err != nil {
+		return
+	}
+	return s.completeGatewayTask(ctx, in)
+}

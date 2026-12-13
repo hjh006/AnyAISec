@@ -54,6 +54,92 @@ func gatewayAssertUsage(t *testing.T, f assessmentSourceFixture, reserved, spent
 	}
 }
 
+func TestGatewayRateOnlyKeepsExecutionEvidenceAndRateLimits(t *testing.T) {
+	f, in := gatewayTestSetup(t, 100, 10, 100)
+	legacy, err := f.repo.AuthorizeGateway(t.Context(), in)
+	if err != nil || legacy.MaxCostMicros != 10 {
+		t.Fatalf("legacy admission cost=%d err=%v", legacy.MaxCostMicros, err)
+	}
+
+	cfg := gatewayTestConfig(0, 10, 100)
+	cfg.Applications[0].QuotaMode = gatewayQuotaRateOnly
+	if _, err := f.repo.SaveGatewayConfig(t.Context(), f.ws.ID, f.user.ID, 1, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.SettleGateway(t.Context(), gatewayTestSettlement(in, legacy, true, "succeeded")); err != nil {
+		t.Fatal(err)
+	}
+
+	in.RequestID = "request-rate-only-001"
+	grant, err := f.repo.AuthorizeGateway(t.Context(), in)
+	if err != nil || grant.MaxCostMicros != 0 || grant.MaxTokens != 10 || grant.ReservationID == "" {
+		t.Fatalf("rate-only admission cost=%d tokens=%d reservation=%t err=%v", grant.MaxCostMicros, grant.MaxTokens, grant.ReservationID != "", err)
+	}
+	replay, err := f.repo.AuthorizeGateway(t.Context(), in)
+	if err != nil || !replay.Replayed || replay.ReservationID != grant.ReservationID {
+		t.Fatalf("rate-only admission did not preserve request uniqueness: %v", err)
+	}
+	usage := &aisecurity.GatewayProviderUsage{Source: aisecurity.GatewayUsageDirect, InputTokens: 2, OutputTokens: 3, TotalTokens: 5}
+	settlement := gatewayTestSettlement(in, grant, true, "succeeded")
+	settlement.Audit.Execution.HTTPStatus = 200
+	settlement.Audit.ProviderUsage = usage
+	if err := f.repo.SettleGateway(t.Context(), settlement); err != nil {
+		t.Fatal(err)
+	}
+	gatewayAssertUsage(t, f, 0, legacy.MaxCostMicros)
+	var recorded *aisecurity.GatewayProviderUsage
+	var actualMicros, inputPrice, outputPrice int64
+	if err := f.pool.QueryRow(t.Context(), `SELECT provider_usage,actual_micros,input_price,output_price
+		FROM plume.ai_gateway_reservations WHERE workspace_id=$1 AND id=$2`, f.ws.ID, grant.ReservationID).
+		Scan(&recorded, &actualMicros, &inputPrice, &outputPrice); err != nil || recorded == nil || *recorded != *usage || actualMicros != 0 || inputPrice != 0 || outputPrice != 0 {
+		t.Fatalf("rate-only terminal evidence usage=%+v cost=%d input price=%d output price=%d err=%v", recorded, actualMicros, inputPrice, outputPrice, err)
+	}
+
+	in.RequestID = "request-rate-only-002"
+	in.MaxOutputTokens = 101
+	if _, err := f.repo.AuthorizeGateway(t.Context(), in); !errors.Is(err, ErrGatewayRate) {
+		t.Fatalf("rate-only TPM bypass: %v", err)
+	}
+	cfg.Applications[0].RequestsPerMinute = 0
+	if _, err := f.repo.SaveGatewayConfig(t.Context(), f.ws.ID, f.user.ID, 2, cfg); err != nil {
+		t.Fatal(err)
+	}
+	in.MaxOutputTokens = 8
+	if _, err := f.repo.AuthorizeGateway(t.Context(), in); !errors.Is(err, ErrGatewayRate) {
+		t.Fatalf("rate-only RPM bypass: %v", err)
+	}
+	cfg.Applications[0].QuotaMode = gatewayQuotaBudgetAndRate
+	if _, err := f.repo.SaveGatewayConfig(t.Context(), f.ws.ID, f.user.ID, 3, cfg); !errors.Is(err, ErrGatewayBudget) {
+		t.Fatalf("return to monetary quota below existing usage: %v", err)
+	}
+}
+
+func TestGatewayRateOnlyDoesNotBypassTaskCostQuota(t *testing.T) {
+	f, in := gatewayTestSetup(t, 0, 100, 1000)
+	if _, err := f.repo.AuthorizeGateway(t.Context(), in); !errors.Is(err, ErrGatewayBudget) {
+		t.Fatalf("legacy zero budget changed behavior: %v", err)
+	}
+	cfg := gatewayTestConfig(0, 100, 1000)
+	cfg.Applications[0].QuotaMode = gatewayQuotaRateOnly
+	if _, err := f.repo.SaveGatewayConfig(t.Context(), f.ws.ID, f.user.ID, 1, cfg); err != nil {
+		t.Fatal(err)
+	}
+	taskInput := taskTestInput(t, f, in)
+	taskInput.BudgetMicros = 9
+	task, err := f.repo.CreateGatewayTask(t.Context(), f.ws.ID, f.user.ID, taskInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := taskTestFact(t, f, task, in, "task-rate-only-0001")
+	if _, err := f.repo.AdmitGatewayTask(t.Context(), fact); err != nil {
+		t.Fatal(err)
+	}
+	in.TaskContext, in.RequestID, in.RequestDigest = fact.TaskContext, fact.TaskStepID, fact.TaskStepDigest
+	if _, err := f.repo.AuthorizeGateway(t.Context(), in); !errors.Is(err, ErrGatewayBudget) {
+		t.Fatalf("explicit task quota bypass: %v", err)
+	}
+}
+
 func TestGatewayConcurrentCrossNodeBudgetAndSettlement(t *testing.T) {
 	f, in := gatewayTestSetup(t, 100, 1000, 1_000_000)
 	second, e := pgxpool.New(t.Context(), os.Getenv("PLUME_STORE_TEST_DSN"))
@@ -119,7 +205,7 @@ func TestGatewayConcurrentCrossNodeBudgetAndSettlement(t *testing.T) {
 }
 func TestGatewayReplayScopeRevocationAndTenantIsolation(t *testing.T) {
 	f, in := gatewayTestSetup(t, 100, 10, 100)
-	identity, e := f.repo.ResolveGateway(t.Context(), GatewayResolveInput{in.WorkspaceSlug, in.TokenHash})
+	identity, e := f.repo.ResolveGateway(t.Context(), GatewayResolveInput{WorkspaceSlug: in.WorkspaceSlug, TokenHash: in.TokenHash})
 	if e != nil || identity.ApplicationID != "app" || identity.PrincipalID != "principal" || identity.ConfigRevision != 1 || identity.CatalogDigest != in.CatalogDigest || len(identity.ToolIDs) != 1 || identity.ToolIDs[0] != "tool" {
 		t.Fatalf("identity=%+v err=%v", identity, e)
 	}
@@ -136,7 +222,7 @@ func TestGatewayReplayScopeRevocationAndTenantIsolation(t *testing.T) {
 	if _, e = f.repo.SaveGatewayConfig(t.Context(), f.ws.ID, f.user.ID, 1, cfg); e != nil {
 		t.Fatal(e)
 	}
-	updated, e := f.repo.ResolveGateway(t.Context(), GatewayResolveInput{in.WorkspaceSlug, in.TokenHash})
+	updated, e := f.repo.ResolveGateway(t.Context(), GatewayResolveInput{WorkspaceSlug: in.WorkspaceSlug, TokenHash: in.TokenHash})
 	if e != nil || updated.ConfigRevision != 2 || updated.PrincipalID != identity.PrincipalID {
 		t.Fatalf("live config revision %+v %v", updated, e)
 	}
@@ -167,7 +253,7 @@ func TestGatewayReplayScopeRevocationAndTenantIsolation(t *testing.T) {
 	if e = f.repo.RevokeGatewayCredential(t.Context(), f.ws.ID, f.user.ID, identity.CredentialID); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = f.repo.ResolveGateway(t.Context(), GatewayResolveInput{in.WorkspaceSlug, in.TokenHash}); !errors.Is(e, ErrForbidden) {
+	if _, e = f.repo.ResolveGateway(t.Context(), GatewayResolveInput{WorkspaceSlug: in.WorkspaceSlug, TokenHash: in.TokenHash}); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("revoked resolve %v", e)
 	}
 	in.RequestID += "-revoked"

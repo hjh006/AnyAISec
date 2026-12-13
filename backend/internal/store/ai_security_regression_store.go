@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"time"
 
@@ -12,26 +11,52 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func aiLoadPack(ctx context.Context, tx pgx.Tx, ws, id int64) (p AISecurityRegressionPack, summary AISecurityRegressionPackSummary, err error) {
-	var raw []byte
-	var digest string
-	err = tx.QueryRow(ctx, `SELECT pack,digest,created_at FROM plume.ai_security_regression_packs WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&raw, &digest, &summary.CreatedAt)
-	if err != nil {
-		return p, summary, storeError(err)
-	}
-	return aiDecodePack(id, raw, digest, summary.CreatedAt)
+const aiFrozenPackColumns = `id,pack,digest,created_at,pack_id,version,(SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1)`
+const aiPackByID = `SELECT ` + aiFrozenPackColumns + ` FROM plume.ai_security_regression_packs WHERE workspace_id=$1 AND id=$2`
+
+func aiLoadFrozenPack(ctx context.Context, tx pgx.Tx, ws, id int64) (AISecurityRegressionPack, AISecurityRegressionPackSummary, error) {
+	return aiReadPack(tx.QueryRow(ctx, aiPackByID, ws, id), false)
+}
+
+func aiLoadPack(ctx context.Context, tx pgx.Tx, ws, id int64) (AISecurityRegressionPack, AISecurityRegressionPackSummary, error) {
+	return aiReadPack(tx.QueryRow(ctx, aiPackByID, ws, id), true)
 }
 
 func aiScanPackSummary(row pgx.Row) (AISecurityRegressionPackSummary, error) {
+	_, summary, err := aiReadPack(row, true)
+	return summary, err
+}
+
+func aiReadPack(row pgx.Row, project bool) (p AISecurityRegressionPack, summary AISecurityRegressionPackSummary, err error) {
 	var id int64
 	var raw []byte
-	var digest string
+	var digest, family, version string
 	var at time.Time
-	if err := row.Scan(&id, &raw, &digest, &at); err != nil {
-		return AISecurityRegressionPackSummary{}, storeError(err)
+	var k flowResultKey
+	if e := row.Scan(&id, &raw, &digest, &at, &family, &version, &k); e != nil {
+		return p, summary, storeError(e)
 	}
-	_, summary, err := aiDecodePack(id, raw, digest, at)
-	return summary, err
+	p, summary, err = aiDecodePack(id, raw, digest, at)
+	if err != nil {
+		return AISecurityRegressionPack{}, AISecurityRegressionPackSummary{}, err
+	}
+	expected := p.PackID
+	if p.ResultVersion == 1 {
+		expected = aiResultPackPrefix + expected
+	}
+	if family != expected || version != p.Version {
+		return AISecurityRegressionPack{}, AISecurityRegressionPackSummary{}, ErrConflict
+	}
+	if !project {
+		return p, summary, nil
+	}
+	result, e := aiRegressionPackResult(k, p)
+	if e != nil {
+		return AISecurityRegressionPack{}, AISecurityRegressionPackSummary{}, ErrConflict
+	}
+	summary = aiPackSummary(id, result, at)
+	summary.Digest, summary.ResultDigest = digest, result.Digest
+	return result, summary, nil
 }
 
 func aiDecodePack(id int64, raw []byte, digest string, at time.Time) (p AISecurityRegressionPack, summary AISecurityRegressionPackSummary, err error) {
@@ -81,31 +106,36 @@ func (s *Store) ImportAISecurityRegressionPack(ctx context.Context, ws, actor in
 		if e := aiEditor(ctx, tx, ws, actor); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, `SELECT id FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws); e != nil {
+		var k flowResultKey
+		if e := tx.QueryRow(ctx, `SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws).Scan(&k); e != nil {
 			return e
 		}
-		var latest string
-		e := tx.QueryRow(ctx, `SELECT version FROM plume.ai_security_regression_packs WHERE workspace_id=$1 AND pack_id=$2 ORDER BY id DESC LIMIT 1`, ws, p.PackID).Scan(&latest)
-		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		if p.ResultVersion == 0 {
+			// The unversioned import contract supplied the previous authoring version.
+			expected = aiRegressionVersionRef(k, p.PackID, expected, false)
+		}
+		p, e = aiRegressionPackResult(k, p)
+		if e != nil {
 			return e
 		}
-		if latest != expected {
+		state, e := aiRegressionFamily(ctx, tx, ws, k, p.PackID, p.Version)
+		if e != nil {
+			return e
+		}
+		if state.version != expected || state.duplicate {
 			return ErrConflict
 		}
-		var count int
-		if e = tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_security_regression_packs WHERE workspace_id=$1`, ws).Scan(&count); e != nil {
-			return e
-		}
-		if count >= 1000 {
+		if state.count >= 1000 {
 			return ErrInvalid
 		}
 		raw, _ := json.Marshal(p)
 		var id int64
 		var at time.Time
-		if e = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_regression_packs(workspace_id,pack_id,version,digest,pack,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, p.PackID, p.Version, p.Digest, raw, actor).Scan(&id, &at); e != nil {
+		if e = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_regression_packs(workspace_id,pack_id,version,digest,pack,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, aiResultPackPrefix+p.PackID, p.Version, p.Digest, raw, actor).Scan(&id, &at); e != nil {
 			return storeError(e)
 		}
 		out = aiPackSummary(id, p, at)
+		out.ResultDigest = p.Digest
 		return nil
 	})
 	return
@@ -117,6 +147,10 @@ func (s *Store) RunAISecurityRegression(ctx context.Context, ws, actor, packID i
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if e := aiEditor(ctx, tx, ws, actor); e != nil {
+			return e
+		}
+		var key flowResultKey
+		if e := tx.QueryRow(ctx, `SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1 FOR SHARE`, ws).Scan(&key); e != nil {
 			return e
 		}
 		v, e := aiConfiguration(ctx, tx, ws, true)
@@ -134,37 +168,31 @@ func (s *Store) RunAISecurityRegression(ctx context.Context, ws, actor, packID i
 				return e
 			}
 			out = aiEvaluateRegression(v.Configuration, v.Revision, p, summary, time.Now().UTC())
-			var latest int64
-			if e = tx.QueryRow(ctx, `SELECT id FROM plume.ai_security_regression_packs WHERE workspace_id=$1 AND pack_id=$2 ORDER BY id DESC LIMIT 1`, ws, p.PackID).Scan(&latest); e != nil {
+			latest, e := aiRegressionFamily(ctx, tx, ws, key, p.PackID, p.Version)
+			if e != nil {
 				return e
 			}
-			if latest != packID {
+			if latest.id != packID {
 				out.GateEligible = false
 				out.Status = "failed"
 				out.CoverageGaps = append(out.CoverageGaps, "test_pack_superseded")
 			}
 		}
-		raw, e := json.Marshal(out)
-		if e != nil {
-			return e
-		}
-		return tx.QueryRow(ctx, `INSERT INTO plume.ai_security_evaluations(workspace_id,actor_id,configuration_revision,catalog_digest,status,result) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, actor, v.Revision, out.CatalogDigest, out.Status, raw).Scan(&out.ID, &out.CreatedAt)
+		return storeAIRegression(ctx, tx, ws, actor, key, &out)
 	})
 	return
 }
+func storeAIRegression(ctx context.Context, tx pgx.Tx, ws, actor int64, key flowResultKey, out *AISecurityEvaluation) error {
+	*out = aiEvaluationResult(key, *out, true)
+	raw, e := json.Marshal(out)
+	if e != nil {
+		return e
+	}
+	return tx.QueryRow(ctx, `INSERT INTO plume.ai_security_evaluations(workspace_id,actor_id,configuration_revision,catalog_digest,status,result) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, actor, out.ConfigurationRevision, out.CatalogDigest, out.Status, raw).Scan(&out.ID, &out.CreatedAt)
+}
+
 func aiLoadEvaluation(ctx context.Context, tx pgx.Tx, ws, id int64) (out AISecurityEvaluation, err error) {
-	var raw []byte
-	var at time.Time
-	err = tx.QueryRow(ctx, `SELECT result,created_at FROM plume.ai_security_evaluations WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&raw, &at)
-	if err != nil {
-		return out, storeError(err)
-	}
-	if err = json.Unmarshal(raw, &out); err != nil {
-		return out, ErrConflict
-	}
-	out.ID = id
-	out.CreatedAt = at
-	return
+	return aiScanEvaluation(tx.QueryRow(ctx, `SELECT `+aiEvaluationColumns+` FROM plume.ai_security_evaluations WHERE workspace_id=$1 AND id=$2`, ws, id))
 }
 func (s *Store) CompareAISecurityRegression(ctx context.Context, ws, actor, from, to int64) (out AISecurityRegressionComparison, err error) {
 	if from < 1 || to < 1 || from == to {
@@ -174,11 +202,11 @@ func (s *Store) CompareAISecurityRegression(ctx context.Context, ws, actor, from
 		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		a, e := aiLoadEvaluation(ctx, tx, ws, from)
+		a, e := aiLoadComparisonEvaluation(ctx, tx, ws, from)
 		if e != nil {
 			return e
 		}
-		b, e := aiLoadEvaluation(ctx, tx, ws, to)
+		b, e := aiLoadComparisonEvaluation(ctx, tx, ws, to)
 		if e != nil {
 			return e
 		}

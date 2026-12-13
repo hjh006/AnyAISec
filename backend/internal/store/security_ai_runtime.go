@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -17,6 +16,11 @@ import (
 var ErrAIRuntimeSourceLimit = errors.New("AI runtime active source limit reached")
 var ErrAIRuntimeReceiptLimit = errors.New("AI runtime source receipt limit reached")
 
+const (
+	aiRuntimeReceiptLimit    = 20_000
+	aiRuntimeObservationDays = 7
+)
+
 type AISecurityRuntimeSourceInput struct {
 	Name          string `json:"name"`
 	ApplicationID string `json:"applicationId"`
@@ -24,14 +28,35 @@ type AISecurityRuntimeSourceInput struct {
 }
 type AISecurityRuntimeSource struct {
 	AISecurityRuntimeSourceInput
-	ID           int64      `json:"id"`
-	TokenVersion int64      `json:"tokenVersion"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
-	LastSeen     *time.Time `json:"lastSeen,omitempty"`
-	ReceiptCount int        `json:"receiptCount"`
-	Current      bool       `json:"current"`
+	ID                int64      `json:"id"`
+	TokenVersion      int64      `json:"tokenVersion"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	RevokedAt         *time.Time `json:"revokedAt,omitempty"`
+	LastSeen          *time.Time `json:"lastSeen,omitempty"`
+	LastObservedAt    *time.Time `json:"lastObservedAt,omitempty"`
+	ReceiptCount      int        `json:"receiptCount"`
+	ReceiptLimit      int        `json:"receiptLimit"`
+	RemainingReceipts int        `json:"remainingReceipts"`
+	IntakeStatus      string     `json:"intakeStatus"`
+	Current           bool       `json:"current"`
 }
+
+func (s *AISecurityRuntimeSource) projectIntake(creatorAuthorized, matchesPublished bool) {
+	s.Current = s.RevokedAt == nil && creatorAuthorized && matchesPublished
+	s.ReceiptLimit = aiRuntimeReceiptLimit
+	s.RemainingReceipts = max(0, s.ReceiptLimit-s.ReceiptCount)
+	switch {
+	case s.RevokedAt != nil:
+		s.IntakeStatus = "revoked"
+	case !creatorAuthorized:
+		s.IntakeStatus = "creator_not_owner"
+	case s.RemainingReceipts == 0:
+		s.IntakeStatus = "capacity_reached"
+	default:
+		s.IntakeStatus = "accepting"
+	}
+}
+
 type AISecurityRuntimeEvent struct {
 	ID                   int64                  `json:"id"`
 	SourceID             int64                  `json:"sourceId"`
@@ -111,6 +136,9 @@ func (s *Store) CreateAISecurityRuntimeSource(ctx context.Context, ws, actor int
 		if err := runtimeOwner(ctx, tx, ws, actor); err != nil {
 			return err
 		}
+		if err := lockAIIntake(ctx, tx, ws); err != nil {
+			return err
+		}
 		config, digest, err := publishedAISecurityCatalog(ctx, tx, ws)
 		if err != nil {
 			return err
@@ -121,10 +149,6 @@ func (s *Store) CreateAISecurityRuntimeSource(ctx context.Context, ws, actor int
 		if !slices.ContainsFunc(config.Applications, func(a aisecurity.Application) bool { return a.ID == in.ApplicationID && a.Enabled }) {
 			return ErrInvalid
 		}
-		// Serialize the bounded workspace source allocation with existing runtime management.
-		if _, err = tx.Exec(ctx, `SELECT id FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws); err != nil {
-			return err
-		}
 		var count int
 		if err = tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_security_runtime_sources WHERE workspace_id=$1 AND revoked_at IS NULL`, ws).Scan(&count); err != nil {
 			return err
@@ -132,8 +156,11 @@ func (s *Store) CreateAISecurityRuntimeSource(ctx context.Context, ws, actor int
 		if count >= 100 {
 			return ErrAIRuntimeSourceLimit
 		}
-		out.Current = true
-		return tx.QueryRow(ctx, `INSERT INTO plume.ai_security_runtime_sources(workspace_id,created_by,name,application_id,catalog_digest,token_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, actor, in.Name, in.ApplicationID, in.CatalogDigest, tokenHash).Scan(&out.ID, &out.CreatedAt)
+		out.projectIntake(true, true)
+		if err = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_runtime_sources(workspace_id,created_by,name,application_id,catalog_digest,token_hash) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, ws, actor, in.Name, in.ApplicationID, in.CatalogDigest, tokenHash).Scan(&out.ID, &out.CreatedAt); err != nil {
+			return err
+		}
+		return queueControlCheck(ctx, tx, ws)
 	})
 	return out, storeError(err)
 }
@@ -143,11 +170,19 @@ func (s *Store) RevokeAISecurityRuntimeSource(ctx context.Context, ws, actor, id
 		if err := runtimeOwner(ctx, tx, ws, actor); err != nil {
 			return err
 		}
-		result, err := tx.Exec(ctx, `UPDATE plume.ai_security_runtime_sources SET revoked_at=COALESCE(revoked_at,now()) WHERE workspace_id=$1 AND id=$2`, ws, id)
+		result, err := tx.Exec(ctx, `UPDATE plume.ai_security_runtime_sources SET revoked_at=now() WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL`, ws, id)
 		if err != nil {
 			return err
 		}
-		if result.RowsAffected() != 1 {
+		if result.RowsAffected() == 1 {
+			return queueControlCheck(ctx, tx, ws)
+		}
+		// Idempotent revocation must not trigger additional checks.
+		var found bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM plume.ai_security_runtime_sources WHERE workspace_id=$1 AND id=$2)", ws, id).Scan(&found); err != nil {
+			return err
+		}
+		if !found {
 			return ErrNotFound
 		}
 		return nil
@@ -164,9 +199,17 @@ func (s *Store) RotateAISecurityRuntimeSource(ctx context.Context, ws, actor, id
 		if e := runtimeOwner(ctx, tx, ws, actor); e != nil {
 			return e
 		}
-		var creatorAuthorized bool
+		var creatorAuthorized, matchesPublished bool
 		var previousHash string
-		e := tx.QueryRow(ctx, `SELECT s.id,s.name,s.application_id,s.catalog_digest,s.token_version,s.created_at,s.revoked_at,s.last_seen,s.receipt_count,s.token_hash,EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),COALESCE(c.published_digest=s.catalog_digest,false) FROM plume.ai_security_runtime_sources s LEFT JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id WHERE s.workspace_id=$1 AND s.id=$2 FOR UPDATE OF s`, ws, id).Scan(&out.ID, &out.Name, &out.ApplicationID, &out.CatalogDigest, &out.TokenVersion, &out.CreatedAt, &out.RevokedAt, &out.LastSeen, &out.ReceiptCount, &previousHash, &creatorAuthorized, &out.Current)
+		e := tx.QueryRow(ctx, `
+			SELECT s.id,s.name,s.application_id,s.catalog_digest,s.token_version,s.created_at,s.revoked_at,
+				s.last_seen,s.last_observed_at,s.receipt_count,s.token_hash,
+				EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),
+				COALESCE(c.published_digest=s.catalog_digest,false)
+			FROM plume.ai_security_runtime_sources s LEFT JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id
+			WHERE s.workspace_id=$1 AND s.id=$2 FOR UPDATE OF s
+		`, ws, id).Scan(&out.ID, &out.Name, &out.ApplicationID, &out.CatalogDigest, &out.TokenVersion, &out.CreatedAt,
+			&out.RevokedAt, &out.LastSeen, &out.LastObservedAt, &out.ReceiptCount, &previousHash, &creatorAuthorized, &matchesPublished)
 		if e != nil {
 			return storeError(e)
 		}
@@ -176,6 +219,7 @@ func (s *Store) RotateAISecurityRuntimeSource(ctx context.Context, ws, actor, id
 		if tokenHash == previousHash {
 			return ErrInvalid
 		}
+		out.projectIntake(creatorAuthorized, matchesPublished)
 		if e = tx.QueryRow(ctx, `UPDATE plume.ai_security_runtime_sources SET token_hash=$3,token_version=token_version+1 WHERE workspace_id=$1 AND id=$2 RETURNING token_version`, ws, id, tokenHash).Scan(&out.TokenVersion); e != nil {
 			return e
 		}
@@ -233,9 +277,10 @@ func (s *Store) AISecurityRuntimeEvidencePage(ctx context.Context, ws, actor int
 			}
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT s.id,s.name,s.application_id,s.catalog_digest,s.token_version,s.created_at,s.revoked_at,s.last_seen,s.receipt_count,
-				COALESCE(s.revoked_at IS NULL AND c.published_digest=s.catalog_digest AND EXISTS(
-					SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),false)
+			SELECT s.id,s.name,s.application_id,s.catalog_digest,s.token_version,s.created_at,s.revoked_at,s.last_seen,
+				s.last_observed_at,s.receipt_count,
+				EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),
+				COALESCE(c.published_digest=s.catalog_digest,false)
 			FROM plume.ai_security_runtime_sources s LEFT JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id
 			WHERE s.workspace_id=$1 AND ($2::text='' OR s.application_id=$2) AND ($3::text='' OR s.catalog_digest=$3)
 			ORDER BY (s.revoked_at IS NULL) DESC,s.id DESC LIMIT 100
@@ -245,10 +290,14 @@ func (s *Store) AISecurityRuntimeEvidencePage(ctx context.Context, ws, actor int
 		}
 		for rows.Next() {
 			var item AISecurityRuntimeSource
-			if err = rows.Scan(&item.ID, &item.Name, &item.ApplicationID, &item.CatalogDigest, &item.TokenVersion, &item.CreatedAt, &item.RevokedAt, &item.LastSeen, &item.ReceiptCount, &item.Current); err != nil {
+			var creatorAuthorized, matchesPublished bool
+			if err = rows.Scan(&item.ID, &item.Name, &item.ApplicationID, &item.CatalogDigest, &item.TokenVersion,
+				&item.CreatedAt, &item.RevokedAt, &item.LastSeen, &item.LastObservedAt, &item.ReceiptCount,
+				&creatorAuthorized, &matchesPublished); err != nil {
 				rows.Close()
 				return err
 			}
+			item.projectIntake(creatorAuthorized, matchesPublished)
 			out.Sources = append(out.Sources, item)
 		}
 		err = rows.Err()
@@ -260,7 +309,7 @@ func (s *Store) AISecurityRuntimeEvidencePage(ctx context.Context, ws, actor int
 			SELECT e.id,s.id,e.event_id,e.record,e.received_at,
 				COALESCE(s.revoked_at IS NULL AND c.published_digest=s.catalog_digest AND EXISTS(
 					SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),false)
-			FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
+			FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
 			LEFT JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id
 			WHERE s.workspace_id=$1 AND ($2::text='' OR s.application_id=$2) AND ($3::text='' OR s.catalog_digest=$3)
 				AND ($4::bigint=0 OR e.id<$4) AND ($5::bigint=0 OR s.id=$5)
@@ -292,82 +341,5 @@ func (s *Store) AISecurityRuntimeEvidencePage(ctx context.Context, ws, actor int
 			out.NextCursor = aiOperationsNext(out.Events[len(out.Events)-1].ID, scope)
 		}
 	}
-	return out, storeError(err)
-}
-
-func validAISecurityRuntimeRecord(in aisecurity.AuditRecord, now time.Time) bool {
-	if in.AttemptID != "" && !securityHex(in.AttemptID, 32) {
-		return false
-	}
-	if !validAIRuntimeVersions(in) || !validAIRuntimePhase(in) || !validGatewayRuntimeEvidence(in) {
-		return false
-	}
-	if !securityHex(in.EventID, 32) || !securityText(in.RequestID, 160, true) || !securityHex(in.Decision.CatalogDigest, 64) || !securityHex(in.Decision.RequestDigest, 64) || !securityText(in.Decision.ApplicationID, 160, true) || !securityText(in.Decision.PrincipalID, 160, true) || !securityText(in.Decision.Code, 160, true) || !securityText(in.Decision.CatalogVersion, 160, true) {
-		return false
-	}
-	if !slices.Contains([]string{"rag", "model", "tool", "output"}, in.Decision.Kind) || !slices.Contains([]string{"decision", "prepared", "completed"}, in.Stage) || !slices.Contains([]string{"allow", "deny", "approval_required", "unknown"}, in.Decision.Outcome) || !slices.Contains([]string{"not_attempted", "succeeded", "failed", "unknown", "blocked_output"}, in.Execution.Outcome) || in.Execution.HTTPStatus < 0 || in.Execution.HTTPStatus > 599 || (in.Execution.HTTPStatus > 0 && in.Execution.HTTPStatus < 100) {
-		return false
-	}
-	if in.ObservedAt.IsZero() || in.ObservedAt.After(now.Add(5*time.Minute)) || in.ObservedAt.Before(now.Add(-7*24*time.Hour)) {
-		return false
-	}
-	if len(in.Decision.Rules) > 64 || len(in.Decision.AllowedDocumentIDs) > 100 || len(in.Decision.Categories) > 100 || len(in.Decision.Coverage) > 32 {
-		return false
-	}
-	for _, items := range [][]string{in.Decision.Rules, in.Decision.AllowedDocumentIDs, in.Decision.Categories, in.Decision.Coverage} {
-		for _, item := range items {
-			if !securityText(item, 2000, false) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (s *Store) ReceiveAISecurityRuntimeEvent(ctx context.Context, tokenHash string, in aisecurity.AuditRecord) (AISecurityRuntimeReceipt, error) {
-	var out AISecurityRuntimeReceipt
-	if !securityHex(tokenHash, 64) || !validAISecurityRuntimeRecord(in, time.Now()) {
-		return out, ErrInvalid
-	}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		var id int64
-		var app, digest string
-		var count int
-		err := tx.QueryRow(ctx, `SELECT s.id,s.application_id,s.catalog_digest,s.receipt_count FROM plume.ai_security_runtime_sources s WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner') FOR UPDATE`, tokenHash).Scan(&id, &app, &digest, &count)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrAutomationUnauthorized
-		}
-		if err != nil {
-			return storeError(err)
-		}
-		if app != in.Decision.ApplicationID || digest != in.Decision.CatalogDigest {
-			return ErrForbidden
-		}
-		body, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		payloadDigest := assessmentDigest(scenarioCanonicalJSON(body))
-		var previous string
-		err = tx.QueryRow(ctx, `SELECT id,payload_digest FROM plume.ai_security_runtime_events WHERE source_id=$1 AND event_id=$2`, id, in.EventID).Scan(&out.ID, &previous)
-		if err == nil {
-			if previous != payloadDigest {
-				return ErrConflict
-			}
-			out.Replayed = true
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if count >= 20000 {
-			return ErrAIRuntimeReceiptLimit
-		}
-		if err = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_runtime_events(source_id,event_id,payload_digest,record) VALUES($1,$2,$3,$4) RETURNING id`, id, in.EventID, payloadDigest, body).Scan(&out.ID); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE plume.ai_security_runtime_sources SET receipt_count=receipt_count+1,last_seen=now() WHERE id=$1`, id)
-		return err
-	})
 	return out, storeError(err)
 }

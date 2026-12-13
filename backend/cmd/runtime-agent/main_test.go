@@ -67,11 +67,12 @@ func TestHTTPSProxyPreservesTrafficAndRetriesOnlyMetadata(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"accepted":1}`))
 	}))
 	defer receiver.Close()
 
-	telemetry := newObserver(receiver.URL+telemetryPath, "receiver-fixture")
+	telemetry := newObserver(receiver.URL+telemetryPath, "receiver-fixture", []byte("synthetic-client-privacy-key-0001"))
 	defer telemetry.client.CloseIdleConnections()
 	workerCtx, stop := context.WithCancel(t.Context())
 	workerDone := make(chan struct{})
@@ -106,17 +107,19 @@ func TestHTTPSProxyPreservesTrafficAndRetriesOnlyMetadata(t *testing.T) {
 	if strings.Contains(string(first), "private-") || strings.Contains(string(first), "receiver-fixture") {
 		t.Fatal("telemetry included raw request, response or credentials")
 	}
-	observations, err := runtimesecurity.ParseGateway(first)
+	observations, err := runtimesecurity.ParseGatewayResults(first)
 	if err != nil || len(observations) != 1 {
 		t.Fatalf("receiver parser rejected observer payload: %v", err)
 	}
 	observation := observations[0]
-	if observation.Route != "/v1/customers/{id}" || observation.Method != http.MethodPost ||
+	if observation.Route != runtimesecurity.GatewayRouteResult(telemetry.privacyKey, "/v1/customers/{id}") || observation.Method != http.MethodPost ||
 		observation.Status != http.StatusCreated || observation.ObservedAt.IsZero() {
 		t.Fatalf("unexpected observation: %+v", observation)
 	}
-	var events []observationEvent
-	if err := json.Unmarshal(first, &events); err != nil || len(events) != 1 || len(events[0].EventID) != 32 {
+	var events []struct {
+		EventRef string `json:"eventRef"`
+	}
+	if err := json.Unmarshal(first, &events); err != nil || len(events) != 1 || len(events[0].EventRef) != 32 {
 		t.Fatalf("invalid event identity: %v", err)
 	}
 }

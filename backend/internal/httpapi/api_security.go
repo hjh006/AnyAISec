@@ -1,22 +1,23 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/apisecurity"
+	"github.com/hjh006/scarlet-plume/backend/internal/browserannotation"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 func (s *server) apiSecurityRoutes(mux *http.ServeMux) {
 	const base = "/api/v1/workspaces/{slug}/api-security/scans"
 	mux.HandleFunc("GET "+base, s.workspace(false, s.listAPISecurity))
-	mux.HandleFunc("POST "+base, s.workspace(true, s.scanAPISecurity))
+	mux.HandleFunc("POST "+base, s.workspace(true, customerNodeOnly))
 	mux.HandleFunc("GET "+base+"/{scan}", s.workspace(false, s.readAPISecurity))
 	mux.HandleFunc("GET "+base+"/{scan}/export", s.workspace(false, s.exportAPISecurity))
 	s.apiLifecycleRoutes(mux)
@@ -28,46 +29,10 @@ func (s *server) listAPISecurity(w http.ResponseWriter, r *http.Request, _ store
 		storeFailure(w, err)
 		return
 	}
+	for i := range items {
+		items[i] = publicScanSummary(items[i])
+	}
 	respond(w, http.StatusOK, map[string]any{"items": items})
-}
-
-func (s *server) scanAPISecurity(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
-	var input struct {
-		Source   string          `json:"source"`
-		Document json.RawMessage `json:"document"`
-	}
-	if !readJSONLimit(w, r, &input, 512<<10) {
-		return
-	}
-	input.Source = strings.TrimSpace(input.Source)
-	if !validText(input.Source, 80) {
-		fail(w, http.StatusBadRequest, "请填写不超过 80 字的来源别名。")
-		return
-	}
-	scan, err := apisecurity.Analyze(input.Document)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	projection, err := json.Marshal(scan)
-	if err != nil {
-		storeFailure(w, err)
-		return
-	}
-	digest := sha256.Sum256(projection)
-	result, err := s.store.ImportAPISecurityScan(r.Context(), workspace.ID, user.ID, input.Source, hex.EncodeToString(digest[:]), scan)
-	switch {
-	case errors.Is(err, store.ErrForbidden):
-		fail(w, http.StatusForbidden, "当前角色不能导入 API 规范。")
-	case errors.Is(err, store.ErrInvalid):
-		fail(w, http.StatusBadRequest, "API 规范或来源别名无效。")
-	case err != nil:
-		storeFailure(w, err)
-	case result.Replayed:
-		respond(w, http.StatusOK, result)
-	default:
-		respond(w, http.StatusCreated, result)
-	}
 }
 
 func (s *server) loadAPISecurity(w http.ResponseWriter, r *http.Request, workspace store.Workspace) (store.APISecurityScan, bool) {
@@ -81,7 +46,7 @@ func (s *server) loadAPISecurity(w http.ResponseWriter, r *http.Request, workspa
 		storeFailure(w, err)
 		return store.APISecurityScan{}, false
 	}
-	return scan, true
+	return publicScan(scan), true
 }
 
 func (s *server) readAPISecurity(w http.ResponseWriter, r *http.Request, _ store.User, workspace store.Workspace) {
@@ -95,4 +60,77 @@ func (s *server) exportAPISecurity(w http.ResponseWriter, r *http.Request, _ sto
 		w.Header().Set("Content-Disposition", `attachment; filename="scarlet-api-security-`+strconv.FormatInt(scan.ID, 10)+`.json"`)
 		respond(w, http.StatusOK, scan)
 	}
+}
+
+var publicScanVersion = regexp.MustCompile(`^3\.[01]\.[0-9]{1,4}$`)
+
+func publicScanSummary(scan store.APISecurityScanSummary) store.APISecurityScanSummary {
+	if !publicServiceAlias(scan.Source) {
+		scan.Source = fmt.Sprintf("scan-%d", scan.ID)
+	}
+	if !publicScanVersion.MatchString(scan.Version) {
+		scan.Version = "unknown"
+	}
+	return scan
+}
+
+func publicServiceAlias(s string) bool {
+	return collector.ValidCatalogAlias("source", s) || collector.ValidCatalogAlias("service", s)
+}
+
+func publicCode(raw string, allowed ...string) string {
+	if slices.Contains(allowed, raw) {
+		return raw
+	}
+	return "unknown"
+}
+
+func publicMethod(raw string) string {
+	return publicCode(raw, "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TRACE", "CONNECT")
+}
+
+func publicAuth(raw string) string {
+	return publicCode(raw, "required", "anonymous", "unspecified", "invalid")
+}
+
+func publicRoute(raw string, assetID int64, slot int) string {
+	if strings.HasPrefix(raw, "/") && collector.ValidCatalogAlias("route", raw[1:]) {
+		return raw
+	}
+	if assetID > 0 {
+		return fmt.Sprintf("/asset-%d", assetID)
+	}
+	return fmt.Sprintf("/operation-%d", slot)
+}
+
+func publicFields(fields []apisecurity.SensitiveField) []apisecurity.SensitiveField {
+	out := make([]apisecurity.SensitiveField, 0, len(fields))
+	for i, field := range fields {
+		name := fmt.Sprintf("field-%d", i+1)
+		if collector.ValidCatalogAlias("field", field.Name) {
+			name = field.Name
+		}
+		category := field.Category
+		if !browserannotation.ValidCategory(category) {
+			category = "unknown"
+		}
+		out = append(out, apisecurity.SensitiveField{Location: publicCode(field.Location, "request", "response", "parameter"), Name: name, Category: category})
+	}
+	return out
+}
+
+func publicScan(scan store.APISecurityScan) store.APISecurityScan {
+	out := store.APISecurityScan{APISecurityScanSummary: publicScanSummary(scan.APISecurityScanSummary), Operations: make([]apisecurity.Operation, 0, len(scan.Operations))}
+	for i, op := range scan.Operations {
+		public := apisecurity.Operation{
+			Method: publicMethod(op.Method), Path: publicRoute(op.Path, op.AssetID, i+1),
+			Auth: publicAuth(op.Auth), Deprecated: op.Deprecated, AssetID: op.AssetID, CheckID: op.CheckID,
+			SensitiveFields: publicFields(op.SensitiveFields), Findings: make([]apisecurity.Finding, 0, len(op.Findings)),
+		}
+		for _, finding := range op.Findings {
+			public.Findings = append(public.Findings, apisecurity.CatalogFinding(finding.Code))
+		}
+		out.Operations = append(out.Operations, public)
+	}
+	return out
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -114,8 +115,9 @@ func TestGatewayFinOpsSeparatesUsageQuoteAndInvoice(t *testing.T) {
 			continue
 		}
 		recorded++
-		if strings.Contains(string(entry.Payload), "bill-42") || !strings.Contains(string(entry.Payload), "invoiceDigest") {
-			t.Fatal("audit exposes invoice data or omits its digest", entry.Payload)
+		var facts map[string]any
+		if json.Unmarshal(entry.Payload, &facts) != nil || len(facts) != 2 || facts["summaryVersion"] != float64(1) || facts["invoiceMatched"] != true {
+			t.Fatal("audit should contain only the invoice result", entry.Payload)
 		}
 	}
 	if recorded != 2 {

@@ -69,7 +69,7 @@ func TestGatewayProjectsValidatedProviderUsageWithoutReleasingIt(t *testing.T) {
 			target := up.URL
 			if test.fixed {
 				profile = &BifrostProfile{Provider: test.provider, Region: "CN", EndpointRef: "env:SCARLET_GATEWAY_ENDPOINT",
-					BaseURL: "https://provider.example/v1", APIKeyEnv: "SCARLET_GATEWAY_PROVIDER_KEY",
+					BaseURL: "https://127.0.0.1/v1", APIKeyEnv: "SCARLET_GATEWAY_PROVIDER_KEY",
 					Models: []string{"enterprise"}, Port: up.Listener.Addr().(*net.TCPAddr).Port}
 				target = BifrostRuntimeURL(*profile)
 			}

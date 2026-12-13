@@ -84,10 +84,17 @@ func gatewayCheckTaskScope(ctx context.Context, tx pgx.Tx, in gatewaygovernance.
 		return
 	}
 	var toolPolicy gatewayCatalogPolicy
-	if currentAuthority {
+	if currentAuthority || in.TargetRef != 0 || len(in.DocumentRefs) != 0 {
 		toolPolicy, err = gatewayCurrentCatalogPolicy(ctx, tx, ws, in, true)
 		if err != nil {
 			return
+		}
+		if in.TargetRef != 0 {
+			in.Target = toolPolicy.target
+		}
+		if len(in.DocumentRefs) != 0 {
+			in.DocumentIDs = toolPolicy.documentIDs
+			grant.SelectedDocumentIDs = toolPolicy.documentIDs
 		}
 	}
 	c, e := gatewayConfig(ctx, tx, ws, " FOR SHARE")
@@ -215,6 +222,9 @@ func gatewayAdmitTask(ctx context.Context, tx pgx.Tx, in gatewaygovernance.TaskC
 	if err != nil || in.TaskID == "" {
 		return
 	}
+	if len(in.DocumentRefs) > 0 {
+		in.DocumentIDs = out.SelectedDocumentIDs
+	}
 	if e := gatewayTaskLeasePin(in.TaskContext, chain, true); e != nil {
 		return out, e
 	}
@@ -249,7 +259,8 @@ func gatewayAdmitTask(ctx context.Context, tx pgx.Tx, in gatewaygovernance.TaskC
 		snapshot = append(snapshot, TaskLeaseExpected{TaskID: t.ID, TaskRevision: t.Revision, LeaseRevision: t.ExecutionLease.Revision, CredentialID: t.ExecutionLease.CredentialID})
 	}
 	snapshotRaw, _ := json.Marshal(snapshot)
-	if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_task_steps(workspace_id,task_id,step_id,step_digest,kind,model_id,tool_id,document_ids,categories,lease_chain_digest,lease_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, ws, in.TaskID, in.TaskStepID, in.TaskStepDigest, in.Kind, in.ModelID, in.ToolID, docs, cats, in.LeaseChainDigest, snapshotRaw); e != nil {
+	var stepRowID int64
+	if e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_task_steps(workspace_id,task_id,step_id,step_digest,kind,model_id,tool_id,document_ids,categories,lease_chain_digest,lease_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, ws, in.TaskID, in.TaskStepID, in.TaskStepDigest, in.Kind, in.ModelID, in.ToolID, docs, cats, in.LeaseChainDigest, snapshotRaw).Scan(&stepRowID); e != nil {
 		return out, storeError(e)
 	}
 	for _, task := range chain {
@@ -257,7 +268,7 @@ func gatewayAdmitTask(ctx context.Context, tx pgx.Tx, in gatewaygovernance.TaskC
 			return out, e
 		}
 	}
-	if e = identityAudit(ctx, tx, ws, 0, "gateway.task_step_admitted", in.TaskID, map[string]any{"stepId": in.TaskStepID, "stepDigest": in.TaskStepDigest, "kind": in.Kind, "modelId": in.ModelID, "toolId": in.ToolID, "documentIds": in.DocumentIDs, "categories": in.Categories, "scopeDigest": out.ScopeDigest, "leaseChainDigest": out.LeaseChainDigest, "leaseProtocolVersion": out.LeaseProtocolVersion, "leaseSnapshot": snapshot}); e != nil {
+	if e = identityAudit(ctx, tx, ws, 0, "gateway.task_step_admitted", in.TaskID, gatewayTaskAuditSummary{Version: 1, Status: "admitted", Kind: in.Kind, StepRowID: stepRowID, DocumentCount: len(in.DocumentIDs), CategoryCount: len(in.Categories)}); e != nil {
 		return out, e
 	}
 	out.Admitted = true
@@ -269,7 +280,7 @@ func (s *Store) AdmitGatewayTask(ctx context.Context, in gatewaygovernance.TaskC
 	return
 }
 
-func (s *Store) CompleteGatewayTask(ctx context.Context, in gatewaygovernance.TaskCompleteInput) (out gatewaygovernance.TaskGrant, err error) {
+func (s *Store) completeGatewayTask(ctx context.Context, in gatewaygovernance.TaskCompleteInput) (out gatewaygovernance.TaskGrant, err error) {
 	if in.TaskID == "" || len(in.Sources) > 64 {
 		return out, ErrInvalid
 	}
@@ -318,9 +329,10 @@ func (s *Store) CompleteGatewayTask(ctx context.Context, in gatewaygovernance.Ta
 		if e = gatewayTaskCompletionAudit(ctx, tx, ws, receiptIn, audit); e != nil {
 			return e
 		}
+		var stepRowID int64
 		var bound, kind, status, previous string
 		var docsRaw []byte
-		e = tx.QueryRow(ctx, `SELECT step_digest,kind,status,completion_hash,document_ids FROM plume.ai_gateway_task_steps WHERE workspace_id=$1 AND task_id=$2 AND step_id=$3`, ws, in.TaskID, in.TaskStepID).Scan(&bound, &kind, &status, &previous, &docsRaw)
+		e = tx.QueryRow(ctx, `SELECT id,step_digest,kind,status,completion_hash,document_ids FROM plume.ai_gateway_task_steps WHERE workspace_id=$1 AND task_id=$2 AND step_id=$3`, ws, in.TaskID, in.TaskStepID).Scan(&stepRowID, &bound, &kind, &status, &previous, &docsRaw)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrForbidden
 		}
@@ -399,12 +411,9 @@ func (s *Store) CompleteGatewayTask(ctx context.Context, in gatewaygovernance.Ta
 		}(), in.Audit); e != nil {
 			return e
 		}
-		if e = identityAudit(ctx, tx, ws, 0, "gateway.task_step_completed", in.TaskID, map[string]any{"stepId": in.TaskStepID, "stepDigest": in.TaskStepDigest, "audit": audit, "sources": in.Sources, "scopeDigest": out.ScopeDigest, "completionLeaseChainDigest": out.LeaseChainDigest, "receiptLeaseChainDigest": audit.Decision.LeaseChainDigest, "completionStatus": func() string {
-			if successful {
-				return "completed"
-			}
-			return "closed"
-		}(), "deliveryConfirmed": false}); e != nil {
+		summary := terminalCallSummary(audit)
+		summary.StepRowID = stepRowID
+		if e = identityAudit(ctx, tx, ws, 0, "gateway.task_step_completed", in.TaskID, summary); e != nil {
 			return e
 		}
 		_, _, out, e = gatewayCheckTaskScope(ctx, tx, in.TaskCheckInput, false)

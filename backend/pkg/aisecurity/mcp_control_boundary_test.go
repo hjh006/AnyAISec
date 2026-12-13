@@ -39,7 +39,7 @@ func TestMCPSSERequiresATerminatedFinalEventAndKeepsConsumedNonce(t *testing.T) 
 			if first.Code != 502 || hits.Load() != 1 || strings.Contains(first.Body.String(), "synthetic done") || !last.Execution.Attempted || last.Execution.Outcome != "unknown" {
 				t.Fatalf("unterminated SSE became success or erased side effect: status=%d hits=%d execution=%+v", first.Code, hits.Load(), last.Execution)
 			}
-			path := journal.file.Name()
+			path := journal.path
 			if err := journal.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +157,7 @@ func TestMCPFacadeValidNoncePersistsAcrossGatewayRestart(t *testing.T) {
 	if first.Code != 200 || hits.Load() != 1 || first.Header().Get("X-Scarlet-Request-ID") != nonce {
 		t.Fatal("valid header-only nonce failed", first.Code, hits.Load())
 	}
-	path := g.runtime.options.Journal.file.Name()
+	path := g.runtime.options.Journal.path
 	if err := g.runtime.options.Journal.Close(); err != nil {
 		t.Fatal(err)
 	}

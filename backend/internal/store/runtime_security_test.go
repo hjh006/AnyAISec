@@ -158,7 +158,7 @@ func TestRuntimeSecurityStore(t *testing.T) {
 	unconfigured := byPosture["no_baseline"]
 	if deprecated.SourceID != gateway.ID || deprecated.Requests != 2 || deprecated.Responses4xx != 1 ||
 		deprecated.Responses5xx != 0 || !deprecated.LastSeen.Equal(now) ||
-		byPosture["documented"].Route != "/customers" || undocumented.Route != "/legacy" || undocumented.Responses5xx != 1 ||
+		!strings.HasPrefix(byPosture["documented"].Route, "/~") || !strings.HasPrefix(undocumented.Route, "/~") || undocumented.Route == byPosture["documented"].Route || undocumented.Responses5xx != 1 ||
 		unconfigured.SourceID != otlp.ID || unconfigured.Kind != "otlp" || unconfigured.Responses5xx != 1 ||
 		!slices.Equal(unconfigured.DatabaseSystems, []string{"postgresql"}) {
 		t.Fatalf("unexpected runtime posture: %+v", routes)
@@ -262,7 +262,7 @@ func TestRuntimeSecurityStore(t *testing.T) {
 	want(err, store.ErrConflict)
 	audit, err := repo.RuntimeAudit(ctx, workspace.ID, store.RuntimeAuditFilter{Hours: 1, SourceID: captureSource.ID, Method: "GET"})
 	want(err, nil)
-	if len(audit.Items) != 1 || audit.Items[0].Method != "GET" || audit.Items[0].Route != "/capture/{id}" {
+	if len(audit.Items) != 1 || audit.Items[0].Method != "GET" || !strings.HasPrefix(audit.Items[0].Route, "/~") {
 		t.Fatal("capture retry/conflict duplicated audit or persisted a non-normalized method")
 	}
 	gatewayClaim := captured

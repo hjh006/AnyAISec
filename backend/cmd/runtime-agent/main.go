@@ -20,7 +20,7 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 )
 
-const telemetryPath = "/api/v1/runtime/gateway"
+const telemetryPath = runtimesecurity.GatewayResultsPath
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP proxy listen address")
@@ -56,13 +56,15 @@ func main() {
 		exit(err)
 	}
 	token := os.Getenv("SCARLET_RUNTIME_GATEWAY_TOKEN")
-	if token == "" || len(token) > 1024 || strings.IndexFunc(token, func(r rune) bool {
-		return r < 33 || r > 126
-	}) >= 0 {
+	if !runtimesecurity.ValidSourceToken(token) {
 		exit(errors.New("set a runtime source token in SCARLET_RUNTIME_GATEWAY_TOKEN"))
 	}
 
-	telemetry := newObserver(endpoint, token)
+	privacyKey, err := runtimesecurity.TelemetryPrivacyKey(os.Getenv("SCARLET_OTLP_PRIVACY_KEY"), token)
+	if err != nil {
+		exit(err)
+	}
+	telemetry := newObserver(endpoint, token, privacyKey)
 	defer telemetry.client.CloseIdleConnections()
 	upstreamTransport := directTransport()
 	defer upstreamTransport.CloseIdleConnections()
@@ -82,7 +84,7 @@ func main() {
 		if err != nil {
 			exit(err)
 		}
-		egress, err := newAIEgress(upstream, platform, os.Getenv("SCARLET_OPERATIONS_TOKEN"), *local, policy, templates)
+		egress, err := newAIEgress(upstream, platform, os.Getenv("SCARLET_OPERATIONS_TOKEN"), *local, policy, templates, privacyKey)
 		if err != nil {
 			exit(err)
 		}
@@ -112,32 +114,47 @@ func main() {
 	if controls != nil {
 		go controls.run(ctx)
 	}
+	serve := func() error {
+		return telemetry.listener.Serve(ctx, server, telemetry.client, endpoint, token, "gateway")
+	}
+	if err := serveWithObserver(ctx, server, serve, telemetry, 5*time.Second); err != nil {
+		exit(err)
+	}
+}
+
+func serveWithObserver(ctx context.Context, server *http.Server, serve func() error, telemetry *observer, grace time.Duration) error {
+	// A stop signal ends admission. The sender stays alive while outstanding
+	// handlers produce their final observations and the receiver acknowledges them.
+	workerCtx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		telemetry.run(ctx)
+		telemetry.run(workerCtx)
 	}()
 	serverErr := make(chan error, 1)
-	go func() {
-		if listenerTLS != nil {
-			serverErr <- server.ListenAndServeTLS("", "")
-			return
-		}
-		serverErr <- server.ListenAndServe()
-	}()
+	go func() { serverErr <- serve() }()
+	var err error
 	select {
-	case err := <-serverErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			exit(err)
-		}
+	case err = <-serverErr:
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdown); err != nil {
-			_ = server.Close()
-		}
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if server.Shutdown(shutdown) != nil {
+		_ = server.Close()
+	}
+	close(telemetry.draining)
+	select {
+	case <-workerDone:
+	case <-shutdown.Done():
+		stopWorker()
 		<-workerDone
 	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return errors.New("runtime proxy listener unavailable")
+	}
+	return nil
 }
 
 func exit(err error) {
@@ -177,7 +194,6 @@ func directTransport() *http.Transport {
 type observationKey struct{}
 
 type requestObservation struct {
-	valueFingerprints  []runtimesecurity.ValueFingerprint
 	method             string
 	route              string
 	status             int
@@ -259,7 +275,7 @@ func proxyHandlerWithResponsePolicy(upstream *url.URL, transport http.RoundTripp
 						return
 					}
 					fields, warnings := captureBodyStatistics(metadata)
-					telemetry.enqueue(observationEvent{ValueFingerprints: metadata.valueFingerprints, ClientIP: observedClientIP(r.RemoteAddr), Transport: upstream.Scheme, TransportHop: "proxy_upstream", Method: metadata.method, Route: metadata.route, Status: metadata.status, ObservedAt: time.Now().UTC(), DataFields: fields, CaptureWarnings: warnings, SecuritySignals: metadata.securitySignals, InspectedLocations: metadata.inspectedLocations})
+					telemetry.enqueue(observationEvent{Transport: upstream.Scheme, TransportHop: "proxy_upstream", Method: metadata.method, Route: metadata.route, Status: metadata.status, ObservedAt: time.Now().UTC(), DataFields: fields, CaptureWarnings: warnings, SecuritySignals: metadata.securitySignals, InspectedLocations: metadata.inspectedLocations})
 				}()
 			}
 		}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,9 +39,37 @@ func (s *Store) GatewayCredentials(ctx context.Context, ws, actor int64, before,
 	if err != nil {
 		return out, err
 	}
-	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 			return e
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		registeredInput := false
+		if applicationID != "" {
+			cfg, e := gatewayConfig(ctx, tx, ws, "")
+			if e != nil {
+				return e
+			}
+			selector := applicationID
+			// The administration screen submits a registered plaintext ID.
+			// The task view submits a signed workspace-specific identifier.
+			// Both select the same configured application. A retired app can
+			// still be reviewed in unrestricted credential history.
+			if matched := slices.IndexFunc(cfg.Applications, func(a GatewayApplication) bool { return a.ID == selector }); matched >= 0 {
+				registeredInput = true
+			} else if strings.HasPrefix(selector, "application-r.") {
+				if !key.valid("gateway-usage-application", "~"+strings.TrimPrefix(selector, "application-r.")) {
+					return ErrInvalid
+				}
+				matched := slices.IndexFunc(cfg.Applications, func(a GatewayApplication) bool { return taskEvidenceRef(key, "application", a.ID) == selector })
+				if matched < 0 {
+					return nil
+				}
+				applicationID = cfg.Applications[matched].ID
+			}
 		}
 		// Expired stays in the expired category after bounded exchange maintenance
 		// marks it disabled. No token_hash column enters this projection.
@@ -53,6 +82,10 @@ func (s *Store) GatewayCredentials(ctx context.Context, ws, actor int64, before,
 			var v GatewayCredentialItem
 			if e = rows.Scan(&v.ID, &v.ApplicationID, &v.Name, &v.Prefix, &v.Enabled, &v.CreatedAt, &v.ExpiresAt, &v.WorkloadBindingID, &v.WorkloadBindingRevision, &v.RevokedAt, &v.RevocationReason, &v.Status); e != nil {
 				return e
+			}
+			v.GatewayCredential = gatewayTaskCredentialResult(key, v.GatewayCredential)
+			if registeredInput {
+				v.ApplicationID = applicationID
 			}
 			out.Items = append(out.Items, v)
 		}

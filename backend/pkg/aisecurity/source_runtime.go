@@ -111,6 +111,9 @@ func sourceACLCurrent(c Config, r Request, ids []string, now time.Time) bool {
 			}
 		}
 	}
+	if (r.Kind == "model" || r.Kind == "tool") && !c.Policy.AllowsDestination(handling, now) {
+		return false
+	}
 	for _, id := range ids {
 		var doc Document
 		for _, v := range c.Documents {

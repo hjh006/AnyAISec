@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"io"
 	"mime"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
@@ -161,7 +161,7 @@ func readIdentityJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		reject(400, "Ambiguous or invalid identity JSON.")
 		return false
 	}
-	if !identityJSONKeys(json.NewDecoder(bytes.NewReader(raw))) {
+	if !uniqueJSONKeys(json.NewDecoder(bytes.NewReader(raw))) {
 		reject(400, "Case-ambiguous identity fields.")
 		return false
 	}
@@ -176,44 +176,7 @@ func readIdentityJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 // encoding/json matches struct fields without case sensitivity. Reject the
 // corresponding aliases too, including inside SCIM PATCH value objects.
-func identityJSONKeys(d *json.Decoder) bool {
-	t, e := d.Token()
-	if e != nil {
-		return false
-	}
-	delim, ok := t.(json.Delim)
-	if !ok {
-		return true
-	}
-	seen := map[string]bool{}
-	for d.More() {
-		if delim == '{' {
-			key, e := d.Token()
-			name, ok := key.(string)
-			if e != nil || !ok {
-				return false
-			}
-			fold := strings.Map(func(r rune) rune {
-				min := r
-				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-					if next < min {
-						min = next
-					}
-				}
-				return min
-			}, name)
-			if seen[fold] {
-				return false
-			}
-			seen[fold] = true
-		}
-		if !identityJSONKeys(d) {
-			return false
-		}
-	}
-	_, e = d.Token()
-	return e == nil
-}
+func uniqueJSONKeys(d *json.Decoder) bool { return dataformat.UniqueJSONKeys(d) }
 
 func (s *server) oidcClient(r *http.Request, c store.IdentitySettings) (*enterpriseidentity.Client, error) {
 	if !strings.HasPrefix(c.ClientSecretRef, "env:SCARLET_IDP_") {

@@ -21,7 +21,7 @@ func runAssessmentWorker(ctx context.Context, st *store.Store) {
 			_, err := st.RefreshDueAssessments(cycle, 25)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				log.Printf("assessment facts refresh failed: %v", err)
+				log.Print("assessment facts refresh failed")
 			}
 		}
 	}

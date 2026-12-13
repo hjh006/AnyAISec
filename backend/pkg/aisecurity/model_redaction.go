@@ -11,14 +11,42 @@ import (
 )
 
 var redactableCategories = []string{"email", "phone", "national_id", "financial_account"}
-var textFormatToken = regexp.MustCompile(`[\p{L}\p{Nd}@._+\-]+`)
+
+// The supported identifiers use ASCII. Adjacent Chinese prose and sentence
+// punctuation must not hide a match from either inspection or masking.
+var textFormatToken = regexp.MustCompile(`[A-Za-z0-9@._+\-]+`)
+
+func embeddedTextCategories(candidates []string) []string {
+	var found []string
+	for _, text := range candidates {
+		for len(text) > 0 {
+			loc := textFormatToken.FindStringIndex(text)
+			if loc == nil {
+				break
+			}
+			value := strings.TrimRight(text[loc[0]:loc[1]], ".")
+			text = text[loc[1]:]
+			if len(value) < 5 || !strings.ContainsAny(value, "@0123456789") {
+				continue
+			}
+			for _, category := range dataformat.Categories(value) {
+				if !slices.Contains(found, category) {
+					found = append(found, category)
+				}
+			}
+		}
+	}
+	return found
+}
+
+func redactionMarker(category string) string { return "[REDACTED " + category + "]" }
 
 func maskModelText(value string, categories []string) string {
 	return textFormatToken.ReplaceAllStringFunc(value, func(token string) string {
 		value := strings.TrimRight(token, ".")
 		for _, category := range categories {
 			if dataformat.Matches(category, value) {
-				return "[REDACTED " + category + "]" + token[len(value):]
+				return redactionMarker(category) + token[len(value):]
 			}
 		}
 		return token

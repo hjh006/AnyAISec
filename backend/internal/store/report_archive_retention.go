@@ -1,11 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -45,14 +47,15 @@ type ReportArchiveRetentionInput struct {
 	EvidenceID  int64      `json:"evidenceId,omitempty"`
 }
 type ReportArchiveRetentionEvent struct {
-	ID         int64          `json:"id"`
-	Action     string         `json:"action"`
-	ActorID    *int64         `json:"actorId,omitempty"`
-	Actor      string         `json:"actor"`
-	Note       string         `json:"note"`
-	EvidenceID *int64         `json:"evidenceId,omitempty"`
-	Snapshot   map[string]any `json:"snapshot"`
-	CreatedAt  time.Time      `json:"createdAt"`
+	ID             int64          `json:"id"`
+	Action         string         `json:"action"`
+	ActorID        *int64         `json:"actorId,omitempty"`
+	Actor          string         `json:"actor"`
+	Note           string         `json:"note"`
+	EvidenceID     *int64         `json:"evidenceId,omitempty"`
+	Snapshot       map[string]any `json:"snapshot"`
+	SnapshotDigest string         `json:"snapshotDigest"`
+	CreatedAt      time.Time      `json:"createdAt"`
 }
 type ReportArchiveRetentionHistory struct {
 	Items      []ReportArchiveRetentionEvent `json:"items"`
@@ -71,11 +74,14 @@ type ReportArchiveIntegrity struct {
 	Boundary              string `json:"boundary"`
 }
 
-const reportArchiveInfoSelect = `SELECT a.automation_run_id,j.id,j.source,r.run_id,r.observed_at,a.generated_at,a.status,COALESCE(a.code,''),a.summary->'counts',a.summary->'identification',a.retention_revision,a.retention_state,a.retain_until,a.legal_hold,a.hold_reason,a.retention_basis,a.retention_updated_by,a.retention_updated_at,a.retention_contributors,COALESCE(a.content_digest,''),COALESCE(a.summary_digest,''),COALESCE(a.content_bytes,0) FROM plume.automation_report_archives a JOIN plume.automation_runs r ON r.id=a.automation_run_id JOIN plume.automation_jobs j ON j.id=r.job_id`
+const reportArchiveInfoSelect = `SELECT a.automation_run_id,j.id,r.observed_at,a.generated_at,a.status,COALESCE(a.code,''),a.summary->'counts',a.summary->'identification',a.retention_revision,a.retention_state,a.retain_until,a.legal_hold,a.hold_reason,a.retention_basis,a.retention_updated_by,a.retention_updated_at,a.retention_contributors,COALESCE(a.content_digest,''),COALESCE(a.summary_digest,''),COALESCE(a.content_bytes,0) FROM plume.automation_report_archives a JOIN plume.automation_runs r ON r.id=a.automation_run_id JOIN plume.automation_jobs j ON j.id=r.job_id`
 
 func scanReportArchiveInfo(row pgx.Row) (ReportArchive, error) {
 	var a ReportArchive
-	err := row.Scan(&a.ID, &a.JobID, &a.Source, &a.RunID, &a.ObservedAt, &a.GeneratedAt, &a.Status, &a.Code, &a.Counts, &a.Identification, &a.Retention.Revision, &a.Retention.State, &a.Retention.RetainUntil, &a.Retention.LegalHold, &a.Retention.HoldReason, &a.Retention.Basis, &a.Retention.UpdatedBy, &a.Retention.UpdatedAt, &a.Retention.Contributors, &a.ContentDigest, &a.SummaryDigest, &a.ContentBytes)
+	err := row.Scan(&a.ID, &a.JobID, &a.ObservedAt, &a.GeneratedAt, &a.Status, &a.Code, &a.Counts, &a.Identification, &a.Retention.Revision, &a.Retention.State, &a.Retention.RetainUntil, &a.Retention.LegalHold, &a.Retention.HoldReason, &a.Retention.Basis, &a.Retention.UpdatedBy, &a.Retention.UpdatedAt, &a.Retention.Contributors, &a.ContentDigest, &a.SummaryDigest, &a.ContentBytes)
+	a.Source = fmt.Sprintf("采集任务 #%d", a.JobID)
+	a.RunID = fmt.Sprint(a.ID)
+	a.Retention = resultArchiveRetention(a.Retention)
 	a.IntegrityStatus = "not_available"
 	if a.Status == "ready" {
 		a.IntegrityStatus = "recorded"
@@ -129,23 +135,56 @@ func (s *Store) ListReportArchivePage(ctx context.Context, ws, actor, cursor int
 	return out, storeError(err)
 }
 
-func readArchiveRetentionEvidence(ctx context.Context, tx pgx.Tx, ws, id int64) (*GovernanceOpsEvidence, error) {
+// Retention decisions refer to the scoped evidence row. Its source, summary
+// and external identifier belong to the original evidence, not this archive.
+type archiveRetentionEvidence struct {
+	ID         int64     `json:"id"`
+	CheckID    int64     `json:"checkId"`
+	Kind       string    `json:"kind"`
+	ObservedAt time.Time `json:"observedAt"`
+	CreatedBy  int64     `json:"createdBy"`
+}
+
+func readArchiveRetentionEvidence(ctx context.Context, tx pgx.Tx, ws, id int64) (*archiveRetentionEvidence, error) {
 	if id < 1 {
 		return nil, ErrEvidenceRequired
 	}
-	var e GovernanceOpsEvidence
-	err := tx.QueryRow(ctx, `SELECT e.id,e.check_id,e.kind,e.source_system,e.source_record,e.summary,e.observed_at,e.created_by FROM plume.check_evidence e JOIN plume.checks c ON c.id=e.check_id WHERE c.workspace_id=$1 AND e.id=$2 FOR SHARE OF e,c`, ws, id).Scan(&e.ID, &e.CheckID, &e.Kind, &e.SourceSystem, &e.SourceRecord, &e.Summary, &e.ObservedAt, &e.CreatedBy)
+	var e archiveRetentionEvidence
+	err := tx.QueryRow(ctx, `SELECT e.id,e.check_id,e.kind,e.observed_at,e.created_by FROM plume.check_evidence e JOIN plume.checks c ON c.id=e.check_id WHERE c.workspace_id=$1 AND e.id=$2 FOR SHARE OF e,c`, ws, id).Scan(&e.ID, &e.CheckID, &e.Kind, &e.ObservedAt, &e.CreatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInvalid
 	}
 	if err != nil {
 		return nil, err
 	}
-	e.Provenance = "recorded_evidence"
-	b, _ := json.Marshal(e)
-	h := sha256.Sum256(b)
-	e.SnapshotDigest = hex.EncodeToString(h[:])
+	if !resultEvidenceKind(e.Kind) {
+		e.Kind = "other"
+	}
 	return &e, nil
+}
+
+const archiveBasisUnclassified = "依据未分类"
+const archiveEvidenceBoundary = "existing recorded evidence; not independently verified legal authority or external storage"
+const archiveBasisPending = "用途和保留依据尚待核定；暂不参与数量轮换。"
+
+func archiveBasisResult(basis string) string {
+	switch basis {
+	case archiveBasisPending, "法定义务", "合同约定", "调查保全", "业务需要", "保留目的已结束":
+		return basis
+	default:
+		return archiveBasisUnclassified
+	}
+}
+
+func resultArchiveRetention(ret ReportArchiveRetention) ReportArchiveRetention {
+	ret.State = resultEnum(ret.State, "review_required", "retained", "rotation_allowed")
+	ret.Basis = archiveBasisResult(ret.Basis)
+	if ret.LegalHold {
+		ret.HoldReason = archiveBasisResult(ret.HoldReason)
+	} else {
+		ret.HoldReason = ""
+	}
+	return ret
 }
 
 func (s *Store) SetReportArchiveRetention(ctx context.Context, ws, actor, id int64, in ReportArchiveRetentionInput) (ReportArchive, error) {
@@ -169,7 +208,7 @@ func (s *Store) SetReportArchiveRetention(ctx context.Context, ws, actor, id int
 			return ErrConflict
 		}
 		review := in.Action == "allow_rotation" || in.Action == "release_hold"
-		var evidence *GovernanceOpsEvidence
+		var evidence *archiveRetentionEvidence
 		if in.EvidenceID > 0 {
 			evidence, err = readArchiveRetentionEvidence(ctx, tx, ws, in.EvidenceID)
 			if err != nil {
@@ -204,7 +243,7 @@ func (s *Store) SetReportArchiveRetention(ctx context.Context, ws, actor, id int
 				return ErrConflict
 			}
 			ret.LegalHold = true
-			ret.HoldReason = in.Basis
+			ret.HoldReason = archiveBasisResult(in.Basis)
 		case "extend":
 			if in.RetainUntil == nil || !in.RetainUntil.After(now) || (ret.RetainUntil != nil && !in.RetainUntil.After(*ret.RetainUntil)) {
 				return ErrConflict
@@ -232,15 +271,15 @@ func (s *Store) SetReportArchiveRetention(ctx context.Context, ws, actor, id int
 			}
 		}
 		ret.Revision++
-		ret.Basis = in.Basis
+		ret.Basis = archiveBasisResult(in.Basis)
 		ret.UpdatedBy = &actor
 		err = tx.QueryRow(ctx, `UPDATE plume.automation_report_archives SET retention_revision=$2,retention_state=$3,retain_until=$4,legal_hold=$5,hold_reason=$6,retention_basis=$7,retention_updated_by=$8,retention_updated_at=clock_timestamp(),retention_contributors=$9 WHERE automation_run_id=$1 RETURNING retention_updated_at`, id, ret.Revision, ret.State, ret.RetainUntil, ret.LegalHold, ret.HoldReason, ret.Basis, actor, ret.Contributors).Scan(&ret.UpdatedAt)
 		if err != nil {
 			return err
 		}
 		out.Retention = ret
-		snapshot := map[string]any{"retention": ret, "contentDigest": out.ContentDigest, "summaryDigest": out.SummaryDigest, "evidence": evidence, "evidenceBoundary": "existing recorded evidence; not independently verified legal authority or external storage"}
-		_, err = tx.Exec(ctx, `INSERT INTO plume.report_archive_retention_events(workspace_id,archive_id,actor_id,action,note,evidence_id,snapshot)VALUES($1,$2,$3,$4,$5,NULLIF($6,0),$7)`, ws, id, actor, in.Action, in.Basis, in.EvidenceID, snapshot)
+		snapshot := map[string]any{"retention": ret, "contentDigest": out.ContentDigest, "summaryDigest": out.SummaryDigest, "evidence": evidence, "evidenceBoundary": archiveEvidenceBoundary}
+		_, err = tx.Exec(ctx, `INSERT INTO plume.report_archive_retention_events(workspace_id,archive_id,actor_id,action,note,evidence_id,snapshot)VALUES($1,$2,$3,$4,$5,NULLIF($6,0),$7)`, ws, id, actor, in.Action, ret.Basis, in.EvidenceID, snapshot)
 		return err
 	})
 	return out, archiveRetentionError(err)
@@ -262,16 +301,23 @@ func (s *Store) ReportArchiveRetentionHistory(ctx context.Context, ws, actor, id
 		if !exists {
 			return ErrNotFound
 		}
-		rows, err := tx.Query(ctx, `SELECT e.id,e.action,e.actor_id,COALESCE(u.username,'system'),e.note,e.evidence_id,e.snapshot,e.created_at FROM plume.report_archive_retention_events e LEFT JOIN plume.users u ON u.id=e.actor_id WHERE e.workspace_id=$1 AND e.archive_id=$2 AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT $4`, ws, id, cursor, limit+1)
+		rows, err := tx.Query(ctx, `SELECT e.id,e.action,e.actor_id,e.evidence_id,e.snapshot::text,e.created_at FROM plume.report_archive_retention_events e WHERE e.workspace_id=$1 AND e.archive_id=$2 AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT $4`, ws, id, cursor, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var e ReportArchiveRetentionEvent
-			if err = rows.Scan(&e.ID, &e.Action, &e.ActorID, &e.Actor, &e.Note, &e.EvidenceID, &e.Snapshot, &e.CreatedAt); err != nil {
+			var raw []byte
+			if err = rows.Scan(&e.ID, &e.Action, &e.ActorID, &e.EvidenceID, &raw, &e.CreatedAt); err != nil {
 				return err
 			}
+			if e.ActorID != nil {
+				e.Actor = fmt.Sprintf("成员 #%d", *e.ActorID)
+			}
+			hash := sha256.Sum256(raw)
+			e.SnapshotDigest = hex.EncodeToString(hash[:])
+			e.Snapshot, e.Note = archiveHistoryResult(e.Action, raw)
 			out.Items = append(out.Items, e)
 		}
 		if err = rows.Err(); err != nil {
@@ -305,7 +351,20 @@ func (s *Store) ReportArchiveVerifiedBytes(ctx context.Context, ws, actor, id in
 		return nil, out, ErrReportArchiveIntegrity
 	}
 	out.IntegrityStatus = "verified"
-	return []byte(report), out, nil
+	var archived ComplianceReport
+	if json.Unmarshal([]byte(report), &archived) != nil {
+		return nil, out, ErrReportArchiveIntegrity
+	}
+	// Legacy archives retain their original integrity hash. Only the verified
+	// result projection can leave this method, including for JSON downloads.
+	projected, err := json.Marshal(resultComplianceReport(archived))
+	if err != nil {
+		return nil, out, ErrReportArchiveIntegrity
+	}
+	if bytes.Equal(scenarioCanonicalJSON(projected), scenarioCanonicalJSON([]byte(report))) {
+		return []byte(report), out, nil
+	}
+	return projected, out, nil
 }
 
 func (s *Store) RecordReportArchiveExport(ctx context.Context, ws, actor, id int64, archiveDigest, format, exportDigest string, n int64) (int64, error) {

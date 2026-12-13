@@ -27,13 +27,12 @@ func (s *server) aiSecurityHistoryRoutes(mux *http.ServeMux) {
 }
 
 func aiHistoryQuery(r *http.Request) (q store.AISecurityHistoryQuery, err error) {
-	for name, values := range r.URL.Query() {
-		if len(values) != 1 || name != "before" && name != "limit" && name != "kind" && name != "outcome" && name != "status" {
-			return q, store.ErrInvalid
-		}
+	query, err := exactQuery(r, "before", "limit", "kind", "outcome", "status")
+	if err != nil {
+		return q, err
 	}
 	q.Limit, err = gatewayTaskLimit(r)
-	q.Before, q.Kind, q.Outcome, q.Status = r.URL.Query().Get("before"), r.URL.Query().Get("kind"), r.URL.Query().Get("outcome"), r.URL.Query().Get("status")
+	q.Before, q.Kind, q.Outcome, q.Status = query.Get("before"), query.Get("kind"), query.Get("outcome"), query.Get("status")
 	return q, err
 }
 

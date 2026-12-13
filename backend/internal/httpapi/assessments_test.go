@@ -100,17 +100,41 @@ func TestAssessmentHTTPWorkspaceAndWorkflowBoundaries(t *testing.T) {
 	must(err)
 	activity, err := repo.CreateActivity(ctx, ws.ID, owner.ID, store.ActivityInput{AssetID: asset.ID, Name: "Approved synthetic activity", Kind: "internal", Purpose: "Test effects"})
 	must(err)
-	input := store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: pia.ID, Title: "<script>alert(1)</script>", DueAt: time.Now().Add(time.Hour), RefreshMinutes: 5}
+	input := store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: pia.ID, DueAt: time.Now().Add(time.Hour), RefreshMinutes: 5}
 	call("POST", base, input, reviewSession, "https://console.invalid", 403)
+	badTitle := input
+	badTitle.Title = "<script>alert(1)</script>"
+	call("POST", base, badTitle, ownerSession, "https://console.invalid", 400)
 	var created store.AssessmentDetail
 	must(json.Unmarshal(call("POST", base, input, ownerSession, "https://console.invalid", 201).Body.Bytes(), &created))
 	detailPath := fmt.Sprintf("%s/%d", base, created.ID)
+	const legacyText = "historical-assessment-private@example.invalid"
+	_, err = pool.Exec(ctx, `UPDATE plume.assessments SET title=$2,review_note=$2 WHERE id=$1`, created.ID, legacyText)
+	must(err)
+	_, err = pool.Exec(ctx, `UPDATE plume.assessment_events SET note=$2 WHERE assessment_id=$1`, created.ID, legacyText)
+	must(err)
+	for _, path := range []string{base, detailPath, detailPath + "/export?format=json", detailPath + "/export?format=html"} {
+		body := call("GET", path, nil, reviewSession, "", 200).Body.String()
+		if strings.Contains(body, legacyText) || !strings.Contains(body, pia.Title) {
+			t.Errorf("historical text escaped or built-in label lost at %s", path)
+		}
+	}
+
 	call("GET", base+"/0", nil, ownerSession, "", 404)
 	call("GET", base+"?kind=not-a-kind", nil, ownerSession, "", 400)
 	call("PUT", detailPath+"/answers", store.AssessmentAnswersInput{Revision: created.Revision, Answers: []store.AssessmentAnswer{{Key: "purpose", Value: "bad", Number: new(float64)}}}, ownerSession, "https://console.invalid", 400)
+	for _, answer := range []store.AssessmentAnswer{
+		{Key: "purpose", Value: "private-identity@example.invalid"}, {Key: "applicable", Value: "yes", Note: "private-identity@example.invalid"},
+	} {
+		w := call("PUT", detailPath+"/answers", store.AssessmentAnswersInput{Revision: created.Revision, Answers: []store.AssessmentAnswer{answer}}, ownerSession, "https://console.invalid", 400)
+		if strings.Contains(w.Body.String(), "private-identity") {
+			t.Fatal("validation error echoed submitted source")
+		}
+	}
+	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: created.Revision, Action: "submit", Note: "private-identity@example.invalid"}, ownerSession, "https://console.invalid", 400)
 	html := call("GET", detailPath+"/export?format=html", nil, ownerSession, "", 200)
-	if strings.Contains(html.Body.String(), "<script>alert(1)</script>") || !strings.Contains(html.Body.String(), "&lt;script&gt;") {
-		t.Fatal("assessment export did not escape untrusted title")
+	if strings.Contains(html.Body.String(), "<script>alert(1)</script>") || strings.Contains(html.Body.String(), "&lt;script&gt;") {
+		t.Fatal("assessment exported a caller-supplied title")
 	}
 	call("GET", detailPath+"/export?format=csv", nil, ownerSession, "", 400)
 	var report store.AssessmentDetail
@@ -120,9 +144,27 @@ func TestAssessmentHTTPWorkspaceAndWorkflowBoundaries(t *testing.T) {
 	}
 	var submitted store.AssessmentDetail
 	must(json.Unmarshal(call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: created.Revision, Action: "submit"}, ownerSession, "https://console.invalid", 200).Body.Bytes(), &submitted))
-	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Self approval"}, ownerSession, "https://console.invalid", 403)
-	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Missing facts must prevent approval"}, reviewSession, "https://console.invalid", 409)
-	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "return", Note: "Please gather verified business facts"}, reviewSession, "https://console.invalid", 200)
+	// Frozen legacy bytes stay intact when either export format is requested.
+	var frozen string
+	must(pool.QueryRow(ctx, `UPDATE plume.assessments SET frozen_report=frozen_report || jsonb_build_object(
+		'basis',$2::text,'automaticApplicability',jsonb_build_object('reason',$2::text),
+		'facts',jsonb_build_array(jsonb_build_object('key',$2::text,'state','known','value',$2::text)))
+		WHERE id=$1 RETURNING frozen_report::text`, created.ID, legacyText).Scan(&frozen))
+	for _, format := range []string{"json", "html"} {
+		body := call("GET", detailPath+"/export?format="+format, nil, reviewSession, "", 200).Body.String()
+		if strings.Contains(body, legacyText) || !strings.Contains(body, pia.Title) {
+			t.Errorf("frozen export exposed historical text or lost its template (%s)", format)
+		}
+	}
+	var stored string
+	must(pool.QueryRow(ctx, `SELECT frozen_report::text FROM plume.assessments WHERE id=$1`, created.ID).Scan(&stored))
+	if stored != frozen {
+		t.Fatal("read changed frozen assessment")
+	}
+
+	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"}, ownerSession, "https://console.invalid", 403)
+	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"}, reviewSession, "https://console.invalid", 409)
+	call("POST", detailPath+"/review", store.AssessmentReviewInput{Revision: submitted.Revision, Action: "return", Note: "evidence_reviewed"}, reviewSession, "https://console.invalid", 200)
 	call("POST", detailPath+"/refresh", map[string]any{}, reviewSession, "https://console.invalid", 403)
 	call("POST", detailPath+"/refresh", map[string]any{}, ownerSession, "https://console.invalid", 200)
 	activityPath := fmt.Sprintf("/api/v1/workspaces/%s/activities/%d", slug, activity.ID)
@@ -145,14 +187,79 @@ func TestAssessmentHTTPWorkspaceAndWorkflowBoundaries(t *testing.T) {
 	}
 	call("PUT", activityPath, update, ownerSession, "https://console.invalid", 409)
 	history := call("GET", activityPath+"/history/export", nil, reviewSession, "", 200)
-	if !strings.Contains(history.Body.String(), "Changed through authorized HTTP") || !strings.Contains(history.Header().Get("Content-Disposition"), "attachment") {
-		t.Fatal("change export incomplete")
+	var exported struct {
+		Items []store.ActivityChange `json:"items"`
+	}
+	must(json.Unmarshal(history.Body.Bytes(), &exported))
+	if strings.Contains(history.Body.String(), update.Purpose) || updated.Purpose == "" ||
+		len(exported.Items) != 1 || exported.Items[0].After.Purpose != updated.Purpose ||
+		exported.Items[0].Before.Purpose != activity.Purpose || updated.Purpose == activity.Purpose ||
+		!strings.Contains(history.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatal("change export exposed the purpose or lost its before/after references")
 	}
 	call("GET", activityPath+"/history?limit=101", nil, ownerSession, "", 400)
 	var stale store.AssessmentDetail
 	must(json.Unmarshal(call("GET", detailPath, nil, ownerSession, "", 200).Body.Bytes(), &stale))
 	if !stale.Stale || !stale.ReassessmentPending {
 		t.Fatal("HTTP change did not create reassessment task")
+	}
+
+	// Full report snapshots can be large or use earlier schemas. Listing
+	// summaries must not deserialize them or force a 100-record cutoff.
+	_, err = pool.Exec(ctx, `INSERT INTO plume.assessments (
+		workspace_id,activity_id,template_revision_id,creator_id,kind,title,
+		activity_snapshot,activity_digest,facts_digest,due_at)
+		SELECT workspace_id,activity_id,template_revision_id,creator_id,kind,title,
+		       activity_snapshot,activity_digest,facts_digest,due_at
+		FROM plume.assessments CROSS JOIN generate_series(1,102) WHERE id=$1`, created.ID)
+	must(err)
+	type page struct {
+		Items      []store.Assessment `json:"items"`
+		NextCursor *int64             `json:"nextCursor"`
+		Limit      int                `json:"limit"`
+	}
+	readPage := func(query string) page {
+		var result page
+		must(json.Unmarshal(call("GET", base+query, nil, reviewSession, "", 200).Body.Bytes(), &result))
+		return result
+	}
+	foreignSlug := slug + "-pagination-foreign"
+	var foreignWS int64
+	must(pool.QueryRow(ctx, `INSERT INTO plume.workspaces(slug,name) VALUES($1,'Synthetic foreign workspace') RETURNING id`, foreignSlug).Scan(&foreignWS))
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, e := pool.Exec(c, `DELETE FROM plume.workspaces WHERE id=$1`, foreignWS)
+		if e != nil {
+			t.Error(e)
+		}
+	})
+	foreignAsset, err := repo.CreateAsset(ctx, foreignWS, "Synthetic foreign asset", "fixture", "QA")
+	must(err)
+	call("GET", fmt.Sprintf("%s?assetId=%d&limit=1", base, foreignAsset.ID), nil, ownerSession, "", 404)
+	call("GET", "/api/v1/workspaces/"+foreignSlug+"/assessments?limit=1", nil, ownerSession, "", 404)
+	scope := fmt.Sprintf("?activityId=%d&assetId=%d&kind=pia&status=draft", activity.ID, asset.ID)
+	first := readPage(scope)
+	if len(first.Items) != 100 || first.Limit != 100 || first.NextCursor == nil || *first.NextCursor != first.Items[99].ID {
+		t.Fatal("first 100 assessment summaries did not provide a continuation")
+	}
+	last := readPage(fmt.Sprintf("%s&before=%d&limit=2", scope, *first.NextCursor))
+	if len(last.Items) != 2 || last.Limit != 2 || last.NextCursor != nil || last.Items[0].ID >= *first.NextCursor || last.Items[1].ID >= last.Items[0].ID {
+		t.Fatal("assessment summaries did not finish the filtered result set in order")
+	}
+	empty := readPage(fmt.Sprintf("%s&before=%d", scope, last.Items[1].ID))
+	if len(empty.Items) != 0 || empty.NextCursor != nil {
+		t.Fatal("exhausted assessment cursor restarted the list")
+	}
+	// A valid JSON document from an older snapshot shape cannot poison the ledger.
+	_, err = pool.Exec(ctx, `UPDATE plume.assessments SET activity_snapshot='[]'::jsonb WHERE id=$1`, first.Items[0].ID)
+	must(err)
+	summary := readPage(scope + "&limit=1")
+	if len(summary.Items) != 1 || summary.Items[0].ID != first.Items[0].ID {
+		t.Fatal("summary list depended on the internal shape of the activity snapshot")
+	}
+	for _, query := range []string{"?before=0", "?before=-1", "?before=1&before=2", "?limit=0", "?limit=101", "?limit=invalid", "?limit=1&limit=2", "?activityId=&activityId=1", "?status=draft&status=approved"} {
+		call("GET", base+query, nil, ownerSession, "", 400)
 	}
 
 }

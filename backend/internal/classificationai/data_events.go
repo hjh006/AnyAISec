@@ -30,6 +30,14 @@ type EventAssessment struct {
 	Recommendations []string `json:"recommendations"`
 }
 
+// ResultOnly keeps the decision and its evidence references at the provider boundary.
+func (v EventAssessment) ResultOnly() EventAssessment {
+	return EventAssessment{
+		Summary: "基于结构化事件的风险等级建议，待人工复核。", Severity: v.Severity,
+		EvidenceIDs: v.EvidenceIDs, Uncertainties: []string{}, Recommendations: []string{},
+	}
+}
+
 func ValidateEventAssessment(v EventAssessment, facts []EventFact) bool {
 	if !boundedText(v.Summary, 600, false) || !slices.Contains([]string{"unknown", "low", "medium", "high", "critical"}, v.Severity) || len(v.EvidenceIDs) == 0 || len(v.EvidenceIDs) > len(facts) || len(v.Uncertainties) > 8 || len(v.Recommendations) > 8 {
 		return false
@@ -93,5 +101,5 @@ func (m *Manager) AssessEvents(ctx context.Context, profile Profile, facts []Eve
 	if decoder.Decode(&out) != nil || decoder.Decode(new(any)) != io.EOF || !ValidateEventAssessment(out, facts) || profile.APIKey != "" && strings.Contains(text, profile.APIKey) {
 		return EventAssessment{}, ErrResponse
 	}
-	return out, nil
+	return out.ResultOnly(), nil
 }

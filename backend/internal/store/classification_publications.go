@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -41,8 +42,21 @@ type ClassificationPublication struct {
 	Items          []ClassificationWorkbenchItem `json:"items,omitempty"`
 }
 
-const classificationPublicationColumns = `p.id,p.title,p.note,p.status,p.created_by,creator.username,p.created_at,p.reviewed_by,COALESCE(reviewer.username,''),p.reviewed_at,p.review_note,p.snapshot_digest,(SELECT count(*) FROM plume.classification_publication_items i WHERE i.publication_id=p.id)`
-const classificationPublicationFrom = ` FROM plume.classification_publications p JOIN plume.users creator ON creator.id=p.created_by LEFT JOIN plume.users reviewer ON reviewer.id=p.reviewed_by `
+const classificationPublicationColumns = `p.id,'分类分级结果','',p.status,p.created_by,'成员 #' || p.created_by::text,p.created_at,
+    p.reviewed_by,COALESCE('成员 #' || p.reviewed_by::text,''),p.reviewed_at,
+    CASE WHEN p.reviewed_by IS NULL THEN '' ELSE p.status END,p.snapshot_digest,(SELECT count(*) FROM plume.classification_publication_items i WHERE i.publication_id=p.id)`
+const classificationPublicationFrom = ` FROM plume.classification_publications p `
+
+func publicationResult(item ClassificationWorkbenchItem) ClassificationWorkbenchItem {
+	a := item.Asset
+	item.Asset = Asset{ID: a.ID, Name: fmt.Sprintf("资产 #%d", a.ID), Category: a.Category, BusinessLevel: a.BusinessLevel, StatutoryCategory: a.StatutoryCategory}
+	item.Candidates = []ClassificationCandidate{}
+	item.Automatic = resultClassification(item.Automatic)
+	if c := item.Catalog; c != nil {
+		item.Catalog = &ClassificationCatalogReference{Kind: resultEnum(c.Kind, "business", "application", "database", "table", "field", "file"), Current: c.Current, SourceID: c.SourceID, RunID: c.RunID, ObservedAt: c.ObservedAt}
+	}
+	return item
+}
 
 func scanClassificationPublication(row pgx.Row) (ClassificationPublication, error) {
 	var p ClassificationPublication
@@ -62,7 +76,16 @@ func readClassificationPublication(ctx context.Context, tx pgx.Tx, ws, id int64)
 	p.Items, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationWorkbenchItem, error) {
 		var item ClassificationWorkbenchItem
 		e := row.Scan(&item)
-		return item, e
+		if e != nil {
+			return item, e
+		}
+		var version struct {
+			Version int `json:"projectionVersion"`
+		}
+		if json.Unmarshal(item.Facts, &version) != nil || version.Version != 2 {
+			item.Facts = json.RawMessage("null")
+		}
+		return publicationResult(item), nil
 	})
 	return p, e
 }
@@ -187,6 +210,7 @@ func (s *Store) CreateClassificationPublication(ctx context.Context, ws, actor i
 			if items[i].StandardDefinition == nil {
 				return ErrConflict
 			}
+			items[i] = publicationResult(items[i])
 			if e = tx.QueryRow(ctx, `SELECT actor_id FROM plume.asset_classification_history WHERE workspace_id=$1 AND asset_id=$2 AND revision=$3 AND origin='manual'`, ws, item.Asset.ID, item.Revision).Scan(&actors[i]); e != nil {
 				return e
 			}
@@ -197,7 +221,7 @@ func (s *Store) CreateClassificationPublication(ctx context.Context, ws, actor i
 		}
 		digest := sha256.Sum256(encoded)
 		var id int64
-		if e = tx.QueryRow(ctx, `INSERT INTO plume.classification_publications(workspace_id,title,note,created_by,snapshot_digest) VALUES($1,$2,$3,$4,$5) RETURNING id`, ws, input.Title, input.Note, actor, hex.EncodeToString(digest[:])).Scan(&id); e != nil {
+		if e = tx.QueryRow(ctx, `INSERT INTO plume.classification_publications(workspace_id,title,note,created_by,snapshot_digest) VALUES($1,$2,$3,$4,$5) RETURNING id`, ws, "分类分级结果", "", actor, hex.EncodeToString(digest[:])).Scan(&id); e != nil {
 			return e
 		}
 		for i, item := range items {
@@ -290,7 +314,7 @@ func (s *Store) ReviewClassificationPublication(ctx context.Context, ws, actor, 
 		} else {
 			status = "rejected"
 		}
-		if _, e = tx.Exec(ctx, `UPDATE plume.classification_publications SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5 WHERE workspace_id=$1 AND id=$2`, ws, id, status, actor, input.Note); e != nil {
+		if _, e = tx.Exec(ctx, `UPDATE plume.classification_publications SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5 WHERE workspace_id=$1 AND id=$2`, ws, id, status, actor, status); e != nil {
 			return e
 		}
 		result, e = readClassificationPublication(ctx, tx, ws, id)

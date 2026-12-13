@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/hjh006/scarlet-plume/backend/internal/endpointguard"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
@@ -103,11 +104,33 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 	other.DeviceRef = strings.Repeat("b", 64)
 	call("POST", endpointHeartbeatPath, "", token, other, 409)
 	base := "/api/v1/workspaces/" + slug + "/endpoint"
+	for _, query := range []string{"sourceId=", "sourceId=0", "sourceId=1&sourceId=2", "channel=usb&channel=print",
+		"scope=native_control&scope=controlled_operations", "scope=unknown", "channel=", "scope=", "other=1"} {
+		call("GET", base+"/policies?"+query, ownerCookie, "", nil, 400)
+	}
+	list := func(query string) []store.EndpointPolicy {
+		t.Helper()
+		var page struct {
+			Items []store.EndpointPolicy `json:"items"`
+		}
+		decode(call("GET", base+"/policies?"+query, reviewCookie, "", nil, 200), &page)
+		if page.Items == nil {
+			t.Fatal("endpoint policies must return a JSON array")
+		}
+		return page.Items
+	}
 	var frozenExports []int64
 	for index, channel := range []string{"usb", "print", "clipboard"} {
 		in := store.EndpointPolicyInput{SourceID: source.ID, DeviceRef: device, Channel: channel, Scope: "controlled_operations", Mode: "block_sensitive", Categories: []string{"email"}, Reason: "Synthetic channel acceptance <script>unsafe</script>", DurationMinutes: 60}
 		var p store.EndpointPolicy
 		decode(call("POST", base+"/policies", ownerCookie, "", in, 201), &p)
+		family := fmt.Sprintf("sourceId=%d&channel=%s&scope=", source.ID, channel)
+		if rows := list(family + in.Scope); len(rows) != 1 || rows[0].ID != p.ID || !rows[0].CanReview || rows[0].LatestReceipt != nil {
+			t.Fatal("missing scoped policy or incorrect review state")
+		}
+		if rows := list(family + "native_control"); len(rows) != 0 {
+			t.Fatal("policy from a different scope leaked into revision lookup")
+		}
 		path := fmt.Sprintf("%s/policies/%d", base, p.ID)
 		call("POST", path+"/approve", ownerCookie, "", map[string]any{"revision": p.Revision}, 403)
 		decode(call("POST", path+"/approve", reviewCookie, "", map[string]any{"revision": p.Revision}, 200), &p)
@@ -119,6 +142,16 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		receipt := store.EndpointReceiptInput{ReceiptRef: fmt.Sprintf("%064x", index+1), DeviceRef: device, PolicyID: p.ID, PolicyRevision: p.Revision, PolicyDigest: p.Digest, Channel: channel, Scope: p.Scope, Executor: p.Executor, Status: "applied", Code: "policy_loaded", ObservedAt: time.Now().UTC()}
 		call("POST", endpointReceiptsPath, "", token, receipt, 201)
 		call("POST", endpointReceiptsPath, "", token, receipt, 200)
+		rows := list("")
+		if len(rows) != index+1 || rows[0].ID != p.ID {
+			t.Fatal("unfiltered endpoint policy order changed")
+		}
+		for _, row := range rows {
+			if row.CanReview || !row.Current || row.LatestReceipt == nil || row.LatestReceipt.PolicyID != row.ID ||
+				row.DeploymentState != row.LatestReceipt.Status || row.Reason != "endpoint_policy_request" {
+				t.Fatal("policy list lost receipt, crossed revisions or exposed input text")
+			}
+		}
 		wrong := receipt
 		wrong.ReceiptRef = strings.Repeat("f", 64)
 		wrong.PolicyDigest = strings.Repeat("f", 64)
@@ -126,7 +159,7 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		operationRef := fmt.Sprintf("%064x", index+101)
 		nativeCalls := 0
 		audit := func(fact datasafety.Context) error {
-			event := store.SecurityEventInput{DataContext: &fact, EventID: fmt.Sprintf("endpoint-http-%d-%s", p.ID, fact.Endpoint.Stage), ObservedAt: time.Now().UTC(), Outcome: "observed", Category: "data_leak", Rule: "endpoint:blocked", Severity: "high", Count: 1, WindowSeconds: 1}
+			event := store.SecurityEventInput{DataContext: &fact, EventID: "endpoint:" + operationRef, ObservedAt: time.Now().UTC(), Outcome: "observed", Category: "data_leak", Rule: "endpoint:blocked", Severity: "high", Count: 1, WindowSeconds: 1}
 			call("POST", securityEventsPath, "", token, event, 200)
 			return nil
 		}
@@ -140,11 +173,39 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		forged.Endpoint = &evidence
 		forged.Enforcement = "allowed"
 		forged.Endpoint.Stage = "completed"
-		call("POST", securityEventsPath, "", token, store.SecurityEventInput{DataContext: &forged, EventID: fmt.Sprintf("forged-%d", p.ID), ObservedAt: time.Now().UTC(), Outcome: "activity", Category: "data_leak", Rule: "endpoint:activity", Severity: "low", Count: 1, WindowSeconds: 1}, 400)
+		call("POST", securityEventsPath, "", token, store.SecurityEventInput{DataContext: &forged, EventID: fmt.Sprintf("endpoint:%064x", p.ID+1000), ObservedAt: time.Now().UTC(), Outcome: "activity", Category: "data_leak", Rule: "endpoint:activity", Severity: "low", Count: 1, WindowSeconds: 1}, 400)
 		var exported store.EndpointEvidenceExport
 		decode(call("POST", path+"/exports", ownerCookie, "", map[string]any{}, 201), &exported)
 		if len(exported.Snapshot.Events) != 1 || len(exported.Snapshot.Receipts) != 1 || exported.SnapshotDigest == "" {
 			t.Fatal("frozen proof missing source events or receipts")
+		}
+		var rawStored bool
+		must(pool.QueryRow(ctx, `SELECT (p.body::text || d.heartbeat::text || r.snapshot::text || x.snapshot::text)
+			~ 'Synthetic channel acceptance|synthetic protocol fixture|synthetic-endpoint-v1'
+			FROM plume.endpoint_channel_policies p JOIN plume.endpoint_devices d ON d.source_id=p.source_id
+			JOIN plume.endpoint_channel_receipts r ON r.policy_id=p.id JOIN plume.endpoint_channel_exports x ON x.policy_id=p.id
+			WHERE p.id=$1 AND x.id=$2`, p.ID, exported.ID).Scan(&rawStored))
+		if rawStored || p.Reason == in.Reason || p.Digest != exported.Snapshot.Policy.Digest {
+			t.Fatal("raw policy/device detail persisted or approved digest changed")
+		}
+		if index == 0 {
+			const marker = "old-private-endpoint-rule"
+			legacy := exported.Snapshot
+			legacy.Events[0].Rule, legacy.Events[0].EventID = marker, marker
+			legacy.Events[0].Source = marker
+			legacy.Policy.Reason, legacy.Policy.DecisionNote, legacy.Policy.Capability.Reason = marker, marker, marker
+			legacy.Policy.SourceName, legacy.Policy.Creator, legacy.Policy.Approver = marker, marker, marker
+			legacy.Device.SourceName, legacy.Device.AgentVersion, legacy.Device.Capabilities[0].Reason = marker, marker, marker
+			originalDigest := classificationml.Digest(legacy)
+			var oldID int64
+			must(pool.QueryRow(ctx, `INSERT INTO plume.endpoint_channel_exports(workspace_id,policy_id,actor_id,actor,snapshot,snapshot_digest)VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, ws.ID, p.ID, owner.ID, exported.Actor, legacy, originalDigest).Scan(&oldID))
+			oldPath := fmt.Sprintf("%s/exports/%d/export?format=", base, oldID)
+			var view store.EndpointEvidenceExport
+			jsonBody := call("GET", oldPath+"json", ownerCookie, "", nil, 200)
+			decode(jsonBody, &view)
+			if strings.Contains(jsonBody.Body.String(), marker) || strings.Contains(call("GET", oldPath+"html", ownerCookie, "", nil, 200).Body.String(), marker) || view.SnapshotDigest != originalDigest || view.ProjectedSnapshotDigest != classificationml.Digest(view.Snapshot) || view.ProjectedSnapshotDigest == originalDigest {
+				t.Fatal("historical endpoint export leaked labels or lost snapshot integrity references")
+			}
 		}
 		frozenExports = append(frozenExports, exported.ID)
 		html := call("GET", fmt.Sprintf("%s/exports/%d/export?format=html", base, exported.ID), ownerCookie, "", nil, 200).Body.String()

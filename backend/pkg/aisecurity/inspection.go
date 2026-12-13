@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 )
 
 // InspectionPolicy opts into versioned, bounded classification. A classification
@@ -28,12 +30,6 @@ type compiledInspectionRule struct {
 	pattern  *regexp.Regexp
 }
 
-var credentialShapes = []*regexp.Regexp{
-	regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----`),
-	regexp.MustCompile(`(?i)\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+[a-z0-9+/_.=-]{8,}`),
-	regexp.MustCompile(`(?i)\b(?:api[_-]?key|client[_-]?secret|access[_-]?token)["']?\s*[:=]\s*["']?[a-z0-9+/_.=-]{12,}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
-}
 var cnBusinessShape = regexp.MustCompile(`[0-9A-HJ-NPQRTUWXY]{18}`)
 
 func compileInspection(p *InspectionPolicy) ([]compiledInspectionRule, error) {
@@ -73,13 +69,8 @@ func inspectAdditional(candidates []string, p *InspectionPolicy) ([]string, stri
 				found = append(found, r.category)
 			}
 		}
-		if slices.Contains(p.BuiltinPacks, "credential-v1") {
-			for _, re := range credentialShapes {
-				if re.MatchString(text) {
-					found = append(found, "credential")
-					break
-				}
-			}
+		if slices.Contains(p.BuiltinPacks, "credential-v1") && dataformat.ContainsCredential(text) {
+			found = append(found, "credential")
 		}
 		if slices.Contains(p.BuiltinPacks, "cn-business-v1") {
 			// GB 32100-2015's base-31 checksum checks syntax, not registry status.

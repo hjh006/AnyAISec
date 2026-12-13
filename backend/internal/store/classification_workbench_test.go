@@ -129,7 +129,7 @@ func TestClassificationWorkbenchReviewPublicationAndTaxonomy(t *testing.T) {
 	want(pool.QueryRow(ctx, `INSERT INTO plume.discovery_runs(workspace_id,source_id,source_revision,run_ref,mode,status,observed_at,payload_digest) VALUES($1,$2,1,'first','collect','success',clock_timestamp(),'fixture') RETURNING id`, ws.ID, source.ID).Scan(&run1), nil)
 	_, e = pool.Exec(ctx, `UPDATE plume.discovery_sources SET latest_run_id=$2 WHERE id=$1`, source.ID, run1)
 	want(e, nil)
-	_, e = pool.Exec(ctx, `INSERT INTO plume.catalog_entries(workspace_id,asset_id,kind,source,source_ref,source_id,run_id,source_revision,system,database_name,table_name,metadata) VALUES($1,$2,'table','warehouse','accounts',$3,$4,1,'Finance','fixture','accounts','{"comment":"same facts"}')`, ws.ID, b.ID, source.ID, run1)
+	_, e = pool.Exec(ctx, `INSERT INTO plume.catalog_entries(workspace_id,asset_id,kind,source,source_ref,source_id,run_id,source_revision,system,database_name,table_name,metadata) VALUES($1,$2,'table','warehouse','accounts',$3,$4,1,'Finance','fixture','accounts','{"scannedRows":1}')`, ws.ID, b.ID, source.ID, run1)
 	want(e, nil)
 	baselineRules, _ := json.Marshal(collector.BuiltinDiscoveryRules())
 	_, e = pool.Exec(ctx, `INSERT INTO plume.catalog_classification_assessments(workspace_id,source_id,source_revision,run_id,asset_id,classification_revision,fact_digest,assessment) VALUES($1,$2,1,$3,$4,1,'fixture',jsonb_build_object('appliedRules',$5::jsonb))`, ws.ID, source.ID, run1, b.ID, baselineRules)
@@ -139,7 +139,7 @@ func TestClassificationWorkbenchReviewPublicationAndTaxonomy(t *testing.T) {
 	want(e, store.ErrForbidden)
 	publication, e := repo.CreateClassificationPublication(ctx, ws.ID, owner.ID, req)
 	want(e, nil)
-	if publication.Status != "submitted" || len(publication.Items) != 2 || publication.Creator != names[0] || publication.SnapshotDigest == "" || publication.Items[0].StandardDefinition == nil {
+	if publication.Status != "submitted" || len(publication.Items) != 2 || publication.Creator != fmt.Sprintf("成员 #%d", owner.ID) || publication.SnapshotDigest == "" || publication.Items[0].StandardDefinition == nil {
 		t.Fatalf("bad submission %+v", publication)
 	}
 	frozen, _ := json.Marshal(publication.Items)
@@ -151,7 +151,7 @@ func TestClassificationWorkbenchReviewPublicationAndTaxonomy(t *testing.T) {
 	want(e, store.ErrNotFound)
 	published, e := repo.ReviewClassificationPublication(ctx, ws.ID, reviewer, publication.ID, store.ClassificationPublicationReviewInput{Action: "publish", Note: "Independent review"})
 	want(e, nil)
-	if published.Status != "published" || published.Reviewer != names[2] || published.ReviewedAt == nil {
+	if published.Status != "published" || published.Reviewer != fmt.Sprintf("成员 #%d", reviewer) || published.ReviewedAt == nil {
 		t.Fatalf("bad independent publication %+v", published)
 	}
 	_, e = repo.ReviewClassificationPublication(ctx, ws.ID, reviewer, publication.ID, store.ClassificationPublicationReviewInput{Action: "publish"})
@@ -176,7 +176,7 @@ func TestClassificationWorkbenchReviewPublicationAndTaxonomy(t *testing.T) {
 	}
 	factSubmission, e := repo.CreateClassificationPublication(ctx, ws.ID, owner.ID, req)
 	want(e, nil)
-	_, e = pool.Exec(ctx, `UPDATE plume.catalog_entries SET metadata='{"comment":"changed source facts"}' WHERE workspace_id=$1 AND asset_id=$2`, ws.ID, b.ID)
+	_, e = pool.Exec(ctx, `UPDATE plume.catalog_entries SET metadata='{"scannedRows":2}' WHERE workspace_id=$1 AND asset_id=$2`, ws.ID, b.ID)
 	want(e, nil)
 	page, e = repo.ClassificationWorkbench(ctx, ws.ID, viewer, store.ClassificationWorkbenchFilter{Status: "changed"})
 	want(e, nil)
@@ -187,7 +187,7 @@ func TestClassificationWorkbenchReviewPublicationAndTaxonomy(t *testing.T) {
 	want(e, store.ErrConflict)
 	_, e = repo.ReviewClassificationPublication(ctx, ws.ID, reviewer, factSubmission.ID, store.ClassificationPublicationReviewInput{Action: "reject"})
 	want(e, nil)
-	_, e = pool.Exec(ctx, `UPDATE plume.catalog_entries SET metadata='{"comment":"same facts"}' WHERE workspace_id=$1 AND asset_id=$2`, ws.ID, b.ID)
+	_, e = pool.Exec(ctx, `UPDATE plume.catalog_entries SET metadata='{"scannedRows":1}' WHERE workspace_id=$1 AND asset_id=$2`, ws.ID, b.ID)
 	want(e, nil)
 	// Authorization and freshness are rechecked even for first submissions.
 	assertSourceBlocked := func() {

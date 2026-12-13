@@ -167,8 +167,8 @@ func TestAssetClassificationCandidatesAndHistory(t *testing.T) {
 	detail, err := repo.GetAssetClassification(ctx, workspace.ID, reviewer.ID, legacy.ID)
 	want(err, nil)
 	if detail.Revision != 1 || detail.Asset.StatutoryCategory != "important" || len(detail.History) != 1 ||
-		detail.History[0].Actor != ownerName || detail.History[0].PreviousStatutoryCategory != "general" ||
-		detail.History[0].PreviousBasis != "Imported determination" || detail.History[0].Basis != "Manually reviewed fixture scope" {
+		detail.History[0].Actor != fmt.Sprintf("成员 #%d", owner.ID) || detail.History[0].PreviousStatutoryCategory != "general" ||
+		detail.History[0].PreviousBasis != "" || detail.History[0].Basis != "人工确认分类分级" {
 		t.Fatalf("unexpected persisted classification history: %+v", detail)
 	}
 	input.Revision, input.StatutoryCategory, input.Basis = 1, "core", "Approved replacement determination"

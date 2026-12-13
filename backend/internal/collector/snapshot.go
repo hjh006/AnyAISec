@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"net"
 	"slices"
 	"strings"
@@ -31,11 +32,34 @@ type snapshot struct {
 }
 
 func ValidSource(source string) bool {
-	return validText(source, 80) && source == strings.TrimSpace(source)
+	return validText(source, 80) && source == strings.TrimSpace(source) && !dataformat.SensitiveLabel(source)
 }
 
 // EncodeSnapshot validates the complete snapshot before it can be written to stdout.
 func EncodeSnapshot(provider, source string, assets []Asset) ([]byte, error) {
+	return encodeSnapshot(1, provider, source, assets)
+}
+
+// EncodeAssetResults emits stable, source-scoped handles. Job-bound sources
+// are preconfigured by the workspace; manual imports use an opaque source too.
+func EncodeAssetResults(provider, source string, assets []Asset, key []byte, boundSource bool) ([]byte, error) {
+	if len(key) != 32 || !ValidSource(source) || len(assets) > maxAssets {
+		return nil, errors.New("目录范围或引用密钥无效")
+	}
+	rows := make([]Asset, 0, len(assets))
+	for _, row := range assets {
+		if !validText(row.SourceRef, 500) || !validText(row.Name, 300) {
+			return nil, errors.New("目录资产无效")
+		}
+		ref := CatalogAlias(key, "asset", provider, source, row.SourceRef)
+		rows = append(rows, Asset{SourceRef: ref, Name: ref})
+	}
+	if !boundSource {
+		source = CatalogAlias(key, "source", provider, source)
+	}
+	return encodeSnapshot(2, provider, source, rows)
+}
+func encodeSnapshot(version int, provider, source string, assets []Asset) ([]byte, error) {
 	if provider != "postgresql" && provider != "openmetadata" {
 		return nil, errors.New("不支持的采集来源")
 	}
@@ -57,7 +81,7 @@ func EncodeSnapshot(provider, source string, assets []Asset) ([]byte, error) {
 		}
 	}
 
-	result := snapshot{Version: 1, Provider: provider, Source: source, Assets: rows}
+	result := snapshot{Version: version, Provider: provider, Source: source, Assets: rows}
 	content, err := json.Marshal(result)
 	if err != nil {
 		return nil, errors.New("无法生成资产快照")

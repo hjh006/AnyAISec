@@ -59,8 +59,8 @@ func (s *Store) ActionAudit(ctx context.Context, workspaceID int64, hours int) (
 			SELECT revoked_at, revoked_by, 'runtime.source_revoked', 'runtime_source', id, id, false
 			FROM plume.runtime_security_sources WHERE workspace_id = $1 AND revoked_at >= $2 AND revoked_by IS NOT NULL
 		)
-		SELECT a.at, u.username, a.action, a.target_type, a.target_id, a.automated
-		FROM actions a JOIN plume.users u ON u.id = a.actor_id
+		SELECT a.at, '成员 #'||a.actor_id::text, a.action, a.target_type, a.target_id, a.automated
+		FROM actions a
 		ORDER BY a.at DESC, a.action, a.id DESC LIMIT $3
 	`, workspaceID, cutoff, actionAuditLimit+1)
 	if err != nil {

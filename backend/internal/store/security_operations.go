@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,14 +19,17 @@ import (
 )
 
 var operationsKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+var operationsEventCategories = []string{"api", "data_leak", "access", "config", "malware", "backup", "key", "custom"}
+var operationsEventSeverities = []string{"low", "medium", "high", "critical"}
 
 const operationsSourceFields = `id,name,kind,owner_team,scope,created_at,last_seen,revoked_at`
+const operationsSourceResultFields = operationsSourceFields + `,CASE WHEN kind='security_events' AND revoked_at IS NULL THEN require_activity END`
 const maxActiveOperationsSources = 50
 const OperationsSourceBatchLimit = 20
 
 func scanOperationsSource(row pgx.Row) (OperationsSource, error) {
 	var source OperationsSource
-	err := row.Scan(&source.ID, &source.Name, &source.Kind, &source.OwnerTeam, &source.Scope, &source.CreatedAt, &source.LastSeen, &source.RevokedAt)
+	err := row.Scan(&source.ID, &source.Name, &source.Kind, &source.OwnerTeam, &source.Scope, &source.CreatedAt, &source.LastSeen, &source.RevokedAt, &source.RequireActivity)
 	return source, storeError(err)
 }
 
@@ -35,7 +39,8 @@ func (s *Store) ListOperationsSources(ctx context.Context, workspaceID, actorID 
 		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT "+operationsSourceFields+" FROM plume.operations_sources WHERE workspace_id=$1 ORDER BY id DESC LIMIT 100", workspaceID)
+		// Keep all active sources visible even after many credential rotations.
+		rows, err := tx.Query(ctx, "SELECT "+operationsSourceResultFields+" FROM plume.operations_sources WHERE workspace_id=$1 ORDER BY (revoked_at IS NULL) DESC, id DESC LIMIT 100", workspaceID)
 		if err != nil {
 			return err
 		}
@@ -65,7 +70,7 @@ func (s *Store) CreateOperationsSource(ctx context.Context, workspaceID, actorID
 			if input.JobID < 1 {
 				return ErrInvalid
 			}
-			err := tx.QueryRow(ctx, `SELECT j.id,j.source,p.host,p.port,p.database_name,p.schemas FROM plume.automation_jobs j JOIN plume.managed_postgres_jobs p ON p.job_id=j.id WHERE j.workspace_id=$1 AND j.id=$2 AND j.revoked_at IS NULL`, workspaceID, input.JobID).Scan(&scope.JobID, &scope.Source, &scope.Host, &scope.Port, &scope.Database, &scope.Schemas)
+			err := tx.QueryRow(ctx, `SELECT j.id,j.source,p.host,p.port,p.database_name,p.schemas FROM plume.automation_jobs j JOIN plume.managed_postgres_jobs p ON p.job_id=j.id WHERE j.workspace_id=$1 AND j.id=$2 AND j.revoked_at IS NULL FOR SHARE OF j,p`, workspaceID, input.JobID).Scan(&scope.JobID, &scope.Source, &scope.Host, &scope.Port, &scope.Database, &scope.Schemas)
 			if err != nil {
 				return storeError(err)
 			}
@@ -114,7 +119,7 @@ func (s *Store) CreateSecurityEventSources(ctx context.Context, workspaceID, act
 }
 
 func validOperationsSourceCredentials(input OperationsSourceInput, digest string) bool {
-	return validCheckText(input.Name, 80) && validCheckText(input.OwnerTeam, 80) && digestPattern.MatchString(digest)
+	return validCheckText(input.Name, 80) && validCheckText(input.OwnerTeam, 80) && digestPattern.MatchString(digest) && !dataformat.SensitiveLabel(input.Name, input.OwnerTeam)
 }
 
 func authorizeOperationsSourceCreation(ctx context.Context, tx pgx.Tx, workspaceID, actorID int64, count int) error {
@@ -140,7 +145,7 @@ func authorizeOperationsSourceCreation(ctx context.Context, tx pgx.Tx, workspace
 }
 
 func insertOperationsSource(ctx context.Context, tx pgx.Tx, workspaceID, actorID int64, input OperationsSourceInput, scope OperationsScope, digest string) (OperationsSource, error) {
-	return scanOperationsSource(tx.QueryRow(ctx, `INSERT INTO plume.operations_sources(workspace_id,actor_id,name,kind,owner_team,scope,token_digest) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+operationsSourceFields, workspaceID, actorID, input.Name, input.Kind, input.OwnerTeam, scope, digest))
+	return scanOperationsSource(tx.QueryRow(ctx, `INSERT INTO plume.operations_sources(workspace_id,actor_id,name,kind,owner_team,scope,token_digest) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+operationsSourceResultFields, workspaceID, actorID, input.Name, input.Kind, input.OwnerTeam, scope, digest))
 }
 
 func (s *Store) RevokeOperationsSource(ctx context.Context, workspaceID, actorID, id int64) error {
@@ -201,6 +206,10 @@ func (s *Store) AuthorizeOperationsSource(ctx context.Context, kind, digest stri
 }
 
 func validSecurityEvent(input *SecurityEventInput) bool {
+	return validSecurityEventAt(input, time.Now())
+}
+
+func validSecurityEventAt(input *SecurityEventInput, now time.Time) bool {
 	if input.DataContext != nil && input.DataContext.Validate() != nil {
 		return false
 	}
@@ -211,7 +220,7 @@ func validSecurityEvent(input *SecurityEventInput) bool {
 		input.Outcome = "observed"
 	}
 	input.ObservedAt = input.ObservedAt.UTC().Truncate(time.Microsecond)
-	if !operationsKey.MatchString(input.EventID) || !operationsKey.MatchString(input.Rule) || !slices.Contains([]string{"observed", "cleared", "activity"}, input.Outcome) || !slices.Contains([]string{"api", "data_leak", "access", "config", "malware", "backup", "key", "custom"}, input.Category) || !slices.Contains([]string{"low", "medium", "high", "critical"}, input.Severity) || input.Count < 0 || input.Count > 1000000000 || input.WindowSeconds < 1 || input.WindowSeconds > 86400 || input.ObservedAt.Before(time.Now().Add(-7*24*time.Hour)) || input.ObservedAt.After(time.Now().Add(5*time.Minute)) {
+	if !operationsKey.MatchString(input.EventID) || !operationsKey.MatchString(input.Rule) || !slices.Contains([]string{"observed", "cleared", "activity"}, input.Outcome) || !slices.Contains(operationsEventCategories, input.Category) || !slices.Contains(operationsEventSeverities, input.Severity) || input.Count < 0 || input.Count > 1000000000 || input.WindowSeconds < 1 || input.WindowSeconds > 86400 || input.ObservedAt.Before(now.Add(-7*24*time.Hour)) || input.ObservedAt.After(now.Add(5*time.Minute)) {
 		return false
 	}
 	if input.Outcome == "activity" && (input.DataContext == nil || !slices.Contains([]string{"observed", "allowed"}, input.DataContext.Enforcement) || input.Count <= 0) {
@@ -234,6 +243,14 @@ func validSecurityEvent(input *SecurityEventInput) bool {
 }
 
 func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, input SecurityEventInput) (OperationsSecurityEvent, bool, error) {
+	return receiveSecurityEvent(ctx, s.pool, tokenDigest, input, false)
+}
+
+// An integrity mismatch and its review evidence must commit together.
+// A pgx transaction supplies a savepoint for the same event workflow.
+func receiveSecurityEvent(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, tokenDigest string, input SecurityEventInput, repeatedMismatch bool) (OperationsSecurityEvent, bool, error) {
 	if !validSecurityEvent(&input) {
 		return OperationsSecurityEvent{}, false, ErrInvalid
 	}
@@ -249,7 +266,7 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 	scopeKey := hex.EncodeToString(scopeSum[:])
 	var result OperationsSecurityEvent
 	var replayed bool
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		source, workspaceID, actorID, err := operationsSourceActor(ctx, tx, "security_events", tokenDigest)
 		if err != nil {
 			return err
@@ -263,7 +280,7 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 			}
 			replayed = true
 			result.AssetID = replayAssetID
-			result.SourceID, result.Source = source.ID, source.Name
+			result.SourceID, result.Source = source.ID, operationsSourceLabel(source.ID)
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -283,7 +300,15 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 			}
 		} else {
 			ref := fmt.Sprint(source.ID)
-			err = tx.QueryRow(ctx, `INSERT INTO plume.assets(workspace_id,name,system,owner_team,source_provider,source,source_ref) VALUES($1,$2,'安全事件来源',$3,'security-events',$4,$5) ON CONFLICT(workspace_id,source_provider,source,source_ref) DO UPDATE SET name=plume.assets.name RETURNING id`, workspaceID, "安全信号 · "+source.Name, source.OwnerTeam, source.Name, ref).Scan(&assetID)
+			// Source authorization holds the source row lock. Reuse the prior
+			// numeric source binding even if its legacy provider label differed.
+			err = tx.QueryRow(ctx, `WITH existing AS (
+				SELECT id FROM plume.assets WHERE workspace_id=$1 AND source_provider='security-events' AND source_ref=$4 ORDER BY id LIMIT 1
+			), created AS (
+				INSERT INTO plume.assets(workspace_id,name,system,owner_team,source_provider,source,source_ref)
+				SELECT $1, '安全信号 · ' || $2::text, '安全事件来源', $3, 'security-events', $2, $4 WHERE NOT EXISTS(SELECT 1 FROM existing)
+				RETURNING id
+			) SELECT id FROM existing UNION ALL SELECT id FROM created`, workspaceID, operationsSourceLabel(source.ID), checkOwnerResult(source.OwnerTeam), ref).Scan(&assetID)
 			if err != nil {
 				return err
 			}
@@ -298,6 +323,18 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 			}
 			if checkID > 0 {
 				if err := tx.QueryRow(ctx, `SELECT max(observed_at) FROM plume.operations_security_events WHERE check_id=$1 AND metadata->>'outcome'='observed'`, checkID).Scan(&latestPositive); err != nil {
+					return err
+				}
+			}
+			// Coalesce unchanged local checks only while no one has acted on the
+			// finding. After remediation, a retest or a submission the mismatch
+			// is new evidence, even when the previous file check also failed.
+			if repeatedMismatch && (status == "draft" || status == "needs_work") {
+				var changed bool
+				err = tx.QueryRow(ctx, `SELECT EXISTS(
+ SELECT 1 FROM plume.check_evidence WHERE check_id=$1 AND kind IN ('remediation','retest')
+ AND observed_at>$2 AND observed_at<=$3)`, checkID, latestPositive, input.ObservedAt).Scan(&changed)
+				if err != nil || !changed {
 					return err
 				}
 			}
@@ -317,7 +354,7 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 				newCycle = input.ObservedAt.After(reviewed) && (latestClear == nil || input.ObservedAt.After(*latestClear))
 			}
 			if input.Outcome == "observed" && newCycle {
-				if err := tx.QueryRow(ctx, `INSERT INTO plume.checks(workspace_id,asset_id,requirement_code,owner_team,note,created_by) VALUES($1,$2,'G03',$3,$4,$5) RETURNING id`, workspaceID, assetID, source.OwnerTeam, "外部安全信号："+OperationsRuleLabel(input.Rule)+"。该结果为已授权来源的声明，需结合范围和证据复核。", actorID).Scan(&checkID); err != nil {
+				if err := tx.QueryRow(ctx, `INSERT INTO plume.checks(workspace_id,asset_id,requirement_code,owner_team,note,created_by) VALUES($1,$2,'G03',$3,$4,$5) RETURNING id`, workspaceID, assetID, checkOwnerResult(source.OwnerTeam), "外部安全信号："+operationsPublicRuleLabel(input.Rule)+"。该结果为已授权来源的声明，需结合范围和证据复核。", actorID).Scan(&checkID); err != nil {
 					return err
 				}
 				if err := recordCheckEvent(ctx, tx, checkID, actorID, "created", "外部安全信号自动生成检查"); err != nil {
@@ -341,7 +378,7 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 				}
 			}
 		}
-		result = OperationsSecurityEvent{SecurityEventInput: input, SourceID: source.ID, Source: source.Name, CheckID: checkID, CheckStatus: status}
+		result = OperationsSecurityEvent{SecurityEventInput: input, SourceID: source.ID, Source: operationsSourceLabel(source.ID), CheckID: checkID, CheckStatus: status}
 		result.AssetID = assetID
 		if err := tx.QueryRow(ctx, `INSERT INTO plume.operations_security_events(workspace_id,source_id,event_id,digest,observed_at,category,rule,scope_key,severity,asset_id,check_id,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11::bigint,0),$12) RETURNING id`, workspaceID, source.ID, input.EventID, digest, input.ObservedAt, input.Category, input.Rule, scopeKey, input.Severity, assetID, checkID, input).Scan(&result.ID); err != nil {
 			return err
@@ -362,7 +399,7 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 				}
 				kind = "retest"
 			}
-			summary := fmt.Sprintf("来源声明 %s · 规则 %s · 类别 %s · %d 次 / %d 秒 · %s。原始日志未上传。", source.Name, OperationsRuleLabel(input.Rule), input.Category, input.Count, input.WindowSeconds, input.Outcome)
+			summary := fmt.Sprintf("来源声明 %s · 规则 %s · 类别 %s · %d 次 / %d 秒 · %s。原始日志未上传。", operationsSourceLabel(source.ID), OperationsRuleLabel(input.Rule), input.Category, input.Count, input.WindowSeconds, input.Outcome)
 			if _, err := addEvidenceTx(ctx, tx, check, actorID, EvidenceInput{Kind: kind, SourceSystem: "安全事件集成", SourceRecord: fmt.Sprintf("operations-event:%d", result.ID), Summary: summary, ObservedAt: input.ObservedAt}, true); err != nil {
 				return err
 			}
@@ -377,28 +414,8 @@ func (s *Store) ReceiveSecurityEvent(ctx context.Context, tokenDigest string, in
 }
 
 func (s *Store) ListOperationsSecurityEvents(ctx context.Context, workspaceID, actorID int64) ([]OperationsSecurityEvent, error) {
-	var events []OperationsSecurityEvent
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `SELECT e.id,e.source_id,s.name,COALESCE(e.check_id,0),COALESCE(c.status,''),e.asset_id,e.metadata FROM plume.operations_security_events e JOIN plume.operations_sources s ON s.id=e.source_id LEFT JOIN plume.checks c ON c.id=e.check_id AND c.workspace_id=e.workspace_id WHERE e.workspace_id=$1 ORDER BY e.id DESC LIMIT 500`, workspaceID)
-		if err != nil {
-			return err
-		}
-		events, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (OperationsSecurityEvent, error) {
-			var e OperationsSecurityEvent
-			var assetID int64
-			err := row.Scan(&e.ID, &e.SourceID, &e.Source, &e.CheckID, &e.CheckStatus, &assetID, &e.SecurityEventInput)
-			e.AssetID = assetID
-			return e, err
-		})
-		return err
-	})
-	if events == nil {
-		events = []OperationsSecurityEvent{}
-	}
-	return events, err
+	page, err := s.operationsSecurityEventsPage(ctx, workspaceID, actorID, OperationsEventPageQuery{OperationsPageQuery: OperationsPageQuery{Limit: 500}})
+	return page.Items, err
 }
 
 func operationsRemediationAt(ctx context.Context, tx pgx.Tx, checkID int64) (time.Time, error) {

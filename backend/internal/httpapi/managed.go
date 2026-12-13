@@ -33,7 +33,7 @@ func (s *server) canManagePostgres(w http.ResponseWriter, workspace store.Worksp
 		return false
 	}
 	if s.managed == nil {
-		fail(w, http.StatusServiceUnavailable, "本实例尚未启用平台托管采集。")
+		fail(w, http.StatusServiceUnavailable, "请在客户侧采集节点配置数据库凭据并提交结果。")
 		return false
 	}
 	return true

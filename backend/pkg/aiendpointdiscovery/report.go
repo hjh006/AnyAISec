@@ -61,7 +61,8 @@ var skillName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 var errInvalidReport = errors.New("invalid AI discovery report")
 
-func validSkillName(name string) bool { return len(name) <= 64 && skillName.MatchString(name) }
+// ValidLocalSkillName checks a customer-side installation directory alias.
+func ValidLocalSkillName(name string) bool { return len(name) <= 64 && skillName.MatchString(name) }
 
 func validStatus(status string) bool {
 	return status == Complete || status == Partial || status == Unavailable
@@ -113,7 +114,7 @@ func (r Report) Validate() error {
 	for _, skill := range r.Skills {
 		status := scanStatuses[skill.Runtime]
 		key := [2]string{skill.Runtime, skill.Name}
-		if !validSkillName(skill.Name) || status == "" || status == Unavailable || skills[key] {
+		if !ValidLocalSkillName(skill.Name) || status == "" || status == Unavailable || skills[key] {
 			return errInvalidReport
 		}
 		if skill.MarkerDigest != "" {
@@ -125,6 +126,63 @@ func (r Report) Validate() error {
 			}
 		}
 		skills[key] = true
+	}
+	return nil
+}
+
+// ValidSkillRef recognizes the fixed-width customer-side result identifier.
+func ValidSkillRef(name string) bool {
+	const prefix = "skill-"
+	suffix, ok := strings.CutPrefix(name, prefix)
+	if !ok || len(suffix) != 32 || suffix != strings.ToLower(suffix) {
+		return false
+	}
+	_, err := hex.DecodeString(suffix)
+	return err == nil
+}
+
+// ValidateResult accepts only the private projection used by the reporting API.
+// Validate also accepts local directory names so collection never needs a key.
+func (r Report) ValidateResult() error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	for _, skill := range r.Skills {
+		if !ValidSkillRef(skill.Name) {
+			return errInvalidReport
+		}
+	}
+	return nil
+}
+
+type ResultReceipt struct {
+	Version    int       `json:"version"`
+	DeviceRef  string    `json:"deviceRef"`
+	ObservedAt time.Time `json:"observedAt"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Replayed   bool      `json:"replayed"`
+}
+
+// SkillBaseline carries only the projection of a separately approved package.
+type SkillBaseline struct {
+	DeviceRef         string `json:"deviceRef"`
+	Runtime           string `json:"runtime"`
+	SkillRef          string `json:"skillRef"`
+	ExpectedMarkerRef string `json:"expectedMarkerRef"`
+	StatementRef      string `json:"statementRef"`
+	CatalogDigest     string `json:"catalogDigest"`
+}
+
+var baselineDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func ValidSkillBaselineKey(deviceRef, runtime, skillRef string) bool {
+	return baselineDigest.MatchString(deviceRef) && knownRuntime(runtime) && ValidSkillRef(skillRef)
+}
+
+func (b SkillBaseline) Validate() error {
+	if !ValidSkillBaselineKey(b.DeviceRef, b.Runtime, b.SkillRef) || !baselineDigest.MatchString(b.ExpectedMarkerRef) ||
+		!baselineDigest.MatchString(b.StatementRef) || !baselineDigest.MatchString(b.CatalogDigest) {
+		return errInvalidReport
 	}
 	return nil
 }

@@ -74,8 +74,15 @@ func newIdentityHTTPFixture(t *testing.T) identityHTTPFixture {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		// A task can acquire a lease indirectly. Its credential foreign key
+		// otherwise prevents workspace cleanup, leaving scheduled monitors behind.
+		if _, err := pool.Exec(ctx, "DELETE FROM plume.ai_gateway_task_execution_leases WHERE workspace_id=$1", ws.ID); err != nil {
+			t.Error(err)
+		}
 		_, _ = pool.Exec(ctx, `DELETE FROM plume.users WHERE id IN(SELECT user_id FROM plume.ai_identity_users WHERE workspace_id=$1)`, ws.ID)
-		_, _ = pool.Exec(ctx, `DELETE FROM plume.workspaces WHERE id=$1`, ws.ID)
+		if _, err := pool.Exec(ctx, `DELETE FROM plume.workspaces WHERE id=$1`, ws.ID); err != nil {
+			t.Error(err)
+		}
 		_, _ = pool.Exec(ctx, `DELETE FROM plume.users WHERE id=ANY($1)`, []int64{owner.ID, viewer})
 	})
 	return identityHTTPFixture{pool, repo, owner, ws, New(repo, "https://app.example.invalid", true), cookie(owner.ID), cookie(viewer)}
@@ -83,6 +90,9 @@ func newIdentityHTTPFixture(t *testing.T) identityHTTPFixture {
 func identityHTTPRequest(t *testing.T, h http.Handler, method, path, body string, cookie *http.Cookie, token string, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if strings.HasPrefix(path, "/api/v1/internal/ai-gateway/") {
+		r.Header.Set("X-Scarlet-Node-Protocol", "results-v1")
+	}
 	r.Header.Set("Content-Type", "application/json")
 	if cookie != nil {
 		r.AddCookie(cookie)

@@ -63,6 +63,9 @@ func validateRuntimePolicyScope(p *RuntimeDetectionPolicy) error {
 	return nil
 }
 func runtimeObservationInScope(p RuntimeDetectionPolicy, o runtimesecurity.Observation) bool {
+	if runtimesecurity.ValidGatewayRouteResult(p.Route) && (!p.GatewayRouteBound || !o.GatewayRouteVerified) {
+		return false
+	}
 	return (p.Method == "" || p.Method == o.Method) && (p.Route == "" || runtimesecurity.RouteKey(p.Route) == runtimesecurity.RouteKey(o.Route)) && (p.SubjectRef == "" || p.SubjectRef == o.SubjectRef) && (p.ClientIP == "" || p.ClientIP == o.ClientIP)
 }
 func extendedRuntimePolicySignal(p RuntimeDetectionPolicy, o runtimesecurity.Observation) (matched, observed int64, categories []string, handled bool) {

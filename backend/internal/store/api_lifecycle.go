@@ -197,7 +197,7 @@ func (s *Store) APILifecycle(ctx context.Context, workspaceID, actorID int64, fi
 			return err
 		}
 		slices.SortFunc(result.Items, func(a, b APILifecycleItem) int {
-			return strings.Compare(a.Service+"\x00"+a.Method+"\x00"+a.RouteKey, b.Service+"\x00"+b.Method+"\x00"+b.RouteKey)
+			return strings.Compare(a.Service+"\x00"+a.Method+"\x00"+a.RouteKey+"\x00"+a.State, b.Service+"\x00"+b.Method+"\x00"+b.RouteKey+"\x00"+b.State)
 		})
 		return nil
 	})
@@ -329,10 +329,15 @@ func readAPILifecycleRoutes(ctx context.Context, tx pgx.Tx, workspaceID int64, f
 		if err := rows.Scan(&key.service, &key.method, &key.route, &route, &source.ID, &source.Name, &source.Kind, &source.LastSeen, &source.Requests, &source.Responses4xx, &source.Responses5xx, &source.RevokedAt); err != nil {
 			return err
 		}
-		item := items[key]
+		observedKey := key
+		if runtimesecurity.ValidGatewayRouteResult(route) {
+			// Legacy contracts are unbound to the reporting source/key.
+			observedKey.route = "observed:" + key.route
+		}
+		item := items[observedKey]
 		if item == nil {
 			item = &APILifecycleItem{APILifecycleOperation: APILifecycleOperation{Paths: []string{route}, Auth: []string{}, SensitiveFields: []apisecurity.SensitiveField{}, AssetIDs: []int64{}, CheckIDs: []int64{}}, Service: key.service, Method: key.method, Route: route, RouteKey: key.route, State: "observed", Sources: []APILifecycleSource{}}
-			items[key] = item
+			items[observedKey] = item
 		}
 		item.Observed = true
 		if item.Registered {
@@ -350,6 +355,9 @@ func readAPILifecycleRoutes(ctx context.Context, tx pgx.Tx, workspaceID int64, f
 func linkAPILifecycleRuntimeAssets(ctx context.Context, tx pgx.Tx, workspaceID int64, service string, items []APILifecycleItem) error {
 	positions := map[apiLifecycleKey]int{}
 	for i, item := range items {
+		if runtimesecurity.ValidGatewayRouteResult(item.RouteKey) && !item.Observed {
+			continue
+		}
 		positions[apiLifecycleKey{item.Service, item.Method, item.RouteKey}] = i
 	}
 	rows, err := tx.Query(ctx, `SELECT a.source,a.source_ref,a.id,COALESCE(array_agg(c.id ORDER BY c.id) FILTER (WHERE c.id IS NOT NULL),'{}'::bigint[])
@@ -388,4 +396,16 @@ func linkAPILifecycleRuntimeAssets(ctx context.Context, tx pgx.Tx, workspaceID i
 		items[i].CheckIDs = slices.Compact(items[i].CheckIDs)
 	}
 	return rows.Err()
+}
+
+// APILifecycleService resolves only public row references in this workspace.
+// The underlying service name is used for existing joins inside the backend.
+func (s *Store) APILifecycleService(ctx context.Context, workspaceID, id int64, fromScan bool) (string, error) {
+	var service string
+	query := `SELECT service FROM plume.runtime_security_sources WHERE workspace_id=$1 AND id=$2`
+	if fromScan {
+		query = `SELECT source FROM plume.api_security_scans WHERE workspace_id=$1 AND id=$2`
+	}
+	err := s.pool.QueryRow(ctx, query, workspaceID, id).Scan(&service)
+	return service, storeError(err)
 }

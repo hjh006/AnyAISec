@@ -26,13 +26,13 @@ type serviceFlowPair struct {
 func addServiceFlowLinks(ctx context.Context, tx pgx.Tx, workspaceID int64, filter DataFlowFilter, b *flowBuilder) error {
 	rows, err := tx.Query(ctx, `SELECT a.id,sa.id,sa.name,sa.service,sa.kind,a.observation,a.batch_id,
  COALESCE(target.id,0),COALESCE(target.source_id,0),COALESCE(target.name,''),COALESCE(target.service,''),COALESCE(target.kind,''),COALESCE(target.observation,'{}'::jsonb),COALESCE(target.batch_id,''),call->>'spanRef'
- FROM plume.data_flow_observations a
+ FROM plume.data_flow_observation_facts a
  JOIN plume.runtime_security_sources sa ON sa.id=a.source_id AND sa.workspace_id=a.workspace_id AND sa.kind='otlp' AND sa.revoked_at IS NULL
  JOIN plume.memberships ma ON ma.workspace_id=sa.workspace_id AND ma.user_id=sa.actor_id AND ma.role='owner'
  CROSS JOIN LATERAL jsonb_array_elements(COALESCE(a.observation->'serviceCalls','[]'::jsonb)) call
  LEFT JOIN LATERAL (
   SELECT other.id,other.source_id,other.observation,other.batch_id,sb.name,sb.service,sb.kind
-  FROM plume.data_flow_observations other
+  FROM plume.data_flow_observation_facts other
   JOIN plume.runtime_security_sources sb ON sb.id=other.source_id AND sb.workspace_id=other.workspace_id AND sb.kind='otlp' AND sb.revoked_at IS NULL
   JOIN plume.memberships mb ON mb.workspace_id=sb.workspace_id AND mb.user_id=sb.actor_id AND mb.role='owner'
   WHERE other.workspace_id=a.workspace_id AND other.source_id<>a.source_id
@@ -143,7 +143,7 @@ func ensureServiceFlowEvent(b *flowBuilder, event DataFlowInvestigationEntry) st
 		b.nodes[id].Categories = flowCategories(b.nodes[id].Categories, cats)
 	}
 	for _, target := range event.DatabaseTargets {
-		targetID := b.targets[catalogFlowTargetKey(target.System, target.Source, target.Database, target.Schema, target.Table)]
+		targetID := b.targets[eventCatalogTargetKey(target)]
 		if targetID == "" || targetID == "ambiguous" {
 			b.graph.Warnings = flowCategories(b.graph.Warnings, []string{"unmatched_database_target"})
 			continue

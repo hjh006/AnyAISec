@@ -4,6 +4,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
@@ -19,8 +20,11 @@ func (s *server) assessmentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+base+"/templates/{template}/publish", s.workspace(false, s.publishAssessmentTemplate))
 	mux.HandleFunc("POST "+base+"/templates/{template}/disable", s.workspace(false, s.disableAssessmentTemplate))
 	mux.HandleFunc("GET "+base+"/{assessment}", s.workspace(false, s.getAssessment))
+	mux.HandleFunc("GET "+base+"/{assessment}/completion", s.workspace(true, s.completeAssessment))
+	mux.HandleFunc("POST "+base+"/{assessment}/completion", s.workspace(true, s.completeAssessment))
 	mux.HandleFunc("PUT "+base+"/{assessment}/answers", s.workspace(false, s.answerAssessment))
 	mux.HandleFunc("POST "+base+"/{assessment}/review", s.workspace(false, s.reviewAssessment))
+	mux.HandleFunc("PUT "+base+"/{assessment}/refresh-policy", s.workspace(false, s.setAssessmentRefreshPolicy))
 	mux.HandleFunc("POST "+base+"/{assessment}/refresh", s.workspace(false, s.refreshAssessment))
 	mux.HandleFunc("GET "+base+"/{assessment}/export", s.workspace(false, s.exportAssessment))
 }
@@ -108,6 +112,28 @@ func (s *server) disableAssessmentTemplate(w http.ResponseWriter, r *http.Reques
 	respond(w, http.StatusOK, map[string]string{"status": "disabled"})
 }
 func (s *server) listAssessments(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	for _, key := range []string{"assetId", "activityId", "kind", "status", "before", "limit"} {
+		if len(q[key]) > 1 {
+			err = store.ErrInvalid
+		}
+	}
+	if err != nil {
+		assessmentFailure(w, store.ErrInvalid)
+		return
+	}
+	limit := 100
+	if q.Has("limit") {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 100 {
+			assessmentFailure(w, store.ErrInvalid)
+			return
+		}
+	}
+	before, ok := optionalQueryID(w, r, "before")
+	if !ok {
+		return
+	}
 	assetID, ok := optionalQueryID(w, r, "assetId")
 	if !ok {
 		return
@@ -116,12 +142,17 @@ func (s *server) listAssessments(w http.ResponseWriter, r *http.Request, u store
 	if !ok {
 		return
 	}
-	items, err := s.store.ListScopedAssessments(r.Context(), ws.ID, u.ID, r.URL.Query().Get("kind"), r.URL.Query().Get("status"), assetID, activityID)
+	items, err := s.store.ListAssessmentPage(r.Context(), ws.ID, u.ID, q.Get("kind"), q.Get("status"), assetID, activityID, before, limit+1)
 	if err != nil {
 		assessmentFailure(w, err)
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"items": items, "limit": 100})
+	var nextCursor *int64
+	if len(items) > limit {
+		items = items[:limit]
+		nextCursor = &items[limit-1].ID
+	}
+	respond(w, http.StatusOK, map[string]any{"items": items, "limit": limit, "nextCursor": nextCursor})
 }
 func (s *server) createAssessment(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var in store.AssessmentInput
@@ -135,6 +166,27 @@ func (s *server) createAssessment(w http.ResponseWriter, r *http.Request, u stor
 	}
 	respond(w, http.StatusCreated, item)
 }
+func (s *server) setAssessmentRefreshPolicy(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	id, ok := assessmentID(w, r, "assessment")
+	if !ok {
+		return
+	}
+	var p store.AssessmentRefreshPolicy
+	if !readStrictResultJSON(w, r, &p, 2048) {
+		return
+	}
+	detail, e := s.store.SetAssessmentRefreshPolicy(r.Context(), ws.ID, u.ID, id, p)
+	if errors.Is(e, store.ErrInvalid) {
+		fail(w, 400, "请提供当前修订号。可单独设置自动复评和 1 至 365 天的期限。调整刷新计划时同时指定 automatic 或 interval 与 5 至 43200 分钟间隔。")
+		return
+	}
+	if e != nil {
+		assessmentFailure(w, e)
+		return
+	}
+	respond(w, 200, detail)
+}
+
 func (s *server) getAssessment(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	id, ok := assessmentID(w, r, "assessment")
 	if !ok {
@@ -147,6 +199,32 @@ func (s *server) getAssessment(w http.ResponseWriter, r *http.Request, u store.U
 	}
 	respond(w, http.StatusOK, item)
 }
+func (s *server) completeAssessment(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, ok := assessmentID(w, r, "assessment")
+	if !ok {
+		return
+	}
+	if _, e := exactQuery(r); e != nil {
+		assessmentFailure(w, store.ErrInvalid)
+		return
+	}
+	var in store.AssessmentCompletion
+	if r.Method == http.MethodPost && !readStrictResultJSON(w, r, &in, 32<<10) {
+		return
+	}
+	plan, e := s.store.CompleteAssessment(r.Context(), ws.ID, u.ID, id, in)
+	if errors.Is(e, store.ErrEvidenceRequired) {
+		fail(w, 422, "请核对适用范围，再从对应题目的候选项中选择变更后已经核验的证据。")
+		return
+	}
+	if e != nil {
+		assessmentFailure(w, e)
+		return
+	}
+	respond(w, 200, plan)
+}
+
 func (s *server) answerAssessment(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	id, ok := assessmentID(w, r, "assessment")
 	if !ok {

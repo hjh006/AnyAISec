@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,12 +36,11 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request, _ store.User, 
 		storeFailure(w, err)
 		return
 	}
-	findings, err := s.store.ListRuntimeFindings(r.Context(), workspace.ID)
+	findings, err := s.store.RuntimeFindingResults(r.Context(), workspace.ID, true)
 	if err != nil {
 		storeFailure(w, err)
 		return
 	}
-	slices.SortStableFunc(findings, func(a, b store.RuntimeFinding) int { return b.LastSeen.Compare(a.LastSeen) })
 	active := 0
 	for _, item := range integrations {
 		if item.Status == "available" {
@@ -57,7 +56,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request, _ store.User, 
 		}{OverviewCounts: counts, Integrations: active},
 		"recentAssets":      assets,
 		"recentImports":     runs[:min(len(runs), 20)],
-		"recentFindings":    findings[:min(len(findings), 5)],
+		"recentFindings":    findings,
 		"collectionSources": sources,
 	})
 }
@@ -120,17 +119,21 @@ type manifest struct {
 	Assets   []store.CollectedAsset `json:"assets"`
 }
 
-var batchIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
-
+func validCatalogRunID(id string) bool {
+	if len(id) != 32 || strings.ToLower(id) != id {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
 func (m *manifest) digest() (string, bool) {
-	if m.Version != 1 || !availableProvider(m.Provider) || !validText(m.Source, 80) ||
-		m.Source != strings.TrimSpace(m.Source) || !batchIDPattern.MatchString(m.BatchID) ||
+	if m.Version != 2 || !availableProvider(m.Provider) || !collector.ValidSource(m.Source) || !validCatalogRunID(m.BatchID) ||
 		m.Assets == nil || len(m.Assets) > 1000 {
 		return "", false
 	}
 	slices.SortFunc(m.Assets, func(a, b store.CollectedAsset) int { return cmp.Compare(a.SourceRef, b.SourceRef) })
 	for i, item := range m.Assets {
-		if !validText(item.SourceRef, 500) || !validText(item.Name, 300) ||
+		if !collector.ValidCatalogAlias("asset", item.SourceRef) || item.Name != item.SourceRef ||
 			(i > 0 && item.SourceRef == m.Assets[i-1].SourceRef) {
 			return "", false
 		}
@@ -149,7 +152,7 @@ func (s *server) importAssets(w http.ResponseWriter, r *http.Request, user store
 		return
 	}
 	digest, valid := input.digest()
-	if !valid {
+	if !valid || !collector.ValidCatalogAlias("source", input.Source) {
 		fail(w, http.StatusBadRequest, "清单版本、来源、批次或资产标识无效。")
 		return
 	}

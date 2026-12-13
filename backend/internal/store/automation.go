@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/hjh006/scarlet-plume/backend/internal/collector"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
+	"github.com/jackc/pgx/v5"
 )
 
 var ErrAutomationUnauthorized = errors.New("invalid or revoked collection token")
@@ -46,11 +46,14 @@ type AutomationRun struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	CreatedCount  int       `json:"createdCount"`
 	ExistingCount int       `json:"existingCount"`
-	ImportID      *int64    `json:"importId,omitempty"`
-	EvidenceID    *int64    `json:"evidenceId,omitempty"`
-	MemberPresent *bool     `json:"memberPresent,omitempty"`
-	Permission    string    `json:"permission,omitempty"`
-	Replayed      bool      `json:"replayed,omitempty"`
+	CMDBUpdated   int       `json:"cmdbUpdated,omitempty"`
+	CMDBConflicts int       `json:"cmdbConflicts,omitempty"`
+	cmdbBatch     string
+	ImportID      *int64 `json:"importId,omitempty"`
+	EvidenceID    *int64 `json:"evidenceId,omitempty"`
+	MemberPresent *bool  `json:"memberPresent,omitempty"`
+	Permission    string `json:"permission,omitempty"`
+	Replayed      bool   `json:"replayed,omitempty"`
 
 	digest string
 }
@@ -63,12 +66,13 @@ type AutomationDelivery struct {
 	FailureCode    string
 	ObservedAt     time.Time
 	Assets         []CollectedAsset
+	CMDB           *CMDBImport
 	Evidence       *EvidenceInput
 	PostgresTables []collector.PostgreSQLTable
 }
 
 const automationJobColumns = "j.id, j.workspace_id, j.actor_id, j.provider, COALESCE(j.source, ''), j.check_id, j.created_at, j.revoked_at"
-const automationRunColumns = "id, job_id, run_id, payload_digest, status, COALESCE(code, ''), observed_at, created_at, created_count, existing_count, import_id, evidence_id, member_present, COALESCE(permission, '')"
+const automationRunColumns = "id, job_id, run_id, payload_digest, status, COALESCE(code, ''), observed_at, created_at, created_count, existing_count, import_id, evidence_id, member_present, COALESCE(permission, ''), cmdb_updated_count, cmdb_conflict_count"
 
 func automationJobFields(job *AutomationJob) []any {
 	return []any{&job.ID, &job.workspaceID, &job.actorID, &job.Provider, &job.Source, &job.CheckID, &job.CreatedAt, &job.RevokedAt}
@@ -78,12 +82,12 @@ func scanAutomationRun(row pgx.Row) (AutomationRun, error) {
 	var run AutomationRun
 	err := row.Scan(&run.ID, &run.JobID, &run.RunID, &run.digest, &run.Status, &run.Code,
 		&run.ObservedAt, &run.CreatedAt, &run.CreatedCount, &run.ExistingCount, &run.ImportID,
-		&run.EvidenceID, &run.MemberPresent, &run.Permission)
+		&run.EvidenceID, &run.MemberPresent, &run.Permission, &run.CMDBUpdated, &run.CMDBConflicts)
 	return run, err
 }
 
 func validAutomationAssetSource(source string) bool {
-	return validCheckText(source, 80) && strings.TrimSpace(source) == source &&
+	return validCheckText(source, 80) && strings.TrimSpace(source) == source && !dataformat.SensitiveLabel(source) &&
 		strings.IndexFunc(source, unicode.IsControl) < 0
 }
 
@@ -98,6 +102,10 @@ func (s *Store) CreateAutomationJob(ctx context.Context, workspaceID, actorID in
 	switch input.Provider {
 	case "postgresql", "openmetadata":
 		if input.CheckID != nil || !validAutomationAssetSource(input.Source) {
+			return AutomationJob{}, ErrInvalid
+		}
+	case "cmdb":
+		if input.CheckID != nil || !collector.ValidCatalogAlias("source", input.Source) {
 			return AutomationJob{}, ErrInvalid
 		}
 	case "feishu":
@@ -150,8 +158,9 @@ func (s *Store) ListAutomationJobs(ctx context.Context, workspaceID, actorID int
 					'status', r.status, 'code', r.code, 'observedAt', r.observed_at, 'createdAt', r.created_at,
 					'createdCount', r.created_count, 'existingCount', r.existing_count,
 					'importId', r.import_id, 'evidenceId', r.evidence_id,
-					'memberPresent', r.member_present, 'permission', r.permission) AS data
-				FROM plume.automation_runs r WHERE r.job_id = j.id ORDER BY r.id DESC LIMIT 1
+					'memberPresent', r.member_present, 'permission', r.permission,
+					'cmdbUpdated',r.cmdb_updated_count,'cmdbConflicts',r.cmdb_conflict_count) AS data
+				FROM plume.automation_runs r WHERE r.job_id = j.id AND (j.customer_bound_at IS NULL OR r.created_at >= j.customer_bound_at) ORDER BY r.id DESC LIMIT 1
 			) latest ON true
 			WHERE j.workspace_id = $1 ORDER BY j.revoked_at IS NOT NULL, j.id DESC`, workspaceID)
 		if err != nil {
@@ -245,7 +254,10 @@ func (s *Store) DeliverAutomationRun(ctx context.Context, tokenDigest string, in
 		if err != nil {
 			return err
 		}
-		if input.Provider != job.Provider || !automationRunID.MatchString(input.RunID) ||
+		if job.Provider == "cmdb" && role != "owner" {
+			return ErrAutomationUnauthorized
+		}
+		if (input.CMDB != nil && job.Provider != "cmdb") || input.Provider != job.Provider || !automationRunID.MatchString(input.RunID) ||
 			!digestPattern.MatchString(input.Digest) || input.ObservedAt.IsZero() ||
 			input.ObservedAt.After(time.Now().Add(5*time.Minute)) {
 			return ErrInvalid
@@ -269,10 +281,17 @@ func (s *Store) DeliverAutomationRun(ctx context.Context, tokenDigest string, in
 		switch {
 		case input.FailureCode != "":
 			if !validCollectionFailure(input.FailureCode) ||
-				input.Assets != nil || input.Evidence != nil {
+				input.Assets != nil || input.Evidence != nil || input.CMDB != nil {
 				return ErrInvalid
 			}
 			run.Status, run.Code = "error", input.FailureCode
+		case job.Provider == "cmdb":
+			if input.CMDB == nil || input.Assets != nil || input.Evidence != nil || input.Source != "" {
+				return ErrInvalid
+			}
+			if err := collectCMDB(ctx, tx, job, *input.CMDB, &run); err != nil {
+				return err
+			}
 		case job.CheckID != nil:
 			if input.Source != "" || input.Assets != nil || input.Evidence == nil || input.Evidence.Feishu == nil {
 				return ErrInvalid
@@ -309,11 +328,13 @@ func importAutomationAssets(ctx context.Context, tx pgx.Tx, job AutomationJob, d
 func recordAutomationRun(ctx context.Context, tx pgx.Tx, digest string, run *AutomationRun) error {
 	return tx.QueryRow(ctx, `
 		INSERT INTO plume.automation_runs (job_id, run_id, payload_digest, status, code, observed_at,
-			created_count, existing_count, import_id, evidence_id, member_present, permission)
-		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, NULLIF($12, ''))
+			created_count, existing_count, import_id, evidence_id, member_present, permission,
+			cmdb_batch_id, cmdb_updated_count, cmdb_conflict_count)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, NULLIF($12, ''), NULLIF($13,''),$14,$15)
 		RETURNING id, observed_at, created_at
 	`, run.JobID, run.RunID, digest, run.Status, run.Code, run.ObservedAt, run.CreatedCount,
 		run.ExistingCount, run.ImportID, run.EvidenceID, run.MemberPresent, run.Permission,
+		run.cmdbBatch, run.CMDBUpdated, run.CMDBConflicts,
 	).Scan(&run.ID, &run.ObservedAt, &run.CreatedAt)
 }
 

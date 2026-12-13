@@ -101,6 +101,7 @@ func archiveManagedPostgresReport(ctx context.Context, tx pgx.Tx, job Automation
 		if err := readReportAssessmentReferences(ctx, reportTx, job.workspaceID, &report); err != nil {
 			return err
 		}
+		report = resultComplianceReport(report)
 		snapshot, err := json.Marshal(report)
 		if err != nil {
 			return err

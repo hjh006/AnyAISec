@@ -39,7 +39,7 @@ func readinessAddress(addr string) error {
 	return nil
 }
 
-func readinessHandler(s *dependencyReadiness) http.Handler {
+func readinessHandler(runtime, controller *dependencyReadiness) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet || r.URL.RawQuery != "" {
@@ -50,7 +50,7 @@ func readinessHandler(s *dependencyReadiness) http.Handler {
 		case "/healthz":
 			w.WriteHeader(204)
 		case "/readyz":
-			if s.healthy() {
+			if runtime.healthy() && (controller == nil || controller.healthy()) {
 				w.WriteHeader(204)
 			} else {
 				w.WriteHeader(503)

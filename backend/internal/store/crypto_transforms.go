@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/hjh006/scarlet-plume/backend/internal/valuefingerprint"
 	"github.com/hjh006/scarlet-plume/backend/pkg/cryptoevidence"
 	"github.com/jackc/pgx/v5"
@@ -37,15 +38,21 @@ func (s *Store) RecordCryptoTransforms(ctx context.Context, tokenHash string, in
 	e := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var ws, source int64
 		e := tx.QueryRow(ctx, `SELECT src.workspace_id,src.id FROM plume.runtime_security_sources src JOIN plume.memberships m ON m.workspace_id=src.workspace_id AND m.user_id=src.actor_id WHERE src.token_digest=$1 AND src.kind=$2 AND src.revoked_at IS NULL AND m.role='owner' FOR NO KEY UPDATE OF src`, tokenHash, in.Kind).Scan(&ws, &source)
-		if e != nil {
+		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrAutomationUnauthorized
+		}
+		if e != nil {
+			return e
 		}
 		for _, r := range in.Records {
 			r.ObservedAt = r.ObservedAt.UTC()
 			var auditID int64
 			e = tx.QueryRow(ctx, `SELECT id FROM plume.runtime_request_audit WHERE source_id=$1 AND observation->>'traceRef'=$2 AND observation->>'spanRef'=$3 AND observed_at BETWEEN $4::timestamptz-interval '5 minutes' AND $4::timestamptz+interval '5 minutes' ORDER BY id DESC LIMIT 1`, source, r.TraceRef, r.SpanRef, r.ObservedAt).Scan(&auditID)
-			if e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrEvidenceRequired
+			}
+			if e != nil {
+				return e
 			}
 			raw, _ := json.Marshal(r)
 			var previous []byte
@@ -100,6 +107,11 @@ func (s *Store) SearchCryptoTransformRelations(ctx context.Context, ws, actor in
 			}
 			if e = json.Unmarshal(raw, &v.TransformRecord); e != nil {
 				return e
+			}
+			if v.ReferenceVersion != cryptoevidence.ReferenceVersion {
+				// Legacy records contain the original application tracing identifiers.
+				v.TraceRef, v.SpanRef = "", ""
+				v.Algorithm = cryptoevidence.AlgorithmClass(v.Algorithm)
 			}
 			out = append(out, v)
 		}

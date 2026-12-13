@@ -138,7 +138,7 @@ func TestClassificationStandardsPersistence(t *testing.T) {
 	first, err := repo.UpdateAssetClassification(ctx, workspace.ID, operator, asset.ID, input)
 	want(err, nil)
 	if first.Revision != 1 || !reflect.DeepEqual(first.Standard, wantReference) || len(first.History) != 1 ||
-		!reflect.DeepEqual(first.History[0].Standard, wantReference) || first.History[0].Actor != usernames[2] {
+		!reflect.DeepEqual(first.History[0].Standard, wantReference) || first.History[0].Actor != fmt.Sprintf("成员 #%d", operator) {
 		t.Fatalf("first determination did not preserve the complete selected standard: %+v", first)
 	}
 	frozenHistory := first.History[0]

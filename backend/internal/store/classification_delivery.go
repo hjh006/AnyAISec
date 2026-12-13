@@ -60,12 +60,12 @@ type ClassificationDeliveryReceipt struct {
 	LeaseID       string `json:"leaseId"`
 	Status        string `json:"status"`
 	PayloadDigest string `json:"payloadDigest"`
-	RemoteRef     string `json:"remoteRef"`
+	RemoteRef     string `json:"remoteRef,omitempty"`
 	ErrorCode     string `json:"errorCode"`
 }
 
 const deliveryTargetColumns = "id,name,endpoint,enabled,auto_events,min_severity,revision,created_at"
-const deliveryColumns = "d.id,d.target_id,d.target_revision,d.target_name,d.target_endpoint,d.resource_kind,d.resource_id,d.status,d.attempts,d.payload_digest,d.remote_ref,d.error_code,d.created_at,d.delivered_at"
+const deliveryColumns = "d.id,d.target_id,d.target_revision,d.target_name,d.target_endpoint,d.resource_kind,d.resource_id,d.status,d.attempts,COALESCE(d.result_payload_digest,d.payload_digest),d.remote_ref,d.error_code,d.created_at,d.delivered_at"
 
 func scanDeliveryTarget(row pgx.Row) (ClassificationDeliveryTarget, error) {
 	var d ClassificationDeliveryTarget
@@ -73,9 +73,16 @@ func scanDeliveryTarget(row pgx.Row) (ClassificationDeliveryTarget, error) {
 	d.HasToken = true
 	return d, e
 }
+func validClassificationRemoteRef(ref string) bool {
+	digest, ok := strings.CutPrefix(ref, "hmac-sha256:")
+	return ref == "" || ok && digestPattern.MatchString(digest)
+}
 func scanClassificationDelivery(row pgx.Row) (ClassificationDelivery, error) {
 	var d ClassificationDelivery
 	e := row.Scan(&d.ID, &d.TargetID, &d.TargetRevision, &d.TargetName, &d.TargetEndpoint, &d.ResourceKind, &d.ResourceID, &d.Status, &d.Attempts, &d.PayloadDigest, &d.RemoteRef, &d.ErrorCode, &d.CreatedAt, &d.DeliveredAt)
+	if !validClassificationRemoteRef(d.RemoteRef) {
+		d.RemoteRef = "" // Historical receiver text is not part of a result.
+	}
 	if d.ResourceKind == "classification_publication" {
 		id := d.ResourceID
 		d.PublicationID = &id
@@ -177,7 +184,7 @@ func CanonicalClassificationDelivery(raw []byte) ([]byte, string, error) {
 	sum := sha256.Sum256(canonical)
 	return canonical, hex.EncodeToString(sum[:]), nil
 }
-func enqueueClassificationDelivery(ctx context.Context, tx pgx.Tx, ws, actor, targetID int64, kind string, resource int64, snapshot any, digest string) (ClassificationDelivery, error) {
+func enqueueClassificationDelivery(ctx context.Context, tx pgx.Tx, ws, actor, targetID int64, kind string, resource int64, snapshot any) (ClassificationDelivery, error) {
 	target, e := scanDeliveryTarget(tx.QueryRow(ctx, "SELECT "+deliveryTargetColumns+" FROM plume.classification_delivery_targets WHERE workspace_id=$1 AND id=$2 FOR UPDATE", ws, targetID))
 	if e != nil {
 		return ClassificationDelivery{}, e
@@ -203,11 +210,11 @@ func enqueueClassificationDelivery(ctx context.Context, tx pgx.Tx, ws, actor, ta
 	if e = tx.QueryRow(ctx, "INSERT INTO plume.classification_deliveries(workspace_id,target_id,target_revision,resource_kind,resource_id,payload_digest,created_by,target_name,target_endpoint) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id", ws, targetID, target.Revision, kind, resource, strings.Repeat("0", 64), actor, target.Name, target.Endpoint).Scan(&id); e != nil {
 		return ClassificationDelivery{}, e
 	}
-	raw, e := json.Marshal(map[string]any{"schemaVersion": "scarlet-evidence-delivery-v1", "deliveryId": id, "resourceKind": kind, "resourceId": resource, "snapshotDigest": digest, "snapshot": snapshot})
+	raw, e := json.Marshal(snapshot)
 	if e != nil {
 		return ClassificationDelivery{}, e
 	}
-	payload, hash, e := CanonicalClassificationDelivery(raw)
+	payload, hash, e := encodeDeliveryResult(id, kind, resource, raw)
 	if e != nil {
 		return ClassificationDelivery{}, e
 	}
@@ -229,7 +236,7 @@ func (s *Store) CreateClassificationDelivery(ctx context.Context, ws, actor, pub
 		if p.Status != "published" {
 			return ErrConflict
 		}
-		out, e = enqueueClassificationDelivery(ctx, tx, ws, actor, target, "classification_publication", p.ID, p, p.SnapshotDigest)
+		out, e = enqueueClassificationDelivery(ctx, tx, ws, actor, target, "classification_publication", p.ID, p)
 		return e
 	})
 	return out, storeError(e)
@@ -241,12 +248,11 @@ func (s *Store) CreateSecurityEventDelivery(ctx context.Context, ws, actor, even
 			return e
 		}
 		var snapshot json.RawMessage
-		var digest string
-		if e := tx.QueryRow(ctx, "SELECT metadata,digest FROM plume.operations_security_events WHERE workspace_id=$1 AND id=$2", ws, event).Scan(&snapshot, &digest); e != nil {
+		if e := tx.QueryRow(ctx, "SELECT metadata FROM plume.operations_security_events WHERE workspace_id=$1 AND id=$2", ws, event).Scan(&snapshot); e != nil {
 			return e
 		}
 		var e error
-		out, e = enqueueClassificationDelivery(ctx, tx, ws, actor, target, "security_event", event, snapshot, digest)
+		out, e = enqueueClassificationDelivery(ctx, tx, ws, actor, target, "security_event", event, snapshot)
 		return e
 	})
 	return out, storeError(e)
@@ -272,14 +278,9 @@ func enqueueSecurityEventDeliveries(ctx context.Context, tx pgx.Tx, ws, actor in
 		return e
 	}
 	ranks := map[string]int{"low": 0, "medium": 1, "high": 2, "critical": 3}
-	raw, _ := json.Marshal(event.SecurityEventInput)
-	_, digest, e := CanonicalClassificationDelivery(raw)
-	if e != nil {
-		return e
-	}
 	for _, t := range targets {
 		if ranks[event.Severity] >= ranks[t.severity] {
-			if _, e := enqueueClassificationDelivery(ctx, tx, ws, actor, t.id, "security_event", event.ID, event.SecurityEventInput, digest); e != nil {
+			if _, e := enqueueClassificationDelivery(ctx, tx, ws, actor, t.id, "security_event", event.ID, event.SecurityEventInput); e != nil {
 				return e
 			}
 		}
@@ -318,7 +319,7 @@ func classificationDeliveryActor(ctx context.Context, tx pgx.Tx, digest string) 
 	return target, ws, e
 }
 func (s *Store) ClaimClassificationDelivery(ctx context.Context, digest, leaseID string) (*ClassificationDeliveryClaim, error) {
-	if !digestPattern.MatchString(digest) || !operationsKey.MatchString(leaseID) || len(leaseID) < 16 {
+	if !digestPattern.MatchString(digest) || !digestPattern.MatchString(leaseID) {
 		return nil, ErrInvalid
 	}
 	var out *ClassificationDeliveryClaim
@@ -327,16 +328,41 @@ func (s *Store) ClaimClassificationDelivery(ctx context.Context, digest, leaseID
 		if e != nil {
 			return e
 		}
+		// Redelivery of the same claim may arrive before its original transaction commits.
+		if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('plume:classification-delivery:' || $1, $2))`, leaseID, target.ID); e != nil {
+			return e
+		}
 		var id int64
-		e = tx.QueryRow(ctx, "SELECT d.id FROM plume.classification_deliveries d JOIN plume.memberships m ON m.workspace_id=d.workspace_id AND m.user_id=d.created_by WHERE d.workspace_id=$1 AND d.target_id=$2 AND d.target_revision=$3 AND m.role IN('owner','operator') AND (d.status='queued' OR d.status='delivering' AND d.lease_until<=clock_timestamp()) ORDER BY d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1", ws, target.ID, target.Revision).Scan(&id)
+		var until *time.Time
+		var active bool
+		e = tx.QueryRow(ctx, `
+			SELECT d.id, d.lease_until, d.status='delivering' AND d.lease_until IS NOT NULL
+				AND d.lease_until>clock_timestamp() AND EXISTS (
+					SELECT 1 FROM plume.memberships m WHERE m.workspace_id=d.workspace_id
+					AND m.user_id=d.created_by AND m.role IN ('owner','operator'))
+			FROM plume.classification_deliveries d
+			WHERE d.workspace_id=$1 AND d.target_id=$2 AND d.target_revision=$3
+				AND d.lease_id<>'' AND d.lease_id=$4
+			ORDER BY d.id LIMIT 1 FOR UPDATE OF d`, ws, target.ID, target.Revision, leaseID).Scan(&id, &until, &active)
 		if errors.Is(e, pgx.ErrNoRows) {
+			e = tx.QueryRow(ctx, `
+				SELECT d.id FROM plume.classification_deliveries d
+				JOIN plume.memberships m ON m.workspace_id=d.workspace_id AND m.user_id=d.created_by
+				WHERE d.workspace_id=$1 AND d.target_id=$2 AND d.target_revision=$3 AND m.role IN ('owner','operator')
+					AND (d.status='queued' OR d.status='delivering' AND d.lease_until<=clock_timestamp())
+				ORDER BY d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, ws, target.ID, target.Revision).Scan(&id)
+			if errors.Is(e, pgx.ErrNoRows) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			e = tx.QueryRow(ctx, "UPDATE plume.classification_deliveries SET status='delivering',attempts=attempts+1,lease_id=$2,lease_until=clock_timestamp()+interval '2 minutes' WHERE id=$1 RETURNING lease_until", id, leaseID).Scan(&until)
+		} else if e == nil && !active {
+			// A known, expired or acknowledged claim cannot consume another queued delivery.
 			return nil
 		}
 		if e != nil {
-			return e
-		}
-		var until time.Time
-		if e = tx.QueryRow(ctx, "UPDATE plume.classification_deliveries SET status='delivering',attempts=attempts+1,lease_id=$2,lease_until=clock_timestamp()+interval '2 minutes' WHERE id=$1 RETURNING lease_until", id, leaseID).Scan(&until); e != nil {
 			return e
 		}
 		d, e := scanClassificationDelivery(tx.QueryRow(ctx, "SELECT "+deliveryColumns+" FROM plume.classification_deliveries d JOIN plume.classification_delivery_targets t ON t.id=d.target_id WHERE d.id=$1", id))
@@ -344,23 +370,46 @@ func (s *Store) ClaimClassificationDelivery(ctx context.Context, digest, leaseID
 			return e
 		}
 		var raw json.RawMessage
-		if e = tx.QueryRow(ctx, "SELECT payload FROM plume.classification_deliveries WHERE id=$1", id).Scan(&raw); e != nil {
+		if e = tx.QueryRow(ctx, "SELECT COALESCE(result_payload,payload) FROM plume.classification_deliveries WHERE id=$1", id).Scan(&raw); e != nil {
 			return e
 		}
 		canonical, hash, e := CanonicalClassificationDelivery(raw)
 		if e != nil || hash != d.PayloadDigest {
 			return ErrConflict
 		}
+		var envelope deliveryEnvelope
+		if json.Unmarshal(canonical, &envelope) != nil || envelope.DeliveryID != id || envelope.ResourceKind != d.ResourceKind || envelope.ResourceID != d.ResourceID {
+			return ErrConflict
+		}
+		switch envelope.SchemaVersion {
+		case "scarlet-evidence-delivery-v1":
+			if active {
+				// A pre-upgrade agent still owns this lease. It may acknowledge its
+				// original digest until expiry, but cannot fetch the old payload again.
+				return nil
+			}
+			canonical, hash, e = encodeDeliveryResult(id, d.ResourceKind, d.ResourceID, envelope.Snapshot)
+			if e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, "UPDATE plume.classification_deliveries SET result_payload=$2,result_payload_digest=$3 WHERE id=$1", id, canonical, hash); e != nil {
+				return e
+			}
+			d.PayloadDigest = hash
+		case deliveryResultVersion:
+		default:
+			return ErrConflict
+		}
 		if d.TargetEndpoint != target.Endpoint {
 			return ErrConflict
 		}
-		out = &ClassificationDeliveryClaim{ClassificationDelivery: d, Endpoint: d.TargetEndpoint, LeaseID: leaseID, LeaseUntil: until, Payload: canonical}
+		out = &ClassificationDeliveryClaim{ClassificationDelivery: d, Endpoint: d.TargetEndpoint, LeaseID: leaseID, LeaseUntil: *until, Payload: canonical}
 		return nil
 	})
 	return out, storeError(e)
 }
 func (s *Store) ReceiveClassificationDelivery(ctx context.Context, digest string, input ClassificationDeliveryReceipt) (ClassificationDelivery, error) {
-	if !digestPattern.MatchString(digest) || input.DeliveryID < 1 || !operationsKey.MatchString(input.LeaseID) || !digestPattern.MatchString(input.PayloadDigest) || !slices.Contains([]string{"accepted", "failed"}, input.Status) || len(input.RemoteRef) > 200 || strings.ContainsAny(input.RemoteRef, "\r\n\x00") || !slices.Contains([]string{"", "transport", "response", "acknowledgement", "configuration"}, input.ErrorCode) || input.Status == "accepted" && input.ErrorCode != "" {
+	if !digestPattern.MatchString(digest) || input.DeliveryID < 1 || !digestPattern.MatchString(input.LeaseID) || !digestPattern.MatchString(input.PayloadDigest) || !slices.Contains([]string{"accepted", "failed"}, input.Status) || !validClassificationRemoteRef(input.RemoteRef) || !slices.Contains([]string{"", "transport", "response", "acknowledgement", "configuration"}, input.ErrorCode) || input.Status == "accepted" && input.ErrorCode != "" {
 		return ClassificationDelivery{}, ErrInvalid
 	}
 	var out ClassificationDelivery
@@ -374,7 +423,7 @@ func (s *Store) ReceiveClassificationDelivery(ctx context.Context, digest string
 		var until *time.Time
 		var hash, remote, code string
 		var rev int64
-		e = tx.QueryRow(ctx, "SELECT status,lease_id,lease_until,payload_digest,remote_ref,error_code,target_revision FROM plume.classification_deliveries WHERE workspace_id=$1 AND target_id=$2 AND id=$3 FOR UPDATE", ws, target.ID, input.DeliveryID).Scan(&current, &lease, &until, &hash, &remote, &code, &rev)
+		e = tx.QueryRow(ctx, "SELECT status,lease_id,lease_until,COALESCE(result_payload_digest,payload_digest),remote_ref,error_code,target_revision FROM plume.classification_deliveries WHERE workspace_id=$1 AND target_id=$2 AND id=$3 FOR UPDATE", ws, target.ID, input.DeliveryID).Scan(&current, &lease, &until, &hash, &remote, &code, &rev)
 		if e != nil {
 			return e
 		}

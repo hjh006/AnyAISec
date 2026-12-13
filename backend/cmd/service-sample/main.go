@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
+	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +32,7 @@ type rowQueryer interface {
 }
 
 type sample struct {
+	listener                                                  agentpoll.Listener
 	databaseName                                              string
 	db                                                        rowQueryer
 	role, password, token, source, endpoint, peer, downstream string
@@ -54,7 +57,7 @@ func main() {
 	defer db.Close()
 	endpoint := os.Getenv("SCARLET_SERVICE_OTLP_URL")
 	if endpoint == "" {
-		endpoint = "http://app:8080/api/v1/runtime/otlp/v1/traces"
+		endpoint = "http://app:8080/api/v1/runtime/otlp/results"
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -63,8 +66,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "configure the registered downstream service alias")
 		os.Exit(1)
 	}
+	if _, err := runtimesecurity.TelemetryPrivacyKey(os.Getenv("SCARLET_OTLP_PRIVACY_KEY"), token); err != nil || !runtimesecurity.ValidSourceToken(token) {
+		fmt.Fprintln(os.Stderr, "invalid telemetry settings")
+		os.Exit(1)
+	}
 	server := &http.Server{Addr: "0.0.0.0:8080", Handler: app, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second}
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := app.listener.Serve(context.Background(), server, app.client, app.endpoint, token, "otlp"); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "sample listener stopped")
 		os.Exit(1)
 	}
@@ -170,8 +177,10 @@ func (app *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ended := time.Now()
 	spans = append(spans, span(trace, serverID, parent, tracepb.Span_SPAN_KIND_SERVER, started, ended, str("http.route", route), str("http.request.method", "GET"), number("http.response.status_code", 200)))
 	if app.emit(ctx, spans) == nil {
+		app.listener.Delivered()
 		w.Header().Set("X-Scarlet-Telemetry", "delivered")
 	} else {
+		app.listener.DeliveryFailed()
 		w.Header().Set("X-Scarlet-Telemetry", "failed")
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -182,13 +191,17 @@ func (app *sample) emit(ctx context.Context, spans []*tracepb.Span) error {
 	if err != nil {
 		return err
 	}
+	payload, err = runtimesecurity.ProjectOTLP(payload, []byte(os.Getenv("SCARLET_OTLP_PRIVACY_KEY")))
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, app.endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+app.token)
 	resp, err := app.client.Do(req)
 	if err != nil {

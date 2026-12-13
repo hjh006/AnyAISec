@@ -93,10 +93,10 @@ func (s *Store) SecurityOverview(ctx context.Context, workspaceID, actorID int64
 				(SELECT count(*) FROM plume.ai_security_runtime_sources s JOIN catalog c ON c.published_digest=s.catalog_digest
 					WHERE s.workspace_id=$1 AND s.revoked_at IS NULL AND EXISTS (
 						SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner')),
-				(SELECT count(*) FROM plume.ai_endpoint_inventory WHERE workspace_id=$1 AND observed_at>=$3),
-				(SELECT count(*) FROM plume.ai_endpoint_inventory i JOIN plume.operations_sources s
+				(SELECT count(*) FROM plume.current_ai_endpoint_inventory WHERE workspace_id=$1 AND observed_at>=$3),
+				(SELECT count(*) FROM plume.current_ai_endpoint_inventory i JOIN plume.operations_sources s
 					ON s.id=i.source_id AND s.workspace_id=i.workspace_id
-					WHERE i.workspace_id=$1 AND i.observed_at BETWEEN $4 AND $5 AND s.revoked_at IS NULL AND EXISTS (
+					WHERE i.workspace_id=$1 AND i.result_protocol=1 AND i.observed_at BETWEEN $4 AND $5 AND s.revoked_at IS NULL AND EXISTS (
 						SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner'))
 			FROM plume.control_actions WHERE workspace_id=$1
 		`, workspaceID, today.Format(time.DateOnly), out.GeneratedAt.Add(-endpointAIRetention),
@@ -107,23 +107,48 @@ func (s *Store) SecurityOverview(ctx context.Context, workspaceID, actorID int64
 		); err != nil {
 			return err
 		}
-		// Keep only policy decisions. Deduplicate using the same key as the
-		// receipt investigation and put contradictory outcomes in OtherDecisions.
+		// A reservation owns its latest disposition, including a correction after
+		// an unknown outcome. Source events keep their historical attempt grouping
+		// unless the same gateway event or attempt arrived through both paths.
 		rows, err := tx.Query(ctx, `
-			WITH decisions AS (
+			WITH direct_decisions AS (
+				SELECT g.received_at AS first_received,
+					CASE
+						WHEN g.result->'execution'->>'outcome'='blocked_output' THEN 'deny'
+						WHEN g.result->'execution'->>'outcome' IN ('failed','unknown') THEN 'unknown'
+						WHEN g.result->>'decision'='deny' THEN 'deny'
+						WHEN g.result->>'decision'='allow' AND g.result->'execution'->>'outcome'='succeeded' THEN 'allow'
+						ELSE 'unknown'
+					END AS outcome
+				FROM plume.retained_structured_results g
+				LEFT JOIN plume.ai_gateway_reservations r ON r.workspace_id=g.workspace_id AND r.id=g.reservation_id
+				WHERE g.workspace_id=$1 AND g.source_id IS NULL AND g.received_at BETWEEN $2 AND $3
+					AND g.result->>'kind' IN ('model','rag','tool','output','unknown')
+					AND (g.reservation_id IS NULL OR r.last_audit->>'eventId'=g.event_id)
+			), source_decisions AS (
 				SELECT min(e.received_at) AS first_received,
 					CASE WHEN min(e.record->'decision'->>'outcome')=max(e.record->'decision'->>'outcome')
 						THEN min(e.record->'decision'->>'outcome') END AS outcome
-				FROM plume.ai_security_runtime_sources s JOIN plume.ai_security_runtime_events e ON e.source_id=s.id
+				FROM plume.ai_security_runtime_sources s JOIN plume.retained_ai_runtime_events e ON e.source_id=s.id
 				WHERE s.workspace_id=$1 AND e.record->>'stage'='decision' AND e.received_at >= $2 AND e.received_at <= $3
-				GROUP BY e.source_id, e.record->>'requestId', e.record->'decision'->>'requestDigest',
+				AND NOT EXISTS (
+						SELECT 1 FROM plume.retained_structured_results g WHERE g.workspace_id=s.workspace_id
+							AND COALESCE(g.source_id,0)=0 AND g.event_id=e.event_id
+							AND g.result->>'kind' IN ('model','rag','tool','output','unknown')
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM plume.retained_structured_results g WHERE g.workspace_id=s.workspace_id
+							AND g.source_id IS NULL AND g.result ? 'attemptId' AND g.result->>'attemptId'=NULLIF(e.record->>'attemptId','')
+							AND g.result->>'kind' IN ('model','rag','tool','output','unknown')
+					)
+				GROUP BY e.source_id, e.record->>'requestId' , e.record->'decision'->>'requestDigest',
 					e.record->'decision'->>'catalogDigest', COALESCE(e.record->>'attemptId','')
 			), daily_decisions AS (
 				SELECT date_bin('1 day',first_received,$2) AS day,
 					count(*) FILTER (WHERE outcome='allow') AS allowed,
 					count(*) FILTER (WHERE outcome='deny') AS denied,
 					count(*) FILTER (WHERE outcome IS NULL OR outcome NOT IN ('allow','deny')) AS other_decisions
-				FROM decisions GROUP BY 1
+				FROM (SELECT * FROM source_decisions UNION ALL SELECT * FROM direct_decisions) decisions GROUP BY 1
 			), daily_events AS (
 				SELECT date_bin('1 day',created_at,$2) AS day,count(*) AS events
 				FROM plume.operations_security_events

@@ -54,10 +54,10 @@ func appendScenarioAPILifecycle(ctx context.Context, tx pgx.Tx, ws int64, run *S
 		}
 		f := scenarioFinding("api_lifecycle_"+flowID(fmt.Sprint(g.source), g.method, runtimeRoute(g.path)), "活跃接口与登记生命周期一致性", "G03", "已观察接口应在采用的契约基线登记，弃用接口不继续成功提供服务。", "只判断该服务契约基线与保留访问记录，不证明全网接口资产完整或法律合规。", basis)
 		f.RuleVersion = fmt.Sprintf("existing-runtime-lifecycle-v1/scan%d", scan.ID)
-		f.Observed = fmt.Sprintf("来源%d，%s %s，观察%d次/成功%d次，契约登记=%t/弃用=%t。", g.source, g.method, g.path, g.requests, g.success, registered, deprecated)
+		f.Observed = fmt.Sprintf("来源%d，%s，观察%d次/成功%d次，契约登记=%t/弃用=%t。", g.source, g.method, g.requests, g.success, registered, deprecated)
 		f.EvidenceRefs = []string{"runtime_window"}
 		if exists {
-			f.EvidenceRefs = append(f.EvidenceRefs, scenarioEvidence(run, f.ID+"_baseline", "openapi", fmt.Sprintf("api-security-scan:%d", scan.ID), f.Coverage, &scan.CreatedAt, scan))
+			f.EvidenceRefs = append(f.EvidenceRefs, scenarioEvidence(run, f.ID+"_baseline", "openapi", fmt.Sprintf("api-security-scan:%d", scan.ID), f.Coverage, &scan.CreatedAt, scenarioEvidenceResult{ObservationID: scan.ID, Requests: int64(g.requests), Matched: int64(g.success)}))
 		}
 		rule := "unregistered_success"
 		if registered && deprecated {

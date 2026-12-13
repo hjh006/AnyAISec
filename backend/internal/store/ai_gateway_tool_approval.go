@@ -14,11 +14,14 @@ import (
 )
 
 type gatewayCatalogPolicy struct {
+	target               string
+	documentIDs          []string
 	registered           bool
 	revision             int64
 	tool                 aisecurity.Tool
 	expiresAt            *time.Time
 	toolIDs              []string
+	chatModels           map[string]aisecurity.Model
 	documents            []aisecurity.Document
 	requireDocumentLease bool
 }
@@ -37,18 +40,50 @@ func gatewayCurrentCatalogPolicy(ctx context.Context, tx pgx.Tx, ws int64, in ga
 	}
 	err = tx.QueryRow(ctx, query, ws).Scan(&revision, &raw, &publishedRevision, &published, &publishedDigest, &now)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if in.TargetRef != 0 || len(in.DocumentRefs) != 0 {
+			return out, ErrForbidden
+		}
 		return out, nil
 	}
 	if err != nil {
 		return out, err
 	}
 	out.registered = true
-	if publishedRevision > 0 && publishedDigest == in.CatalogDigest {
+	// A draft may be exercised before the first publication. Once a reviewed
+	// version exists, a gateway setting cannot select an unreviewed revision.
+	if publishedRevision > 0 {
+		if publishedDigest != in.CatalogDigest {
+			return out, ErrForbidden
+		}
 		raw, revision = published, publishedRevision
 	}
 	var cfg aisecurity.Config
 	if json.Unmarshal(raw, &cfg) != nil || aisecurity.ValidateConfig(cfg) != nil || aisecurity.ConfigDigest(cfg) != in.CatalogDigest {
 		return out, ErrForbidden
+	}
+	if in.TargetRef != 0 {
+		for _, tool := range cfg.Tools {
+			if tool.ID == in.ToolID && in.TargetRef > 0 && in.TargetRef <= len(tool.Targets) && in.Kind == "tool" && in.Target == "" {
+				out.target = tool.Targets[in.TargetRef-1]
+				break
+			}
+		}
+		if out.target == "" {
+			return out, ErrForbidden
+		}
+		in.Target = out.target
+	}
+	if len(in.DocumentRefs) > 64 || len(in.DocumentRefs) > 0 && len(in.DocumentIDs) > 0 {
+		return out, ErrInvalid
+	}
+	for _, ref := range in.DocumentRefs {
+		if ref < 1 || ref > len(cfg.Documents) || slices.Contains(out.documentIDs, cfg.Documents[ref-1].ID) {
+			return out, ErrForbidden
+		}
+		out.documentIDs = append(out.documentIDs, cfg.Documents[ref-1].ID)
+	}
+	if len(out.documentIDs) > 0 {
+		in.DocumentIDs = out.documentIDs
 	}
 	var app aisecurity.Application
 	for _, v := range cfg.Applications {
@@ -104,7 +139,7 @@ func gatewayCurrentCatalogPolicy(ctx context.Context, tx pgx.Tx, ws int64, in ga
 		}
 	}
 	if in.Kind == "model" || in.Kind == "tool" {
-		if handling == nil && cfg.Policy.RequireDataHandling {
+		if !cfg.Policy.AllowsDestination(handling, now) {
 			return out, ErrForbidden
 		}
 		// A declared destination contract expires even when the global presence
@@ -117,8 +152,17 @@ func gatewayCurrentCatalogPolicy(ctx context.Context, tx pgx.Tx, ws int64, in ga
 		return out, ErrForbidden
 	}
 	for _, tool := range cfg.Tools {
-		if tool.Enabled && slices.Contains(app.ToolIDs, tool.ID) && slices.Contains(tool.AllowedApplicationIDs, in.ApplicationID) && slices.Contains(tool.AllowedPrincipalIDs, in.PrincipalID) && (tool.Handling == nil && !cfg.Policy.RequireDataHandling || tool.Handling != nil && tool.Handling.AuthorizationExpiresAt.After(now)) {
+		if tool.Enabled && slices.Contains(app.ToolIDs, tool.ID) && slices.Contains(tool.AllowedApplicationIDs, in.ApplicationID) && slices.Contains(tool.AllowedPrincipalIDs, in.PrincipalID) && cfg.Policy.AllowsDestination(tool.Handling, now) {
 			out.toolIDs = append(out.toolIDs, tool.ID)
+		}
+	}
+	if in.Kind == "model_discovery" {
+		modelIDs, _, _ := aisecurity.ChatModelScope(cfg, aisecurity.Identity{ApplicationID: in.ApplicationID, PrincipalID: in.PrincipalID}, now)
+		out.chatModels = make(map[string]aisecurity.Model, len(modelIDs))
+		for _, model := range cfg.Models {
+			if slices.Contains(modelIDs, model.ID) {
+				out.chatModels[model.ID] = model
+			}
 		}
 	}
 	return out, nil
@@ -191,8 +235,8 @@ func gatewayCurrentToolApproval(ctx context.Context, tx pgx.Tx, ws int64, policy
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.memberships WHERE workspace_id=$1 AND user_id=$2 AND role IN ('owner','reviewer'))`, ws, *reviewer).Scan(&canReview); err != nil {
 		return err
 	}
-	var request aisecurity.Request
-	if !canReview || json.Unmarshal(raw, &request) != nil || aisecurity.RequestDigest(request) != requestDigest || request.RequestID != in.RequestID || request.ApplicationID != in.ApplicationID || request.PrincipalID != in.PrincipalID || request.Kind != "tool" || request.ToolID != in.ToolID || request.Action != in.Action || request.Target != in.Target || request.TaskID != in.TaskID || !request.ExpiresAt.Truncate(time.Microsecond).Equal(expires) {
+	request, decodeErr := decodeApproval(raw, policy.tool)
+	if !canReview || decodeErr != nil || aisecurity.RequestDigest(request) != requestDigest || request.RequestID != in.RequestID || request.ApplicationID != in.ApplicationID || request.PrincipalID != in.PrincipalID || request.Kind != "tool" || request.ToolID != in.ToolID || request.Action != in.Action || request.Target != in.Target || request.TaskID != in.TaskID || !request.ExpiresAt.Truncate(time.Microsecond).Equal(expires) {
 		return ErrForbidden
 	}
 	return nil

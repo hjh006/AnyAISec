@@ -307,7 +307,7 @@ func TestRuntimeRedirectEncodingOversizeAndJournalFailure(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = OpenReplayJournal(strings.TrimSuffix(j.lockPath, ".lock")); e == nil {
+	if _, e = OpenReplayJournal(j.path); e == nil {
 		t.Fatal("concurrent process journal accepted")
 	}
 	j.Close()

@@ -1,8 +1,15 @@
 package collector
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 func TestDiscoveryMongoDeploymentURIs(t *testing.T) {
@@ -66,5 +73,31 @@ func TestDiscoveryMongoConnectionSecurityByTopology(t *testing.T) {
 				t.Fatal("TLS must verify the name of each actual peer")
 			}
 		})
+	}
+}
+
+type offlineMongoDialer struct{}
+
+func (offlineMongoDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("synthetic-mongo-error")
+}
+
+func TestDiscoveryMongoNeverOpensDriverLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "driver.log")
+	t.Setenv("MONGODB_LOG_PATH", path)
+	t.Setenv("MONGODB_LOG_ALL", "debug")
+	opts, err := mongoDiscoveryOptions("mongodb://127.0.0.1:27017/inventory", "inventory", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := mongo.Connect(opts.SetDialer(offlineMongoDialer{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Disconnect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("MongoDB driver opened an external log destination")
 	}
 }

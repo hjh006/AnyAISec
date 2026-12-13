@@ -129,6 +129,19 @@ func TestScenarioTechnicalChecksSnapshotFreshnessAndControlledProposal(t *testin
 	if action.Status != "proposed" || action.CheckID == nil || action.Spec.Role != "PUBLIC" {
 		t.Fatal("proposal skipped existing approval workflow")
 	}
+	// An interrupted pre-upgrade proposal may have committed the action
+	// before the outer run link. Recover that exact action without copying its note.
+	legacyReason := fmt.Sprintf("场景检查#%d/pg_public_select：legacy private operator marker", run.ID)
+	_, e = f.pool.Exec(ctx, `DELETE FROM plume.scenario_check_remediations WHERE workspace_id=$1 AND run_id=$2 AND action_id=$3`, f.ws.ID, run.ID, action.ID)
+	must(e)
+	_, e = f.pool.Exec(ctx, `UPDATE plume.control_actions SET reason=$2 WHERE id=$1`, action.ID, legacyReason)
+	must(e)
+	recovered, e := f.repo.ProposeScenarioCheckRemediation(ctx, f.ws.ID, f.user.ID, run.ID, "pg_public_select", "fresh private operator marker", 15)
+	must(e)
+	if recovered.ID != action.ID || strings.Contains(recovered.Reason, "private operator marker") {
+		t.Fatal("legacy proposal was duplicated or leaked its original note")
+	}
+
 	linked, e := f.repo.GetScenarioCheckRun(ctx, f.ws.ID, f.user.ID, run.ID)
 	must(e)
 	if len(linked.Actions) != 1 || linked.SnapshotDigest != run.SnapshotDigest {
@@ -216,7 +229,7 @@ func TestScenarioTechnicalChecksSnapshotFreshnessAndControlledProposal(t *testin
 	must(e)
 	historical, e := f.repo.GetScenarioCheckRun(ctx, f.ws.ID, f.user.ID, run.ID)
 	must(e)
-	if historical.AssetName != "customers" || len(historical.Evidence) < 2 {
+	if historical.AssetID != asset.ID || historical.AssetName == "customers" || len(historical.Evidence) < 2 {
 		t.Fatal("historical evidence was deleted with the live asset")
 	}
 }

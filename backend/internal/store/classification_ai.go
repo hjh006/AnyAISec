@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"net/url"
 	"strings"
 	"time"
@@ -120,7 +122,7 @@ func (s *Store) SaveClassificationAIProfile(ctx context.Context, ws, actor, id i
 	input.BaseURL = strings.TrimSpace(input.BaseURL)
 	input.Model = strings.TrimSpace(input.Model)
 	u, e := url.Parse(input.BaseURL)
-	if id < 0 || input.Revision < 0 || !validCheckText(input.Name, 80) || !validCheckText(input.Model, 160) || len(input.BaseURL) > 2048 || e != nil || u.Hostname() == "" || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(input.BaseURL, "\r\n\x00") || input.Protocol != "chat_completions" && input.Protocol != "responses" || len(input.EncryptedAPIKey) > 16384 || !input.ReplaceAPIKey && len(input.EncryptedAPIKey) > 0 {
+	if id < 0 || input.Revision < 0 || !validCheckText(input.Name, 80) || !validCheckText(input.Model, 160) || dataformat.SensitiveLabel(input.Name, input.Model) || len(input.BaseURL) > 2048 || e != nil || u.Hostname() == "" || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(input.BaseURL, "\r\n\x00") || input.Protocol != "chat_completions" && input.Protocol != "responses" || len(input.EncryptedAPIKey) > 16384 || !input.ReplaceAPIKey && len(input.EncryptedAPIKey) > 0 {
 		return ClassificationAIProfile{}, ErrInvalid
 	}
 	var out ClassificationAIProfile
@@ -245,7 +247,7 @@ func (s *Store) ClassificationAIInput(ctx context.Context, ws, actor, assetID, r
 		if e := classificationAIEditor(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		e := tx.QueryRow(ctx, `SELECT a.id,a.classification_revision,left(a.name,300),left(a.system,120),COALESCE(ce.kind,'asset'),a.category,a.business_level FROM plume.assets a LEFT JOIN plume.catalog_entries ce ON ce.asset_id=a.id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.id=$2`, ws, assetID).Scan(&out.AssetID, &out.Revision, &out.Name, &out.System, &out.Kind, &out.CurrentCategory, &out.CurrentBusinessLevel)
+		e := tx.QueryRow(ctx, `SELECT a.id,a.classification_revision,left(`+eventAssetNameSQL+`,300),left(a.system,120),COALESCE(ce.kind,'asset'),a.category,a.business_level FROM plume.assets a LEFT JOIN plume.catalog_entries ce ON ce.asset_id=a.id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.id=$2`, ws, assetID).Scan(&out.AssetID, &out.Revision, &out.Name, &out.System, &out.Kind, &out.CurrentCategory, &out.CurrentBusinessLevel)
 		if e != nil {
 			return e
 		}
@@ -291,6 +293,19 @@ func (s *Store) ClassificationAIInput(ctx context.Context, ws, actor, assetID, r
 	}
 	return out, storeError(e)
 }
+
+// Keep configuration names, model prose and document text out of frozen results.
+func (s *ClassificationAISuggestion) projectResult() {
+	s.Model = fmt.Sprintf("模型配置 #%d v%d", s.ProfileID, s.ProfileRevision)
+	s.Actor = fmt.Sprintf("成员 #%d", s.CreatedBy)
+	s.Rationale = "基于分类信号的模型建议，待人工复核。"
+	refs := make([]ClassificationKnowledgeReference, 0, len(s.KnowledgeContext))
+	for _, ref := range s.KnowledgeContext {
+		refs = append(refs, ClassificationKnowledgeReference{ID: ref.ID, Revision: ref.Revision, Score: ref.Score})
+	}
+	s.KnowledgeContext = refs
+}
+
 func (s *Store) SaveClassificationAISuggestion(ctx context.Context, ws, actor int64, input ClassificationAISuggestionInput) (ClassificationAISuggestion, error) {
 	input.Rationale = strings.TrimSpace(input.Rationale)
 	if input.AssetID < 1 || input.AssetRevision < 0 || input.ProfileID < 1 || input.ProfileRevision < 1 || !validCheckText(input.Rationale, 1000) || utf8.RuneCountInString(input.Model) > 160 || !classificationFilterValue(input.Category, "unknown", "business", "personal", "sensitive_personal") || !classificationFilterValue(input.BusinessLevel, "unknown", "internal", "confidential") {
@@ -331,14 +346,8 @@ func (s *Store) SaveClassificationAISuggestion(ctx context.Context, ws, actor in
 		if e = validateClassificationKnowledgeContext(ctx, tx, ws, input.KnowledgeContext); e != nil {
 			return e
 		}
-		knowledge := input.KnowledgeContext
-		if knowledge == nil {
-			knowledge = []ClassificationKnowledgeReference{}
-		}
-		if e = tx.QueryRow(ctx, `INSERT INTO plume.classification_ai_suggestions(workspace_id,asset_id,asset_revision,profile_id,profile_revision,model,category,business_level,rationale,created_by,knowledge_context) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,created_at`, ws, input.AssetID, input.AssetRevision, input.ProfileID, input.ProfileRevision, input.Model, input.Category, input.BusinessLevel, input.Rationale, actor, knowledge).Scan(&out.ID, &out.CreatedAt); e != nil {
-			return e
-		}
-		return tx.QueryRow(ctx, `SELECT username FROM plume.users WHERE id=$1`, actor).Scan(&out.Actor)
+		out.projectResult()
+		return tx.QueryRow(ctx, `INSERT INTO plume.classification_ai_suggestions(workspace_id,asset_id,asset_revision,profile_id,profile_revision,model,category,business_level,rationale,created_by,knowledge_context) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,created_at`, ws, input.AssetID, input.AssetRevision, input.ProfileID, input.ProfileRevision, out.Model, input.Category, input.BusinessLevel, out.Rationale, actor, out.KnowledgeContext).Scan(&out.ID, &out.CreatedAt)
 	})
 	return out, storeError(e)
 }
@@ -355,16 +364,14 @@ func (s *Store) ListClassificationAISuggestions(ctx context.Context, ws, actor, 
 		if !exists {
 			return ErrNotFound
 		}
-		rows, e := tx.Query(ctx, `SELECT s.id,s.asset_id,s.asset_revision,s.profile_id,s.profile_revision,s.model,s.category,s.business_level,s.rationale,s.created_by,u.username,s.created_at,s.knowledge_context FROM plume.classification_ai_suggestions s JOIN plume.users u ON u.id=s.created_by WHERE s.workspace_id=$1 AND s.asset_id=$2 ORDER BY s.id DESC LIMIT 20`, ws, assetID)
+		rows, e := tx.Query(ctx, `SELECT s.id,s.asset_id,s.asset_revision,s.profile_id,s.profile_revision,s.category,s.business_level,s.created_by,s.created_at,s.knowledge_context FROM plume.classification_ai_suggestions s WHERE s.workspace_id=$1 AND s.asset_id=$2 ORDER BY s.id DESC LIMIT 20`, ws, assetID)
 		if e != nil {
 			return e
 		}
 		items, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationAISuggestion, error) {
 			var s ClassificationAISuggestion
-			e := row.Scan(&s.ID, &s.AssetID, &s.AssetRevision, &s.ProfileID, &s.ProfileRevision, &s.Model, &s.Category, &s.BusinessLevel, &s.Rationale, &s.CreatedBy, &s.Actor, &s.CreatedAt, &s.KnowledgeContext)
-			if len(s.KnowledgeContext) == 0 {
-				s.KnowledgeContext = nil
-			}
+			e := row.Scan(&s.ID, &s.AssetID, &s.AssetRevision, &s.ProfileID, &s.ProfileRevision, &s.Category, &s.BusinessLevel, &s.CreatedBy, &s.CreatedAt, &s.KnowledgeContext)
+			s.projectResult()
 			return s, e
 		})
 		return e

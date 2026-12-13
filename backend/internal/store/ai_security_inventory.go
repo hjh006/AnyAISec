@@ -59,20 +59,27 @@ type AIInventoryActivity struct {
 }
 
 type AIApplicationCoverage struct {
-	AuthorizedSources int64      `json:"authorizedSources"`
-	LastReportAt      *time.Time `json:"lastReportAt,omitempty"`
-	RecentReport      bool       `json:"recentReport"`
-	ExecutionReceipt  bool       `json:"executionReceipt"`
-	OutputHeldReceipt bool       `json:"outputHeldReceipt"`
+	AuthorizedSources      int64      `json:"authorizedSources"`
+	IntakeReadySources     int64      `json:"intakeReadySources"`
+	CapacityReachedSources int64      `json:"capacityReachedSources"`
+	LastReportAt           *time.Time `json:"lastReportAt,omitempty"`
+	LastObservationAt      *time.Time `json:"lastObservationAt,omitempty"`
+	RecentReport           bool       `json:"recentReport"`
+	RecentObservation      bool       `json:"recentObservation"`
+	ExecutionReceipt       bool       `json:"executionReceipt"`
+	OutputHeldReceipt      bool       `json:"outputHeldReceipt"`
 }
 
 type AIPublishedCoverage struct {
-	WindowDays     int   `json:"windowDays"`
-	PublishedApps  int64 `json:"publishedApps"`
-	AuthorizedApps int64 `json:"authorizedApps"`
-	ReportingApps  int64 `json:"reportingApps"`
-	ExecutionApps  int64 `json:"executionApps"`
-	OutputHeldApps int64 `json:"outputHeldApps"`
+	WindowDays                     int   `json:"windowDays"`
+	PublishedApps                  int64 `json:"publishedApps"`
+	AuthorizedApps                 int64 `json:"authorizedApps"`
+	IntakeReadyApps                int64 `json:"intakeReadyApps"`
+	AppsWithCapacityReachedSources int64 `json:"appsWithCapacityReachedSources"`
+	ReportingApps                  int64 `json:"reportingApps"`
+	RecentlyObservedApps           int64 `json:"recentlyObservedApps"`
+	ExecutionApps                  int64 `json:"executionApps"`
+	OutputHeldApps                 int64 `json:"outputHeldApps"`
 }
 
 type AIInventoryApplication struct {
@@ -157,7 +164,7 @@ func (s *Store) AISecurityInventory(ctx context.Context, ws, actor int64) (out A
 // catalog. Source reports are authorized for the current digest and describe
 // executions they observed. They cannot establish coverage of other traffic.
 func readAIPublishedCoverage(ctx context.Context, tx pgx.Tx, ws int64, asOf time.Time) (AIPublishedCoverage, map[string]*AIApplicationCoverage, error) {
-	summary := AIPublishedCoverage{WindowDays: 7}
+	summary := AIPublishedCoverage{WindowDays: aiRuntimeObservationDays}
 	applications := make(map[string]*AIApplicationCoverage)
 	rows, err := tx.Query(ctx, `
 		WITH apps AS (
@@ -169,7 +176,7 @@ func readAIPublishedCoverage(ctx context.Context, tx pgx.Tx, ws int64, asOf time
 			) AS configured(app)
 			WHERE c.workspace_id=$1 AND c.published_revision>0 AND app->'enabled'='true'::jsonb AND app->>'id'<>''
 		), sources AS (
-			SELECT s.id,s.application_id,s.last_seen,s.last_seen BETWEEN $2 AND $3 AS recent
+			SELECT s.id,s.application_id,s.last_seen,s.last_observed_at,s.receipt_count,s.last_seen BETWEEN $2 AND $3 AS recent
 			FROM apps a JOIN plume.ai_security_runtime_sources s
 			  ON s.workspace_id=$1 AND s.application_id=a.id AND s.catalog_digest=a.published_digest
 			WHERE s.revoked_at IS NULL AND EXISTS (
@@ -177,22 +184,32 @@ func readAIPublishedCoverage(ctx context.Context, tx pgx.Tx, ws int64, asOf time
 				WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'
 			)
 		), coverage AS (
-			SELECT s.application_id,count(*) AS source_count,max(s.last_seen) AS last_report_at,
-			    bool_or(s.recent) AS recent_report,bool_or(e.attempted) AS execution_receipt,
-			    bool_or(e.output_held) AS output_held_receipt
+			SELECT s.application_id,count(*) AS source_count,
+				count(*) FILTER (WHERE s.receipt_count<$4) AS intake_ready,
+				count(*) FILTER (WHERE s.receipt_count>=$4) AS capacity_reached,
+				max(s.last_seen) AS last_report_at,max(s.last_observed_at) AS last_observation_at,
+				bool_or(s.recent) AS recent_report,
+				bool_or(s.last_observed_at BETWEEN $2 AND $3) AS recent_observation,
+				bool_or(e.attempted) AS execution_receipt,bool_or(e.output_held) AS output_held_receipt
 			FROM sources s LEFT JOIN LATERAL (
 				SELECT true AS attempted,bool_or(record#>>'{execution,outcome}'='blocked_output') AS output_held
-				FROM plume.ai_security_runtime_events
+				FROM plume.retained_ai_runtime_events
 				WHERE s.recent AND source_id=s.id AND received_at BETWEEN $2 AND $3
 					AND record->>'stage'='completed' AND record#>'{execution,attempted}'='true'::jsonb
+					-- The same event must be recent on both clocks. Recently
+					-- uploaded backlog and unrelated heartbeats are insufficient.
+					AND CASE WHEN record->>'observedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+						AND pg_input_is_valid(record->>'observedAt','timestamp with time zone')
+						THEN (record->>'observedAt')::timestamptz BETWEEN $2 AND $3 ELSE false END
 					AND record#>>'{execution,outcome}' IN ('succeeded','failed','unknown','blocked_output')
 				HAVING count(*)>0
 			) e ON true GROUP BY s.application_id
 		)
-		SELECT a.id,COALESCE(c.source_count,0),c.last_report_at,COALESCE(c.recent_report,false),
+		SELECT a.id,COALESCE(c.source_count,0),COALESCE(c.intake_ready,0),COALESCE(c.capacity_reached,0),
+			c.last_report_at,c.last_observation_at,COALESCE(c.recent_report,false),COALESCE(c.recent_observation,false),
 			COALESCE(c.execution_receipt,false),COALESCE(c.output_held_receipt,false)
 		FROM apps a LEFT JOIN coverage c ON c.application_id=a.id
-	`, ws, asOf.AddDate(0, 0, -summary.WindowDays), asOf)
+	`, ws, asOf.AddDate(0, 0, -summary.WindowDays), asOf, aiRuntimeReceiptLimit)
 	if err != nil {
 		return summary, nil, err
 	}
@@ -200,7 +217,8 @@ func readAIPublishedCoverage(ctx context.Context, tx pgx.Tx, ws int64, asOf time
 	for rows.Next() {
 		var id string
 		app := &AIApplicationCoverage{}
-		if err := rows.Scan(&id, &app.AuthorizedSources, &app.LastReportAt, &app.RecentReport, &app.ExecutionReceipt, &app.OutputHeldReceipt); err != nil {
+		if err := rows.Scan(&id, &app.AuthorizedSources, &app.IntakeReadySources, &app.CapacityReachedSources,
+			&app.LastReportAt, &app.LastObservationAt, &app.RecentReport, &app.RecentObservation, &app.ExecutionReceipt, &app.OutputHeldReceipt); err != nil {
 			return summary, nil, err
 		}
 		applications[id] = app
@@ -208,8 +226,17 @@ func readAIPublishedCoverage(ctx context.Context, tx pgx.Tx, ws int64, asOf time
 		if app.AuthorizedSources > 0 {
 			summary.AuthorizedApps++
 		}
+		if app.IntakeReadySources > 0 {
+			summary.IntakeReadyApps++
+		}
+		if app.CapacityReachedSources > 0 {
+			summary.AppsWithCapacityReachedSources++
+		}
 		if app.RecentReport {
 			summary.ReportingApps++
+		}
+		if app.RecentObservation {
+			summary.RecentlyObservedApps++
 		}
 		if app.ExecutionReceipt {
 			summary.ExecutionApps++
@@ -309,7 +336,7 @@ func inventoryActivities(ctx context.Context, tx pgx.Tx, ws int64, out *AISecuri
 	const examplesPerApp = 5
 	rows, err := tx.Query(ctx, `
 		WITH bindings AS (
-			SELECT b.application_id,a.id,a.name,a.asset_id,assets.owner_team,
+			SELECT b.application_id,a.id,'处理活动 #' || a.id::text AS name,a.asset_id,assets.owner_team,
 				row_number() OVER (PARTITION BY b.application_id ORDER BY a.id DESC) AS rank,
 				count(*) OVER (PARTITION BY b.application_id) AS total
 			FROM plume.ai_activity_applications b JOIN plume.activities a

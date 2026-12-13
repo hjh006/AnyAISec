@@ -66,6 +66,59 @@ func endpointApplied(t *testing.T, f assessmentSourceFixture, digest string, p E
 	}
 	return r
 }
+func TestEndpointPolicyScopePrecedesPageLimit(t *testing.T) {
+	f, source, _, heartbeat, reviewer := endpointSessionFixture(t)
+	ctx := t.Context()
+	target := endpointSessionApproved(t, f, source, heartbeat, reviewer, "monitor")
+	other := endpointProposal(source, heartbeat, target.Channel)
+	for range 100 {
+		p, err := f.repo.CreateEndpointPolicy(ctx, f.ws.ID, f.user.ID, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.repo.DecideEndpointPolicy(ctx, f.ws.ID, f.user.ID, p.ID, p.Revision, "revoke", "Rotate fixture policy"); err != nil {
+			t.Fatal(err)
+		}
+		other.Revision = p.Revision
+	}
+	page, err := f.repo.ListEndpointPolicies(ctx, f.ws.ID, reviewer, source.ID, target.Channel, "")
+	if err != nil || len(page) != 100 || page[99].ID <= target.ID {
+		t.Fatal("expected a full page of newer revisions in another scope", err)
+	}
+	scoped, err := f.repo.ListEndpointPolicies(ctx, f.ws.ID, reviewer, source.ID, target.Channel, target.Scope)
+	if err != nil || len(scoped) != 1 || scoped[0].ID != target.ID || scoped[0].Revision != target.Revision {
+		t.Fatal("selected revision was hidden by the unfiltered page limit", err)
+	}
+	update := endpointSessionProposal(source, heartbeat, "monitor")
+	update.Revision = scoped[0].Revision
+	next, err := f.repo.CreateEndpointPolicy(ctx, f.ws.ID, f.user.ID, update)
+	if err != nil || next.Revision != target.Revision+1 {
+		t.Fatal("could not save with the retrieved revision", err)
+	}
+}
+
+func TestEndpointDevicesPreferActiveSourcesAfterRotation(t *testing.T) {
+	f := assessmentSourceTestStore(t)
+	ctx := t.Context()
+	source, _, h := endpointTestSource(t, f)
+	_, err := f.pool.Exec(ctx, `WITH retired AS (
+		INSERT INTO plume.operations_sources(workspace_id,actor_id,name,kind,owner_team,token_digest,revoked_at)
+		SELECT workspace_id,actor_id,'old',kind,owner_team,encode(sha256((token_digest || n)::bytea),'hex'),now()
+		FROM plume.operations_sources CROSS JOIN generate_series(1,100) n WHERE id=$1 RETURNING id
+	)
+	INSERT INTO plume.endpoint_devices(source_id,workspace_id,device_ref,os,heartbeat,heartbeat_digest,observed_at)
+	SELECT retired.id,workspace_id,device_ref,os,heartbeat,heartbeat_digest,observed_at
+	FROM plume.endpoint_devices CROSS JOIN retired WHERE source_id=$1`, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices, err := f.repo.ListEndpointDevices(ctx, f.ws.ID, f.user.ID)
+	if err != nil || len(devices) != 100 || devices[0].SourceID != source.ID || !devices[0].Current ||
+		devices[0].DeviceRef != h.DeviceRef || devices[1].Current {
+		t.Fatal("active device lost or retired device trusted", err)
+	}
+}
+
 func TestEndpointChannelsLifecycleBindingsAndFrozenEvidence(t *testing.T) {
 	f := assessmentSourceTestStore(t)
 	ctx := t.Context()
@@ -96,6 +149,14 @@ func TestEndpointChannelsLifecycleBindingsAndFrozenEvidence(t *testing.T) {
 		t.Fatal("approval missing or claimed applied", p)
 	}
 	originalDigest := p.Digest
+	// Simulate a pre-upgrade heartbeat with the exact original inputs.
+	_, err = f.pool.Exec(ctx, "UPDATE plume.endpoint_devices SET heartbeat=$2 WHERE source_id=$1", source.ID, h)
+	must(err)
+	legacy, err := f.repo.EndpointPoliciesForAgent(ctx, digest, h.DeviceRef)
+	must(err)
+	if len(legacy.Policies) != 1 || legacy.Policies[0].Digest != originalDigest || legacy.Policies[0].AgentVersion == h.AgentVersion {
+		t.Fatal("legacy heartbeat lost its binding or exposed the original version label")
+	}
 	event := endpointEvent(t, f, p, "before-receipt", "preflight", "blocked")
 	if _, _, err = f.repo.ReceiveSecurityEvent(ctx, digest, event); !errors.Is(err, ErrEvidenceRequired) {
 		t.Fatal("event without applied receipt", err)
@@ -157,8 +218,13 @@ func TestEndpointChannelsLifecycleBindingsAndFrozenEvidence(t *testing.T) {
 	if _, err = f.repo.DecideEndpointPolicy(ctx, f.ws.ID, operator, second.ID, second.Revision, "revoke", "stop"); !errors.Is(err, ErrForbidden) {
 		t.Fatal("operator revoked", err)
 	}
-	_, err = f.repo.DecideEndpointPolicy(ctx, f.ws.ID, f.user.ID, second.ID, second.Revision, "revoke", "stop")
+	revoked, err := f.repo.DecideEndpointPolicy(ctx, f.ws.ID, f.user.ID, second.ID, second.Revision, "revoke", "private stop note")
 	must(err)
+	var decisionNote string
+	must(f.pool.QueryRow(ctx, "SELECT decision_note FROM plume.endpoint_channel_policies WHERE id=$1", second.ID).Scan(&decisionNote))
+	if decisionNote != "revoked" || revoked.DecisionNote != decisionNote {
+		t.Fatal("revoke persisted free text or lost decision code")
+	}
 	bundle, err = f.repo.EndpointPoliciesForAgent(ctx, digest, h.DeviceRef)
 	must(err)
 	if len(bundle.Policies) != 0 {

@@ -41,13 +41,13 @@ func readReportAssessmentReferences(ctx context.Context, tx pgx.Tx, ws int64, re
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, e := tx.Query(ctx, `SELECT id,kind,title,status,activity_id,template_revision_id,revision,updated_at,stale,reassessment_pending FROM(SELECT DISTINCT ON(activity_id,kind) id,kind,title,status,activity_id,template_revision_id,revision,updated_at,stale,reassessment_pending FROM plume.assessments WHERE workspace_id=$1 AND activity_id=ANY($2) ORDER BY activity_id,kind,id DESC) recent ORDER BY activity_id,kind LIMIT 201`, ws, ids)
+	rows, e := tx.Query(ctx, `SELECT id,kind,status,activity_id,template_revision_id,revision,updated_at,stale,reassessment_pending FROM(SELECT DISTINCT ON(activity_id,kind) id,kind,status,activity_id,template_revision_id,revision,updated_at,stale,reassessment_pending FROM plume.assessments WHERE workspace_id=$1 AND activity_id=ANY($2) ORDER BY activity_id,kind,id DESC) recent ORDER BY activity_id,kind LIMIT 201`, ws, ids)
 	if e != nil {
 		return e
 	}
 	items, e := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportAssessmentReference, error) {
 		var r ReportAssessmentReference
-		e := row.Scan(&r.ID, &r.Kind, &r.Title, &r.Status, &r.ActivityID, &r.TemplateRevisionID, &r.Revision, &r.UpdatedAt, &r.Stale, &r.ReassessmentPending)
+		e := row.Scan(&r.ID, &r.Kind, &r.Status, &r.ActivityID, &r.TemplateRevisionID, &r.Revision, &r.UpdatedAt, &r.Stale, &r.ReassessmentPending)
 		return r, e
 	})
 	if e != nil {

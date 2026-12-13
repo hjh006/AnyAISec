@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/collector"
@@ -15,12 +16,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// The gateway installs a complete snapshot, including pending release commands.
+const gatewayControlLimit = 200
+
+const gatewayOutstandingStatuses = "status IN ('approved','applied','rollback_requested')"
+
 const controlActionSelect = `SELECT a.id,a.kind,u.username,COALESCE(p.username,''),a.runtime_source_id,a.operations_source_id,a.asset_id,a.check_id,a.spec,a.reason,a.status,a.revision,a.result,a.expires_at,a.created_at,a.updated_at FROM plume.control_actions a JOIN plume.users u ON u.id=a.actor_id LEFT JOIN plume.users p ON p.id=a.approved_by`
 
 func scanControlAction(row pgx.Row) (ControlAction, error) {
 	var a ControlAction
-	err := row.Scan(&a.ID, &a.Kind, &a.Actor, &a.ApprovedBy, &a.RuntimeSourceID, &a.OperationsSourceID, &a.AssetID, &a.CheckID, &a.Spec, &a.Reason, &a.Status, &a.Revision, &a.Result, &a.ExpiresAt, &a.CreatedAt, &a.UpdatedAt)
+	err := row.Scan(a.scanFields()...)
 	return a, storeError(err)
+}
+func (a *ControlAction) scanFields() []any {
+	return []any{&a.ID, &a.Kind, &a.Actor, &a.ApprovedBy, &a.RuntimeSourceID, &a.OperationsSourceID, &a.AssetID, &a.CheckID, &a.Spec, &a.Reason, &a.Status, &a.Revision, &a.Result, &a.ExpiresAt, &a.CreatedAt, &a.UpdatedAt}
 }
 func controlOptionalID(id int64) *int64 {
 	if id == 0 {
@@ -49,22 +58,8 @@ func currentOperationsScope(ctx context.Context, tx pgx.Tx, workspaceID int64, s
 	return current.Source == scope.Source && current.Host == scope.Host && current.Port == scope.Port && current.Database == scope.Database && slices.Equal(current.Schemas, scope.Schemas), nil
 }
 func (s *Store) ListControlActions(ctx context.Context, workspaceID, actorID int64) ([]ControlAction, error) {
-	var result []ControlAction
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, controlActionSelect+" WHERE a.workspace_id=$1 ORDER BY a.id DESC LIMIT 200", workspaceID)
-		if err != nil {
-			return err
-		}
-		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ControlAction, error) { return scanControlAction(row) })
-		return err
-	})
-	if result == nil {
-		result = []ControlAction{}
-	}
-	return result, err
+	page, err := s.OperationsControlActionsPage(ctx, workspaceID, actorID, OperationsControlPageQuery{OperationsPageQuery: OperationsPageQuery{Limit: OperationsPageLimit}})
+	return page.Items, err
 }
 func (s *Store) ControlAction(ctx context.Context, workspaceID, actorID, id int64) (ControlAction, error) {
 	var a ControlAction
@@ -73,26 +68,39 @@ func (s *Store) ControlAction(ctx context.Context, workspaceID, actorID, id int6
 			return err
 		}
 		var err error
-		a, err = scanControlAction(tx.QueryRow(ctx, controlActionSelect+" WHERE a.workspace_id=$1 AND a.id=$2", workspaceID, id))
+		a, err = scanControlActionResult(tx.QueryRow(ctx, controlActionResultSelect+" WHERE a.workspace_id=$1 AND a.id=$2", workspaceID, id))
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT e.action,u.username,e.note,e.automated,e.created_at FROM plume.control_action_events e JOIN plume.users u ON u.id=e.actor_id WHERE e.workspace_id=$1 AND e.action_id=$2 ORDER BY e.id`, workspaceID, id)
+		rows, err := tx.Query(ctx, `SELECT e.action,e.actor_id,e.note,e.automated,e.created_at FROM plume.control_action_events e WHERE e.workspace_id=$1 AND e.action_id=$2 ORDER BY e.id`, workspaceID, id)
 		if err != nil {
 			return err
 		}
 		a.Events, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ControlEvent, error) {
-			var e ControlEvent
-			err := row.Scan(&e.Action, &e.Actor, &e.Note, &e.Automated, &e.CreatedAt)
-			return e, err
+			var action, note string
+			var actor int64
+			var automated bool
+			var at time.Time
+			err := row.Scan(&action, &actor, &note, &automated, &at)
+			view := controlEventView(a.Kind, action, actor, note, automated)
+			view.CreatedAt = at
+			return view, err
 		})
 		return err
 	})
 	return a, err
 }
 func (s *Store) CreateControlAction(ctx context.Context, workspaceID, actorID int64, input ControlActionInput) (ControlAction, error) {
+	return s.createControlAction(ctx, workspaceID, actorID, input, "")
+}
+
+func (s *Store) createControlAction(ctx context.Context, workspaceID, actorID int64, input ControlActionInput, scenarioPrefix string) (ControlAction, error) {
 	if !validCheckText(input.Reason, 400) || input.DurationMinutes < 1 || input.DurationMinutes > 1440 || input.AssetID < 0 || input.CheckID < 0 {
 		return ControlAction{}, ErrInvalid
+	}
+	reason := controlReasonCode(input.Reason, "manual_request")
+	if scenarioPrefix != "" {
+		reason = "scenario_finding"
 	}
 	var id int64
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -109,9 +117,15 @@ func (s *Store) CreateControlAction(ctx context.Context, workspaceID, actorID in
 			if input.RuntimeSourceID < 1 || input.OperationsSourceID != 0 || input.Role != "" {
 				return ErrInvalid
 			}
-			err := tx.QueryRow(ctx, `SELECT s.service FROM plume.runtime_security_sources s WHERE s.workspace_id=$1 AND s.id=$2 AND s.kind='gateway' AND s.revoked_at IS NULL`, workspaceID, input.RuntimeSourceID).Scan(&spec.Service)
+			err := tx.QueryRow(ctx, `SELECT s.service FROM plume.runtime_security_sources s WHERE s.workspace_id=$1 AND s.id=$2 AND s.kind='gateway' AND s.revoked_at IS NULL FOR SHARE`, workspaceID, input.RuntimeSourceID).Scan(&spec.Service)
 			if err != nil {
 				return storeError(err)
+			}
+			if IsRuntimeResultRoute(input.Route) {
+				input.Route, err = resolveGatewayRouteScope(ctx, tx, workspaceID, input.RuntimeSourceID, input.Method, input.Route)
+				if err != nil {
+					return err
+				}
 			}
 			o, err := runtimesecurity.NormalizeObservation(runtimesecurity.Observation{Method: input.Method, Route: input.Route, Status: 403, ObservedAt: time.Now()})
 			if err != nil {
@@ -145,16 +159,38 @@ func (s *Store) CreateControlAction(ctx context.Context, workspaceID, actorID in
 			if !validCheckText(roleName, 63) {
 				return ErrInvalid
 			}
-			allowed := false
-			for _, grant := range table.Grants {
-				if grant.Column == "" && grant.Privilege == "SELECT" && !grant.Grantable && (roleName == "PUBLIC" && grant.Public || roleName != "PUBLIC" && grant.Grantee == roleName && !grant.Public) {
-					allowed = true
+			// The legacy picker sends the registered role; a signed role is
+			// accepted only if it resolves to one actual eligible grant here.
+			var key flowResultKey
+			if strings.HasPrefix(roleName, "~") {
+				key, err = loadFlowResultKey(ctx, tx, workspaceID)
+				if err != nil {
+					return err
 				}
 			}
-			if !allowed || !slices.Contains(scope.Schemas, table.Schema) {
+			matchedRole := ""
+			for _, grant := range table.Grants {
+				if grant.Column != "" || grant.Privilege != "SELECT" || grant.Grantable {
+					continue
+				}
+				registered := grant.Grantee
+				if grant.Public {
+					registered = "PUBLIC"
+				} else if registered == "PUBLIC" {
+					continue
+				}
+				if registered != roleName && !(len(key) > 0 && !grant.Public && key.ref("pg-role", registered) == roleName) {
+					continue
+				}
+				if matchedRole != "" && matchedRole != registered {
+					return ErrInvalid
+				}
+				matchedRole = registered
+			}
+			if matchedRole == "" || !slices.Contains(scope.Schemas, table.Schema) {
 				return ErrEvidenceRequired
 			}
-			spec = ControlSpec{Host: scope.Host, Port: scope.Port, Database: scope.Database, Schema: table.Schema, Table: table.Name, Role: roleName, ExpectedSelect: true}
+			spec = ControlSpec{Host: scope.Host, Port: scope.Port, Database: scope.Database, Schema: table.Schema, Table: table.Name, Role: matchedRole, ExpectedSelect: true}
 		default:
 			return ErrInvalid
 		}
@@ -209,10 +245,17 @@ func (s *Store) CreateControlAction(ctx context.Context, workspaceID, actorID in
 				}
 			}
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO plume.control_actions(workspace_id,actor_id,kind,runtime_source_id,operations_source_id,asset_id,check_id,spec,reason,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+make_interval(mins=>$10)) RETURNING id`, workspaceID, actorID, input.Kind, controlOptionalID(input.RuntimeSourceID), controlOptionalID(input.OperationsSourceID), controlOptionalID(input.AssetID), controlOptionalID(input.CheckID), spec, input.Reason, input.DurationMinutes).Scan(&id); err != nil {
+		if input.Kind == "block_api" && runtimesecurity.ValidGatewayRouteResult(spec.Route) {
+			key, err := loadFlowResultKey(ctx, tx, workspaceID)
+			if err != nil {
+				return err
+			}
+			spec.Service = key.service(spec.Service)
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO plume.control_actions(workspace_id,actor_id,kind,runtime_source_id,operations_source_id,asset_id,check_id,spec,reason,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+make_interval(mins=>$10)) RETURNING id`, workspaceID, actorID, input.Kind, controlOptionalID(input.RuntimeSourceID), controlOptionalID(input.OperationsSourceID), controlOptionalID(input.AssetID), controlOptionalID(input.CheckID), spec, scenarioPrefix+reason, input.DurationMinutes).Scan(&id); err != nil {
 			return err
 		}
-		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "proposed", input.Reason, false)
+		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "proposed", reason, false)
 	})
 	if err != nil {
 		return ControlAction{}, storeError(err)
@@ -220,7 +263,7 @@ func (s *Store) CreateControlAction(ctx context.Context, workspaceID, actorID in
 	return s.ControlAction(ctx, workspaceID, actorID, id)
 }
 func (s *Store) ApproveControlAction(ctx context.Context, workspaceID, actorID, id, revision int64) (ControlAction, error) {
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		role, err := checkRole(ctx, tx, workspaceID, actorID, true)
 		if err != nil {
 			return err
@@ -289,27 +332,56 @@ func (s *Store) ApproveControlAction(ctx context.Context, workspaceID, actorID, 
 		if duplicate {
 			return ErrConflict
 		}
+		if kind == "block_api" {
+			if err := checkGatewayControlCapacity(ctx, tx, workspaceID, sourceID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE plume.control_actions SET approved_by=$3,status='approved',revision=revision+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, workspaceID, id, actorID); err != nil {
 			return err
 		}
-		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "approved", "批准限定目标、有效期及回滚范围", false)
+		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "approved", "independent_approval", false)
 	})
 	if err != nil {
 		return ControlAction{}, err
 	}
 	return s.ControlAction(ctx, workspaceID, actorID, id)
 }
+
+// Call after locking the source, in READ COMMITTED: expired blocks still need
+// a release receipt before they leave the complete command snapshot.
+func checkGatewayControlCapacity(ctx context.Context, tx pgx.Tx, workspaceID, sourceID int64) error {
+	var full bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.control_actions
+		WHERE workspace_id=$1 AND runtime_source_id=$2 AND kind='block_api' AND `+gatewayOutstandingStatuses+`
+		LIMIT 1 OFFSET $3)`, workspaceID, sourceID, gatewayControlLimit-1).Scan(&full); err != nil {
+		return err
+	}
+	if full {
+		return ErrRuntimeLimit
+	}
+	return nil
+}
+
 func (s *Store) RollbackControlAction(ctx context.Context, workspaceID, actorID, id, revision int64, reason string) (ControlAction, error) {
 	if !validCheckText(reason, 400) {
 		return ControlAction{}, ErrInvalid
 	}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		role, err := checkRole(ctx, tx, workspaceID, actorID, true)
 		if err != nil {
 			return err
 		}
 		if !checkEditor(role) {
 			return ErrForbidden
+		}
+		// Order locks as for approval. A failed action requesting release
+		// re-enters the gateway snapshot and competes for the same capacity.
+		var sourceID *int64
+		if err := tx.QueryRow(ctx, `SELECT (SELECT s.id FROM plume.runtime_security_sources s
+			WHERE s.workspace_id=a.workspace_id AND s.id=a.runtime_source_id FOR NO KEY UPDATE)
+			FROM plume.control_actions a WHERE a.workspace_id=$1 AND a.id=$2`, workspaceID, id).Scan(&sourceID); err != nil {
+			return storeError(err)
 		}
 		var status string
 		var stored int64
@@ -319,10 +391,15 @@ func (s *Store) RollbackControlAction(ctx context.Context, workspaceID, actorID,
 		if stored != revision || !slices.Contains([]string{"approved", "applied", "failed"}, status) {
 			return ErrConflict
 		}
+		if status == "failed" && sourceID != nil {
+			if err := checkGatewayControlCapacity(ctx, tx, workspaceID, *sourceID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE plume.control_actions SET status='rollback_requested',revision=revision+1,lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, workspaceID, id); err != nil {
 			return err
 		}
-		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "rollback_requested", reason, false)
+		return recordControlEvent(ctx, tx, workspaceID, id, actorID, "rollback_requested", controlReasonCode(reason, "manual_rollback"), false)
 	})
 	if err != nil {
 		return ControlAction{}, err
@@ -356,7 +433,7 @@ func (s *Store) RuntimeControlCommands(ctx context.Context, digest string) ([]Co
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id,revision,status,spec,expires_at FROM plume.control_actions WHERE workspace_id=$1 AND runtime_source_id=$2 AND status IN ('approved','applied','rollback_requested') ORDER BY id LIMIT 201`, workspaceID, sourceID)
+		rows, err := tx.Query(ctx, `SELECT id,revision,status,spec,expires_at FROM plume.control_actions WHERE workspace_id=$1 AND runtime_source_id=$2 AND `+gatewayOutstandingStatuses+` ORDER BY id LIMIT $3`, workspaceID, sourceID, gatewayControlLimit+1)
 		if err != nil {
 			return err
 		}
@@ -377,7 +454,7 @@ func (s *Store) RuntimeControlCommands(ctx context.Context, digest string) ([]Co
 		if err != nil {
 			return err
 		}
-		if len(result) > 200 {
+		if len(result) > gatewayControlLimit {
 			return ErrRuntimeLimit
 		}
 		return nil
@@ -386,7 +463,10 @@ func (s *Store) RuntimeControlCommands(ctx context.Context, digest string) ([]Co
 }
 
 func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, input ControlReceipt) error {
-	if input.ActionID < 1 || input.Revision < 1 || !slices.Contains([]string{"apply", "rollback"}, input.Result.Phase) || !slices.Contains([]string{"route_blocked", "route_released", "select_revoked", "select_restored", "scope_changed", "database_unavailable", "permission_denied", "execution_failed", "expired", "configuration_mismatch"}, input.Result.Code) || input.Result.ObservedAt.IsZero() || input.Result.ObservedAt.Before(time.Now().Add(-24*time.Hour)) || input.Result.ObservedAt.After(time.Now().Add(5*time.Minute)) {
+	if input.ActionID < 1 || input.Revision < 1 || !slices.Contains([]string{"apply", "rollback"}, input.Result.Phase) || controlReceiptCode(input.Result.Code) == "" || !input.Result.Success && controlFailureCode(input.Result.Code) == "" || input.Result.ObservedAt.IsZero() || input.Result.ObservedAt.After(time.Now().Add(5*time.Minute)) {
+		return ErrInvalid
+	}
+	if kind == "gateway" && (input.Lease != "" || input.Result.HadSelect != nil || input.Result.HasSelect != nil) {
 		return ErrInvalid
 	}
 	input.Result.ObservedAt = input.Result.ObservedAt.UTC().Truncate(time.Microsecond)
@@ -437,6 +517,11 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 		if storedReceipt != nil && *storedReceipt == receiptDigest {
 			return nil
 		}
+		// An authenticated retry of the identical frozen receipt above is safe
+		// after the intake window. Newly offered evidence must still be fresh.
+		if input.Result.ObservedAt.Before(time.Now().Add(-24 * time.Hour)) {
+			return ErrInvalid
+		}
 		if storedRevision != input.Revision || input.Result.ObservedAt.Before(created) {
 			return ErrConflict
 		}
@@ -447,8 +532,17 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 			return ErrConflict
 		}
 		phase := input.Result.Phase
-		if phase == "apply" && (status != "approved" || !input.Result.ObservedAt.Before(expiry)) || phase == "rollback" && (status != "rollback_requested" && time.Now().Before(expiry)) {
+		if phase == "apply" && (status != "approved" || !input.Result.ObservedAt.Before(expiry)) {
 			return ErrConflict
+		}
+		if phase == "rollback" && status != "rollback_requested" {
+			// The gateway releases its approved temporary route at expiry.
+			// Restoring a database privilege always needs an explicit rollback.
+			gatewayExpiry := actionKind == "block_api" && kind == "gateway" && (status == "approved" || status == "applied") &&
+				!time.Now().Before(expiry) && !input.Result.ObservedAt.Before(expiry)
+			if !gatewayExpiry {
+				return ErrConflict
+			}
 		}
 		if input.Result.Success {
 			if actionKind == "block_api" && (phase == "apply" && input.Result.Code != "route_blocked" || phase == "rollback" && input.Result.Code != "route_released") {
@@ -507,6 +601,13 @@ func (s *Store) ClaimPostgresControl(ctx context.Context, digest, leaseID string
 			return err
 		}
 		if !current {
+			var retired bool
+			if err = tx.QueryRow(ctx, `SELECT `+retiredPostgresControl+` FROM plume.operations_sources o WHERE o.workspace_id=$1 AND o.id=$2`, workspaceID, source.ID).Scan(&retired); err != nil {
+				return err
+			}
+			if retired {
+				return ErrControlRetired
+			}
 			return ErrConflict
 		}
 		var next ControlCommand
@@ -526,7 +627,7 @@ func (s *Store) ClaimPostgresControl(ctx context.Context, digest, leaseID string
 			next.Phase = "rollback"
 		}
 		next.Lease = leaseID
-		next.Original = result
+		next.Original = controlResultView("revoke_select", result)
 		if _, err := tx.Exec(ctx, "UPDATE plume.control_actions SET lease_id=$3,lease_until=clock_timestamp()+interval '45 seconds' WHERE workspace_id=$1 AND id=$2", workspaceID, next.ID, leaseID); err != nil {
 			return err
 		}

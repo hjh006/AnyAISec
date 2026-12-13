@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,11 +27,13 @@ import (
 
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
 	"github.com/hjh006/scarlet-plume/backend/internal/httpapi"
-	"github.com/hjh006/scarlet-plume/backend/internal/managed"
+
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,59}$`)
+
+const readinessTimeout = 2 * time.Second
 
 func main() {
 	if err := run(); err != nil {
@@ -51,7 +55,13 @@ func loopback(host string) bool {
 }
 
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, or add-reviewer")
+	mode := flag.String("mode", "serve", "serve, migrate, project-history, transfer-inventory, bootstrap, or add-reviewer")
+	inventoryWorkspace := flag.String("inventory-workspace", "", "workspace slug for transfer-inventory")
+	inventoryJob := flag.Int64("inventory-job", 0, "existing managed PostgreSQL job ID")
+	inventoryRevision := flag.Int64("inventory-revision", 0, "expected connection revision")
+	applyInventory := flag.Bool("apply-inventory", false, "replace a legacy connection with a customer-side inventory binding")
+	historyWorkspace := flag.String("history-workspace", "", "one workspace slug for project-history")
+	applyHistory := flag.Bool("apply-history", false, "commit the history projection instead of rolling it back")
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	web := flag.String("web", "", "path to built Vue dist (optional)")
 	allowLoopback := flag.Bool("allow-insecure-loopback", false, "allow a localhost HTTP origin and plaintext PostgreSQL on literal loopback only")
@@ -60,10 +70,24 @@ func run() error {
 	tlsCert := flag.String("tls-cert", "", "HTTPS companion server certificate")
 	tlsKey := flag.String("tls-key", "", "HTTPS companion server private key")
 	flag.Parse()
+	if *mode != "transfer-inventory" && (*inventoryWorkspace != "" || *inventoryJob != 0 || *inventoryRevision != 0 || *applyInventory) {
+		return errors.New("inventory flags require transfer-inventory mode")
+	}
 	switch *mode {
+	case "transfer-inventory":
+		if !slugPattern.MatchString(*inventoryWorkspace) || *inventoryJob < 1 || *historyWorkspace != "" || *applyHistory || *applyInventory && *inventoryRevision < 1 {
+			return errors.New("select one workspace, job and (to apply) revision for transfer-inventory")
+		}
+	case "project-history":
+		if !slugPattern.MatchString(*historyWorkspace) {
+			return errors.New("project-history requires a workspace slug")
+		}
 	case "serve", "migrate", "bootstrap", "add-reviewer":
+		if *applyHistory || *historyWorkspace != "" {
+			return errors.New("history flags require project-history mode")
+		}
 	default:
-		return errors.New("mode must be serve, migrate, bootstrap, or add-reviewer")
+		return errors.New("mode must be serve, migrate, project-history, transfer-inventory, bootstrap, or add-reviewer")
 	}
 
 	origin := envDefault("SCARLET_ORIGIN", "http://127.0.0.1:5173")
@@ -99,7 +123,11 @@ func run() error {
 	poolConfig.ConnConfig.RuntimeParams["application_name"] = "scarlet-plume-go"
 	poolConfig.MaxConns = 10
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	timeout := 30 * time.Second
+	if *mode == "project-history" {
+		timeout = 20 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
@@ -112,6 +140,31 @@ func run() error {
 
 	st := store.New(pool)
 	switch *mode {
+	case "transfer-inventory":
+		if err := st.Ready(ctx); err != nil {
+			return errors.New("apply migrations before transfer-inventory")
+		}
+		request := store.InventoryTransferRequest{Revision: *inventoryRevision, Apply: *applyInventory}
+		if request.Apply {
+			request.TokenDigest = os.Getenv("SCARLET_INVENTORY_TOKEN_DIGEST")
+		}
+		plan, err := st.TransferInventoryLocal(ctx, *inventoryWorkspace, *inventoryJob, request)
+		if err != nil {
+			return errors.New("inventory transfer not confirmed. Check authorization, lease, revision, token digest and audit chain")
+		}
+		return json.NewEncoder(os.Stdout).Encode(plan)
+	case "project-history":
+		if err := st.Ready(ctx); err != nil {
+			return errors.New("apply migrations before project-history")
+		}
+		result, err := st.ProjectHistory(ctx, *historyWorkspace, *applyHistory)
+		if err != nil {
+			return err
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			return errors.New("could not print history counts")
+		}
+		return nil
 	case "migrate":
 		if err := st.Migrate(ctx); err != nil {
 			return errors.New("could not apply Scarlet Plume database migrations")
@@ -123,14 +176,8 @@ func run() error {
 	case "add-reviewer":
 		return addReviewer(ctx, st)
 	default:
-		var manager *managed.Manager
-		if key := os.Getenv("SCARLET_MANAGED_PG_KEY"); key != "" && !*localDockerHTTPS {
-			manager, err = managed.New(st, key, os.Getenv("SCARLET_MANAGED_PG_HOSTS"), *localDocker)
-			if err != nil {
-				return err
-			}
-		}
-		return serve(st, *addr, *web, origin, secure, manager, *tlsCert, *tlsKey)
+		// Database source credentials stay on the customer's collection agent.
+		return serve(st, st.Ready, *addr, *web, origin, secure, *tlsCert, *tlsKey)
 	}
 }
 
@@ -153,7 +200,7 @@ func bootstrap(ctx context.Context, st *store.Store) error {
 		}
 		return errors.New("could not initialize the workspace; apply migrations first")
 	}
-	slog.Info("workspace owner initialized", "workspace", slug)
+	slog.Info("workspace owner initialized")
 	return nil
 }
 
@@ -178,7 +225,7 @@ func addReviewer(ctx context.Context, st *store.Store) error {
 			return errors.New("could not provision reviewer")
 		}
 	}
-	slog.Info("workspace reviewer provisioned", "workspace", slug)
+	slog.Info("workspace reviewer provisioned")
 	return nil
 }
 
@@ -225,13 +272,22 @@ func validateLocalDockerHTTPSOrigin(origin, addr string) error {
 	return nil
 }
 
-func serve(st *store.Store, addr, web, origin string, secure bool, manager *managed.Manager, tlsCert, tlsKey string) error {
+func serve(st *store.Store, checkDatabase func(context.Context) error, addr, web, origin string, secure bool, tlsCert, tlsKey string) error {
+	shutdown, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// A successful pool ping alone does not mean workers can safely write.
+	ready := sharedReadiness(shutdown, checkDatabase)
+	startup, cancel := context.WithTimeout(shutdown, readinessTimeout)
+	err := ready(startup)
+	cancel()
+	if err != nil {
+		return errors.New("database is not ready; check access and apply required migrations before serving")
+	}
 	aiKey := os.Getenv("SCARLET_CLASSIFICATION_AI_KEY")
 	if aiKey == "" {
 		aiKey = os.Getenv("SCARLET_MANAGED_PG_KEY")
 	}
 	var ai *classificationai.Manager
-	var err error
 	if path := os.Getenv("SCARLET_CLASSIFICATION_AI_CA_FILE"); path != "" {
 		certificate, readErr := os.Open(path)
 		if readErr != nil {
@@ -256,7 +312,7 @@ func serve(st *store.Store, addr, web, origin string, secure bool, manager *mana
 	if err != nil {
 		return errors.New("could not configure classification AI; check its encryption key and allowed hosts")
 	}
-	handler, err := newHandler(httpapi.NewWithClassificationAI(st, origin, secure, manager, ai), web)
+	handler, err := newHandler(httpapi.NewWithClassificationAI(st, origin, secure, nil, ai), web, ready)
 	if err != nil {
 		return err
 	}
@@ -264,40 +320,64 @@ func serve(st *store.Store, addr, web, origin string, secure bool, manager *mana
 		Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
-	shutdown, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if tlsCert == "" {
-		if manager != nil {
-			go manager.Run(shutdown)
-		}
+		go runGatewayResultMaintenance(shutdown, st)
+		go runDiscoveryWorker(shutdown, st)
+		go runAIMonitorWorker(shutdown, st)
 		go runAssessmentWorker(shutdown, st)
 		go runOperationsReportWorker(shutdown, st)
-		go runGatewayCacheMaintenance(shutdown, st)
 	}
-	go func() {
-		<-shutdown.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-	}()
-	slog.Info("Scarlet Plume API listening", "addr", addr, "local_https_companion", tlsCert != "")
+	slog.Info("Scarlet Plume API starting", "local_https_companion", tlsCert != "")
+	listen := server.ListenAndServe
 	if tlsCert != "" {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-		err = server.ListenAndServeTLS(tlsCert, tlsKey)
-	} else {
-		err = server.ListenAndServe()
+		listen = func() error { return server.ListenAndServeTLS(tlsCert, tlsKey) }
 	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	if err := serveUntilShutdown(shutdown, server, listen, 8*time.Second); err != nil {
+		return errors.New("API listener failed; check the bind address and TLS configuration")
 	}
 	return nil
 }
 
-func newHandler(api http.Handler, web string) (http.Handler, error) {
+func serveUntilShutdown(ctx context.Context, server *http.Server, listen func() error, grace time.Duration) error {
+	// The default HTTP logger includes peer addresses, TLS details and panic values.
+	server.ErrorLog = log.New(io.Discard, "", 0)
+	listenerDone := make(chan error, 1)
+	go func() { listenerDone <- listen() }()
+	var err error
+	select {
+	case err = <-listenerDone:
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), grace)
+		defer cancel()
+		if err := server.Shutdown(drain); err != nil {
+			_ = server.Close()
+			return err
+		}
+		err = <-listenerDone
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func newHandler(api http.Handler, web string, checkDatabase func(context.Context) error) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api)
 	mux.Handle("/scim/v2/", api)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+		if err := checkDatabase(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	if web != "" {

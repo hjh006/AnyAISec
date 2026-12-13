@@ -320,8 +320,23 @@ func TestGatewayV3CacheHitMetadataAndMediaVersionPreserved(t *testing.T) {
 		t.Fatal(e)
 	}
 	encoded, e := json.Marshal(page)
-	if e != nil || !bytes.Contains(encoded, []byte("mediaDigests")) || !bytes.Contains(encoded, []byte("cacheEvidence")) {
-		t.Fatal("new receipt evidence silently dropped")
+	if e != nil || bytes.Contains(encoded, []byte("mediaDigests")) || bytes.Contains(encoded, []byte("cacheEvidence")) {
+		t.Fatal("media decision or historical cache projection incorrect")
+	}
+	var archivedHash, originalInput string
+	e = f.pool.QueryRow(t.Context(), `SELECT hash, payload::jsonb#>>'{audit,cacheEvidence,inputHash}'
+		FROM plume.ai_gateway_audit WHERE workspace_id=$1 AND action='gateway.cache_completed'`, f.ws.ID).Scan(&archivedHash, &originalInput)
+	if e != nil || originalInput != in.RequestDigest {
+		t.Fatal("original cache receipt missing from the protected ledger", e)
+	}
+	var linked bool
+	for _, item := range page.Items {
+		if item.Hash == archivedHash && item.PayloadWithheld {
+			linked = true
+		}
+	}
+	if !linked {
+		t.Fatal("export lost its historical cache receipt anchor")
 	}
 	event.Audit.EventID = "malformed-media-event"
 	event.Audit.Decision.MediaDigests = []string{"raw media content"}

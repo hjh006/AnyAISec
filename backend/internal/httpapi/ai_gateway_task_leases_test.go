@@ -70,22 +70,41 @@ func TestTaskLeaseHTTPControlledRebindStrictContractAndRecoveryQueries(t *testin
 	if json.Unmarshal(get.Body.Bytes(), &view) != nil || !view.ObservedAt.Before(task.ExpiresAt) {
 		t.Fatal("lease view")
 	}
+	selector := view.Chain[0].ApplicationID
+	if !strings.HasPrefix(selector, "application-r.") || strings.ContainsAny(selector, "~/") {
+		t.Fatal("candidate selector rejected by current frontend")
+	}
+	candidates := identityHTTPRequest(t, f.handler, "GET", "/api/v1/workspaces/"+f.ws.Slug+"/ai-gateway/credentials?state=active&applicationId="+selector, "", f.viewerCookie, "", 200)
+	var page store.GatewayCredentialPage
+	if err := json.Unmarshal(candidates.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range page.Items {
+		if item.ID == target.ID && item.ApplicationID == selector && item.Enabled {
+			found = true
+		}
+	}
+	if !found || strings.Contains(candidates.Body.String(), "Visible rotation target") || strings.Contains(candidates.Body.String(), token[:12]) {
+		t.Fatal("candidate selection lost same-app live key or exposed source text")
+	}
 	pIn := store.TaskLeaseProposalInput{OperationID: "http-rebind-operation", ExpectedLeaseChainDigest: view.LeaseChainDigest, ExpectedChain: taskLeaseHTTPExpected(view), Changes: []store.TaskLeaseTarget{{TaskID: task.ID, NewCredentialID: target.ID}}, Reason: "计划轮换，保留历史授权。"}
 	body := gatewayHTTPJSON(t, pIn)
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-bindings", body, f.viewerCookie, "", 403)
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-bindings", strings.TrimSuffix(body, "}")+`,"credentialToken":"forbidden"}`, f.cookie, "", 400)
 	created := identityHTTPRequest(t, f.handler, "POST", base+"/credential-bindings", body, f.cookie, "", 201)
 	var p store.TaskLeaseProposal
-	if json.Unmarshal(created.Body.Bytes(), &p) != nil || p.ID < 1 || len(p.CredentialPlan) != 1 || p.CredentialPlan[0].Target.Name != target.Name {
+	if json.Unmarshal(created.Body.Bytes(), &p) != nil || p.ID < 1 || len(p.CredentialPlan) != 1 || p.CredentialPlan[0].Target.ID != target.ID || p.CredentialPlan[0].Target.Name != fmt.Sprintf("credential-%d", target.ID) || p.CredentialPlan[0].Target.Prefix != "" {
 		t.Fatal("readable frozen proposal missing")
 	}
-	if strings.Contains(created.Body.String(), token) || strings.Contains(created.Body.String(), sessionHash(token)) {
+	if strings.Contains(created.Body.String(), pIn.OperationID) || strings.Contains(created.Body.String(), pIn.Reason) || strings.Contains(created.Body.String(), token) || strings.Contains(created.Body.String(), sessionHash(token)) {
 		t.Fatal("proposal leaked authentication material")
 	}
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-bindings", body, f.cookie, "", 201)
 	pIn.Reason = "different"
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-bindings", gatewayHTTPJSON(t, pIn), f.cookie, "", 409)
 	identityHTTPRequest(t, f.handler, "GET", fmt.Sprintf("%s/credential-bindings/%d", base, p.ID), "", f.viewerCookie, "", 200)
+	identityHTTPRequest(t, f.handler, "GET", base+"/credential-bindings/by-operation/"+pIn.OperationID, "", f.viewerCookie, "", 200)
 	identityHTTPRequest(t, f.handler, "GET", base+"/credential-bindings/by-operation/"+p.OperationID, "", f.viewerCookie, "", 200)
 	reviewPath := fmt.Sprintf("%s/credential-bindings/%d/review", base, p.ID)
 	review := `{"expectedRevision":1,"decision":"approve","note":"独立核定相同应用的轮换范围。"}`
@@ -162,7 +181,7 @@ func TestTaskLeaseHTTPMachineRenewalAndExactHistoricalComplete(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	fact := gatewaygovernance.TaskCheckInput{TaskContext: gatewaygovernance.TaskContext{TaskID: task.ID, TaskStepID: "machine-history-step", TaskStepDigest: strings.Repeat("b", 64), LeaseChainDigest: v.LeaseChainDigest, LeaseProtocolVersion: v.LeaseProtocolVersion}, WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(old.Token), ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, Kind: "model", ModelID: "model"}
+	fact := gatewaygovernance.TaskCheckInput{TaskContext: gatewaygovernance.TaskContext{TaskID: task.ID, TaskStepID: strings.Repeat("b", 64), TaskStepDigest: strings.Repeat("b", 64), LeaseChainDigest: v.LeaseChainDigest, LeaseProtocolVersion: v.LeaseProtocolVersion}, WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(old.Token), ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, Kind: "model", ModelID: "model"}
 	if _, e = f.repo.AdmitGatewayTask(ctx, fact); e != nil {
 		t.Fatal(e)
 	}
@@ -171,8 +190,12 @@ func TestTaskLeaseHTTPMachineRenewalAndExactHistoricalComplete(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	audit := aisecurity.AuditRecord{AttemptID: "http-renew-attempt", EventID: "http-renew-event", RequestID: fact.TaskStepID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{Outcome: "allow", Kind: "model", ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, RequestDigest: fact.TaskStepDigest, TaskID: task.ID, TaskPurpose: task.Purpose, TaskScopeDigest: task.ScopeDigest, LeaseChainDigest: v.LeaseChainDigest, LeaseProtocolVersion: v.LeaseProtocolVersion}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
-	if e = f.repo.SettleGateway(ctx, store.GatewaySettlement{WorkspaceSlug: f.ws.Slug, ReservationID: g.ReservationID, RequestDigest: fact.TaskStepDigest, Audit: &audit}); e != nil {
+	audit := aisecurity.AuditRecord{AttemptID: "http-renew-attempt", EventID: strings.Repeat("a", 32), RequestID: fact.TaskStepID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{Outcome: "allow", Kind: "model", ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, RequestDigest: fact.TaskStepDigest, TaskID: task.ID, TaskPurpose: task.Purpose, TaskScopeDigest: task.ScopeDigest, LeaseChainDigest: v.LeaseChainDigest, LeaseProtocolVersion: v.LeaseProtocolVersion}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
+	projected, e := aisecurity.ProjectResult(audit)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.repo.ReceiveGatewayResult(ctx, f.ws.Slug, aisecurity.ResultEnvelope{Version: 1, ReservationID: g.ReservationID, Binding: fact.TaskStepDigest, Result: projected}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = f.pool.Exec(ctx, `UPDATE plume.ai_gateway_credentials SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, old.Credential.ID); e != nil {
@@ -196,7 +219,7 @@ func TestTaskLeaseHTTPMachineRenewalAndExactHistoricalComplete(t *testing.T) {
 		t.Fatal("renewal result")
 	}
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal", body, nil, fresh.Token, 200)
-	completion := map[string]any{"leaseChainDigest": result.Lease.LeaseChainDigest, "leaseProtocolVersion": result.Lease.LeaseProtocolVersion, "taskStepId": fact.TaskStepID, "taskStepDigest": fact.TaskStepDigest, "kind": "model", "modelId": "model", "sources": []gatewaygovernance.TaskSource{}, "audit": audit}
+	completion := map[string]any{"leaseChainDigest": result.Lease.LeaseChainDigest, "leaseProtocolVersion": result.Lease.LeaseProtocolVersion, "taskStepId": fact.TaskStepID, "taskStepDigest": fact.TaskStepDigest, "kind": "model", "modelId": "model", "eventId": audit.EventID}
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal/complete-step", gatewayHTTPJSON(t, completion), nil, fresh.Token, 200)
 	completion["applicationId"] = "evil"
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal/complete-step", gatewayHTTPJSON(t, completion), nil, fresh.Token, 400)

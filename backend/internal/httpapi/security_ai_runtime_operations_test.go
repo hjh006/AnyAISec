@@ -53,11 +53,11 @@ func TestAIRuntimeRotationOneTimeCredentialsAndReceiptPaginationHTTP(t *testing.
 	}
 	identityHTTPRequest(t, f.handler, "POST", path, `{"expectedTokenVersion":1}`, f.cookie, "", 409)
 	r := aisecurity.AuditRecord{EventID: strings.Repeat("a", 32), RequestID: "synthetic-http-receipt", Stage: "completed", ObservedAt: time.Now().UTC(), RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, Decision: aisecurity.Decision{Outcome: "allow", Code: "allowed", CatalogVersion: c.Version, CatalogDigest: digest, RequestDigest: strings.Repeat("c", 64), Kind: "model", ApplicationID: "app", PrincipalID: "principal", Rules: []string{}, Categories: []string{}, Coverage: []string{}, AllowedDocumentIDs: []string{}}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
-	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, gatewayHTTPJSON(t, r), nil, source.Token, 401)
-	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, gatewayHTTPJSON(t, r), nil, fresh.Token, 200)
+	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, resultEnvelopeJSON(t, r, "", ""), nil, source.Token, 401)
+	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, resultEnvelopeJSON(t, r, "", ""), nil, fresh.Token, 200)
 	for i := 1; i <= 2; i++ {
 		r.EventID = fmt.Sprintf("%032x", i)
-		identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, gatewayHTTPJSON(t, r), nil, fresh.Token, 200)
+		identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, resultEnvelopeJSON(t, r, "", ""), nil, fresh.Token, 200)
 	}
 	view := identityHTTPRequest(t, f.handler, "GET", base+"/runtime-evidence?limit=1", "", f.viewerCookie, "", 200)
 	if strings.Contains(view.Body.String(), source.Token) || strings.Contains(view.Body.String(), fresh.Token) || strings.Contains(view.Body.String(), "token_hash") {
@@ -70,7 +70,7 @@ func TestAIRuntimeRotationOneTimeCredentialsAndReceiptPaginationHTTP(t *testing.
 	investigationPath := base + "/runtime-evidence/" + strconv.FormatInt(page.Events[0].ID, 10)
 	investigation := identityHTTPRequest(t, f.handler, "GET", investigationPath+"?applicationId=app&catalogDigest="+digest, "", f.viewerCookie, "", 200)
 	var joined store.AISecurityRuntimeInvestigation
-	if json.Unmarshal(investigation.Body.Bytes(), &joined) != nil || joined.ReceiptID != page.Events[0].ID || len(joined.Events) != 3 || !joined.Legacy ||
+	if json.Unmarshal(investigation.Body.Bytes(), &joined) != nil || joined.ReceiptID != page.Events[0].ID || len(joined.Events) != 1 || !joined.Legacy ||
 		strings.Contains(investigation.Body.String(), source.Token) || strings.Contains(investigation.Body.String(), fresh.Token) || investigation.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("exact runtime investigation lost cross-page legacy evidence or exposed source credentials")
 	}
@@ -109,7 +109,7 @@ func TestAIRuntimeRotationOneTimeCredentialsAndReceiptPaginationHTTP(t *testing.
 	}
 	identityHTTPRequest(t, f.handler, "POST", strings.TrimSuffix(path, "/rotate-token")+"/revoke", `{}`, f.cookie, "", 200)
 	identityHTTPRequest(t, f.handler, "POST", path, `{"expectedTokenVersion":2}`, f.cookie, "", 409)
-	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, gatewayHTTPJSON(t, r), nil, fresh.Token, 401)
+	identityHTTPRequest(t, f.handler, "POST", aiSecurityRuntimePath, resultEnvelopeJSON(t, r, "", ""), nil, fresh.Token, 401)
 }
 
 func TestGatewayTaskPageLimitRejectsExplicitEmptyAndDuplicateValues(t *testing.T) {

@@ -33,6 +33,9 @@ func loadProfiles(path string, local bool) ([]aisecurity.BifrostProfile, error) 
 	if err != nil || len(profiles) < 1 || len(profiles) > 8 {
 		return nil, errors.New("invalid explicit Bifrost profiles")
 	}
+	return resolveProfiles(profiles, local)
+}
+func resolveProfiles(profiles []aisecurity.BifrostProfile, local bool) ([]aisecurity.BifrostProfile, error) {
 	for i := range profiles {
 		p := &profiles[i]
 		if p.EndpointRef != "" {

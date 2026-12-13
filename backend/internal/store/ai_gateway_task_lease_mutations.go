@@ -15,7 +15,7 @@ func leaseNote(s string) bool {
 	return strings.TrimSpace(s) == s && gatewayText(s, 600) && !strings.ContainsAny(s, "\r\n\t")
 }
 func leaseInputValid(id, operation, digest string, expected []TaskLeaseExpected, changes []TaskLeaseTarget) bool {
-	if !gatewayRuntimeID.MatchString(id) || !gatewayRuntimeID.MatchString(operation) || !gatewayHash.MatchString(digest) || len(expected) < 1 || len(expected) > 5 || len(changes) < 1 || len(changes) > 5 {
+	if !gatewayRuntimeID.MatchString(id) || !(gatewayRuntimeID.MatchString(operation) || strings.HasPrefix(operation, "~") && len(operation) <= 80) || !gatewayHash.MatchString(digest) || len(expected) < 1 || len(expected) > 5 || len(changes) < 1 || len(changes) > 5 {
 		return false
 	}
 	seen := map[string]bool{}
@@ -180,7 +180,7 @@ func taskLeaseBusy(ctx context.Context, tx pgx.Tx, ws int64, changes []TaskLease
 	for _, c := range changes {
 		ids = append(ids, c.TaskID)
 	}
-	rows, e := tx.Query(ctx, `WITH RECURSIVE affected(id) AS (SELECT id FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id=ANY($2) UNION SELECT t.id FROM plume.ai_gateway_tasks t JOIN affected a ON t.parent_task_id=a.id WHERE t.workspace_id=$1) SELECT s.task_id,s.step_id,'',s.status,0::bigint FROM plume.ai_gateway_task_steps s JOIN affected a ON s.task_id=a.id WHERE s.workspace_id=$1 AND s.status='admitted' AND (NOT $3::bool OR s.lease_chain_digest IS NULL OR s.lease_snapshot IS NULL) UNION ALL SELECT r.authorized->>'taskId',r.authorized->>'taskStepId',r.id,r.state,r.reserved_micros FROM plume.ai_gateway_reservations r JOIN affected a ON r.authorized->>'taskId'=a.id WHERE r.workspace_id=$1 AND r.state IN ('reserved','unknown') AND NOT $3::bool LIMIT 201`, ws, ids, legacyOnly)
+	rows, e := tx.Query(ctx, `WITH RECURSIVE affected(id) AS (SELECT id FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id=ANY($2) UNION SELECT t.id FROM plume.ai_gateway_tasks t JOIN affected a ON t.parent_task_id=a.id WHERE t.workspace_id=$1) SELECT s.task_id,'',s.status,0::bigint FROM plume.ai_gateway_task_steps s JOIN affected a ON s.task_id=a.id WHERE s.workspace_id=$1 AND s.status='admitted' AND (NOT $3::bool OR s.lease_chain_digest IS NULL OR s.lease_snapshot IS NULL) UNION ALL SELECT r.authorized->>'taskId',r.id,r.state,r.reserved_micros FROM plume.ai_gateway_reservations r JOIN affected a ON r.authorized->>'taskId'=a.id WHERE r.workspace_id=$1 AND r.state IN ('reserved','unknown') AND NOT $3::bool LIMIT 201`, ws, ids, legacyOnly)
 	if e != nil {
 		return nil, e
 	}
@@ -189,7 +189,7 @@ func taskLeaseBusy(ctx context.Context, tx pgx.Tx, ws int64, changes []TaskLease
 	for rows.Next() {
 		var v TaskLeaseIssue
 		var amount int64
-		if e = rows.Scan(&v.TaskID, &v.StepID, &v.ReservationID, &v.State, &amount); e != nil {
+		if e = rows.Scan(&v.TaskID, &v.ReservationID, &v.State, &amount); e != nil {
 			return nil, e
 		}
 		v.Code = "inflight_unresolved"
@@ -237,7 +237,7 @@ func applyTaskLease(ctx context.Context, tx pgx.Tx, ws int64, id, operation, int
 	if err != nil {
 		return
 	}
-	err = identityAudit(ctx, tx, ws, actor, "gateway.task_execution_lease_changed", id, out)
+	err = writeLeaseResultAudit(ctx, tx, ws, actor, "gateway.task_execution_lease_changed", out.ID, len(changes))
 	return
 }
 func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id string, in TaskLeaseRenewalInput) (out TaskLeaseRenewalResult, err error) {
@@ -248,12 +248,19 @@ func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id s
 	if !slices.Contains(in.ReplaceTaskIDs, id) || !leaseInputValid(id, in.OperationID, in.ExpectedLeaseChainDigest, in.ExpectedChain, changes) {
 		return out, ErrInvalid
 	}
-	intent := gatewayDigest(in)
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		ws, fresh, e := machineLeaseCredential(ctx, tx, slug, hash)
 		if e != nil {
 			return e
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		storedOperation := key.ref("lease-operation", in.OperationID)
+		receiptInput := in
+		receiptInput.OperationID = storedOperation
+		intent := leaseReceiptIntent(key, "renew", receiptInput)
 		for i := range changes {
 			changes[i].NewCredentialID = fresh.ID
 		}
@@ -273,8 +280,14 @@ func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id s
 		if _, e = fresh.identity(); e != nil {
 			return e
 		}
-		prior, oldIntent, e := taskLeaseChangeByOperation(ctx, tx, ws, id, in.OperationID)
+		prior, oldIntent, e := taskLeaseChangeByOperation(ctx, tx, key, ws, id, in.OperationID)
 		if e == nil {
+			receiptInput.OperationID = prior.OperationID
+			if key.valid("lease-operation", prior.OperationID) {
+				intent = leaseReceiptIntent(key, "renew", receiptInput)
+			} else {
+				intent = gatewayDigest(receiptInput)
+			}
 			if oldIntent != intent || prior.Mode != "renewal" || prior.ActorCredentialID == nil || *prior.ActorCredentialID != fresh.ID {
 				return ErrConflict
 			}
@@ -291,16 +304,16 @@ func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id s
 			if identityErr != nil || freshIdentityErr != nil || a != b || current.ApplicationID != fresh.ApplicationID {
 				return ErrForbidden
 			}
-			out.Change = prior
+			out.Change = publicLeaseChange(key, prior)
 			out.Replayed = true
 			out.Lease, e = taskLeaseViewTx(ctx, tx, ws, 0, id)
-			if e == nil {
-				scrubMachineTaskLeaseView(&out.Lease)
-			}
 			return e
 		}
 		if !errors.Is(e, ErrNotFound) {
 			return e
+		}
+		if strings.HasPrefix(in.OperationID, "~") {
+			return ErrNotFound
 		}
 		if _, _, e = validateTaskLeaseChange(ctx, tx, ws, chain, creds, in.ExpectedLeaseChainDigest, in.ExpectedChain, changes, true, now); e != nil {
 			return e
@@ -308,14 +321,12 @@ func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id s
 		// Same-identity renewal fences every old epoch. Pending work is not discarded,
 		// refunded, or rewritten. Its original receipt can be reconciled with a fresh
 		// token before a new step is admitted.
-		out.Change, e = applyTaskLease(ctx, tx, ws, id, in.OperationID, intent, "renewal", "同工作负载身份显式续期", 0, fresh.ID, nil, chain, changes)
+		out.Change, e = applyTaskLease(ctx, tx, ws, id, storedOperation, intent, "renewal", leaseRenewalReason, 0, fresh.ID, nil, chain, changes)
 		if e != nil {
 			return e
 		}
 		out.Lease, e = taskLeaseViewTx(ctx, tx, ws, 0, id)
-		if e == nil {
-			scrubMachineTaskLeaseView(&out.Lease)
-		}
+		out.Change = publicLeaseChange(key, out.Change)
 		return e
 	})
 	return out, storeError(err)
@@ -324,7 +335,6 @@ func (s *Store) ProposeGatewayTaskCredentialBinding(ctx context.Context, ws, act
 	if !leaseInputValid(id, in.OperationID, in.ExpectedLeaseChainDigest, in.ExpectedChain, in.Changes) || !leaseNote(in.Reason) {
 		return out, ErrInvalid
 	}
-	intent := gatewayDigest(in)
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if e := gatewayRole(ctx, tx, ws, actor, false); e != nil {
 			return e
@@ -333,20 +343,47 @@ func (s *Store) ProposeGatewayTaskCredentialBinding(ctx context.Context, ws, act
 		if e != nil {
 			return e
 		}
-		prior, e := taskLeaseProposalByOperation(ctx, tx, ws, id, in.OperationID, actor)
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		storedOperation := key.ref("lease-operation", in.OperationID)
+		receiptInput := in
+		receiptInput.OperationID = storedOperation
+		intent := leaseReceiptIntent(key, "propose", receiptInput)
+		prior, e := lookupLeaseProposal(ctx, tx, key, ws, actor, id, in.OperationID, true)
 		if e == nil {
 			var digest string
 			if e = tx.QueryRow(ctx, `SELECT intent_digest FROM plume.ai_gateway_task_lease_proposals WHERE workspace_id=$1 AND id=$2`, ws, prior.ID).Scan(&digest); e != nil {
 				return e
 			}
+			receiptInput.OperationID = prior.OperationID
+			if key.valid("lease-operation", prior.OperationID) {
+				intent = leaseReceiptIntent(key, "propose", receiptInput)
+			} else {
+				intent = gatewayDigest(receiptInput)
+			}
 			if digest != intent {
 				return ErrConflict
 			}
-			out = prior
+			out = publicLeaseProposal(key, prior)
 			return nil
 		}
 		if !errors.Is(e, ErrNotFound) {
 			return e
+		}
+		if strings.HasPrefix(in.OperationID, "~") {
+			return ErrNotFound
+		}
+		// Both the retired plaintext and current keyed namespace represent the
+		// same operation. A previously applied renewal cannot be claimed
+		// by a newly approved rebind, including across tasks.
+		var operationUsed bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND operation_id=ANY($2::text[]))`, ws, []string{storedOperation, in.OperationID}).Scan(&operationUsed); e != nil {
+			return e
+		}
+		if operationUsed {
+			return ErrConflict
 		}
 		var now time.Time
 		if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); e != nil {
@@ -369,6 +406,9 @@ func (s *Store) ProposeGatewayTaskCredentialBinding(ctx context.Context, ws, act
 		}
 		expectedRaw, _ := json.Marshal(in.ExpectedChain)
 		changesRaw, _ := json.Marshal(in.Changes)
+		for i := range plan {
+			plan[i] = freezeLeasePlan(key, plan[i])
+		}
 		planRaw, _ := json.Marshal(plan)
 		sources, targets := []int64{}, []int64{}
 		paths := []string{}
@@ -385,14 +425,17 @@ func (s *Store) ProposeGatewayTaskCredentialBinding(ctx context.Context, ws, act
 			Expires time.Time
 		}{intent, plan, expiry})
 		var proposal int64
-		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_task_lease_proposals(workspace_id,task_id,operation_id,intent_digest,expected_digest,expected_chain,changes,credential_plan,source_ids,target_ids,path_ids,reason,proposal_digest,proposed_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, ws, id, in.OperationID, intent, in.ExpectedLeaseChainDigest, expectedRaw, changesRaw, planRaw, sources, targets, paths, in.Reason, digest, actor, expiry).Scan(&proposal)
+		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_task_lease_proposals(workspace_id,task_id,operation_id,intent_digest,expected_digest,expected_chain,changes,credential_plan,source_ids,target_ids,path_ids,reason,proposal_digest,proposed_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, ws, id, storedOperation, intent, in.ExpectedLeaseChainDigest, expectedRaw, changesRaw, planRaw, sources, targets, paths, leaseProposalReason, digest, actor, expiry).Scan(&proposal)
 		if e != nil {
 			return e
 		}
-		if e = identityAudit(ctx, tx, ws, actor, "gateway.task_credential_binding_proposed", id, map[string]any{"proposalId": proposal, "proposalDigest": digest, "credentialPlan": plan}); e != nil {
+		if e = writeLeaseResultAudit(ctx, tx, ws, actor, "gateway.task_credential_binding_proposed", proposal, len(plan)); e != nil {
 			return e
 		}
 		out, e = taskLeaseProposal(ctx, tx, ws, id, proposal, actor, "")
+		if e == nil {
+			out = publicLeaseProposal(key, out)
+		}
 		return e
 	})
 	return out, storeError(err)
@@ -408,6 +451,10 @@ func (s *Store) ReviewGatewayTaskCredentialBinding(ctx context.Context, ws, acto
 		}
 		if role != "owner" && role != "reviewer" {
 			return ErrForbidden
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
 		}
 		p, e := taskLeaseProposal(ctx, tx, ws, id, proposal, actor, "")
 		if e != nil {
@@ -432,24 +479,21 @@ func (s *Store) ReviewGatewayTaskCredentialBinding(ctx context.Context, ws, acto
 			return ErrConflict
 		}
 		if in.Decision == "reject" {
-			_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='rejected',revision=revision+1,reviewed_by=$3,note=$4 WHERE workspace_id=$1 AND id=$2`, ws, proposal, actor, in.Note)
+			_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='rejected',revision=revision+1,reviewed_by=$3,note=$4 WHERE workspace_id=$1 AND id=$2`, ws, proposal, actor, "独立复核已拒绝。")
 			if e != nil {
 				return e
 			}
 			out, e = taskLeaseProposal(ctx, tx, ws, id, proposal, actor, "")
+			if e == nil {
+				out = publicLeaseProposal(key, out)
+			}
 			return e
 		}
 		plan, _, e := validateTaskLeaseChange(ctx, tx, ws, chain, creds, p.ExpectedLeaseChainDigest, p.ExpectedChain, p.Changes, false, now)
 		if e != nil {
 			return e
 		}
-		// Enabled/expiry are checked above against current facts. Frozen plan records
-		// the actual reviewed names and identity, not a replacement for authority.
-		for i := range plan {
-			plan[i].Source.Enabled = p.CredentialPlan[i].Source.Enabled
-			plan[i].Target.Enabled = p.CredentialPlan[i].Target.Enabled
-		}
-		if gatewayDigest(plan) != gatewayDigest(p.CredentialPlan) {
+		if !leasePlanMatches(key, p, plan) {
 			return leaseError("credential_plan_changed", "来源或目标事实已变化，请重新提出换绑。", ErrConflict)
 		}
 		if busy, e := taskLeaseBusy(ctx, tx, ws, p.Changes, false); e != nil {
@@ -458,14 +502,28 @@ func (s *Store) ReviewGatewayTaskCredentialBinding(ctx context.Context, ws, acto
 			return leaseError("inflight_unresolved", "独立复核时仍有未决执行，未应用换绑。", ErrConflict, busy...)
 		}
 		// Mark this proposal applied before invalidating overlapping pending intents.
-		_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='applied',revision=revision+1,reviewed_by=$3,note=$4,applied_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, ws, proposal, actor, in.Note)
+		_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='applied',revision=revision+1,reviewed_by=$3,note=$4,applied_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, ws, proposal, actor, "独立复核已批准。")
 		if e != nil {
 			return e
 		}
-		if _, e = applyTaskLease(ctx, tx, ws, id, p.OperationID, p.ProposalDigest, "rebind", p.Reason, actor, 0, &proposal, chain, p.Changes); e != nil {
+		operation := p.OperationID
+		if !key.valid("lease-operation", operation) {
+			var used bool
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND operation_id=$2)`, ws, operation).Scan(&used); e != nil {
+				return e
+			}
+			if used {
+				return ErrConflict
+			}
+			operation = key.ref("lease-operation", operation)
+		}
+		if _, e = applyTaskLease(ctx, tx, ws, id, operation, p.ProposalDigest, "rebind", leaseRebindReason, actor, 0, &proposal, chain, p.Changes); e != nil {
 			return e
 		}
 		out, e = taskLeaseProposal(ctx, tx, ws, id, proposal, actor, "")
+		if e == nil {
+			out = publicLeaseProposal(key, out)
+		}
 		return e
 	})
 	return out, storeError(err)

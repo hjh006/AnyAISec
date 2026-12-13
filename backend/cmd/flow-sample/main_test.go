@@ -18,6 +18,7 @@ import (
 )
 
 func TestFlowSampleRealPostgreSQLAndOTLP(t *testing.T) {
+	t.Setenv("SCARLET_OTLP_PRIVACY_KEY", strings.Repeat("fixture-", 4))
 	dsn := os.Getenv("PLUME_STORE_TEST_DSN")
 	if dsn == "" {
 		t.Skip("set PLUME_STORE_TEST_DSN to a disposable PostgreSQL database")
@@ -47,7 +48,7 @@ func TestFlowSampleRealPostgreSQLAndOTLP(t *testing.T) {
 	}
 	payloads := make(chan []byte, 1)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture-otlp-token" || r.Header.Get("Content-Type") != "application/x-protobuf" {
+		if r.Header.Get("Authorization") != "Bearer fixture-otlp-token" || r.Header.Get("Content-Type") != "application/json" {
 			t.Error("incorrect controlled telemetry delivery")
 		}
 		received, _ := io.ReadAll(r.Body)
@@ -69,12 +70,12 @@ func TestFlowSampleRealPostgreSQLAndOTLP(t *testing.T) {
 		t.Fatal("authenticated sample did not return the real database query result")
 	}
 	received := <-payloads
-	observations, err := runtimesecurity.ParseOTLP(received)
+	observations, err := runtimesecurity.ParseOTLPResults(received)
 	if err != nil || len(observations) != 1 {
 		t.Fatalf("sample did not emit valid standard OTLP: %v", err)
 	}
 	o := observations[0]
-	if len(o.TraceRef) != 32 || len(o.SpanRef) != 16 || len(o.SubjectRef) != 64 || len(o.DatabaseTargets) != 1 || o.DatabaseTargets[0].Source != app.source || o.DatabaseTargets[0].Database != db.Config().Database || o.DatabaseTargets[0].Table != "classification_contacts" || o.DatabaseTargets[0].Operation != "SELECT" {
+	if len(o.TraceRef) != 32 || len(o.SpanRef) != 16 || o.SubjectRef != "" || len(o.DatabaseTargets) != 1 || o.DatabaseTargets[0].Source == app.source || o.DatabaseTargets[0].Database == db.Config().Database || o.DatabaseTargets[0].Table == "classification_contacts" || o.DatabaseTargets[0].Operation != "SELECT" {
 		t.Fatalf("real source relationship missing: %+v", o)
 	}
 	for _, location := range []string{"database", "response"} {

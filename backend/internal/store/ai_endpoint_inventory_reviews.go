@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -78,11 +77,11 @@ func (s *Store) ReviewEndpointAI(ctx context.Context, ws, actor int64, in Endpoi
 		var report aiendpointdiscovery.Report
 		if err := tx.QueryRow(ctx, `
 			SELECT observed_at,report FROM plume.ai_endpoint_inventory
-			WHERE workspace_id=$1 AND source_id=$2 AND device_ref=$3 FOR UPDATE
+			WHERE workspace_id=$1 AND source_id=$2 AND device_ref=$3 AND result_protocol=1 FOR UPDATE
 		`, ws, in.SourceID, in.DeviceRef).Scan(&observed, &report); err != nil {
 			return err
 		}
-		if !observed.Equal(in.ObservedAt) || observed.Before(time.Now().Add(-endpointAIFreshAge)) {
+		if report.ValidateResult() != nil || !observed.Equal(in.ObservedAt) || observed.Before(time.Now().Add(-endpointAIFreshAge)) {
 			return ErrConflict
 		}
 		digest, found := endpointAIReviewTarget(report, in.Kind, in.ItemKey)
@@ -98,7 +97,7 @@ func (s *Store) ReviewEndpointAI(ctx context.Context, ws, actor int64, in Endpoi
 		var revision int64
 		err = tx.QueryRow(ctx, `
 			SELECT revision FROM plume.ai_endpoint_reviews
-			WHERE source_id=$1 AND device_ref=$2 AND kind=$3 AND item_key=$4
+			WHERE source_id=$1 AND device_ref=$2 AND result_protocol=1 AND kind=$3 AND item_key=$4
 		`, in.SourceID, in.DeviceRef, in.Kind, in.ItemKey).Scan(&revision)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -109,7 +108,7 @@ func (s *Store) ReviewEndpointAI(ctx context.Context, ws, actor int64, in Endpoi
 		if revision == 0 {
 			var count int
 			if err := tx.QueryRow(ctx, `
-				SELECT count(*) FROM plume.ai_endpoint_reviews WHERE source_id=$1 AND device_ref=$2
+				SELECT count(*) FROM plume.ai_endpoint_reviews WHERE source_id=$1 AND device_ref=$2 AND result_protocol=1
 			`, in.SourceID, in.DeviceRef).Scan(&count); err != nil {
 				return err
 			}
@@ -119,21 +118,31 @@ func (s *Store) ReviewEndpointAI(ctx context.Context, ws, actor int64, in Endpoi
 		}
 		if _, err = tx.Exec(ctx, `
 			INSERT INTO plume.ai_endpoint_reviews (workspace_id,source_id,device_ref,kind,item_key,marker_digest,
-				revision,status,reason,exception_until,reviewed_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-			ON CONFLICT (source_id,device_ref,kind,item_key) DO UPDATE SET
+				revision,status,reason,exception_until,reviewed_by,result_protocol)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1)
+			ON CONFLICT (source_id,device_ref,result_protocol,kind,item_key) DO UPDATE SET
 				marker_digest=EXCLUDED.marker_digest,revision=EXCLUDED.revision,status=EXCLUDED.status,
 				reason=EXCLUDED.reason,exception_until=EXCLUDED.exception_until,reviewed_by=EXCLUDED.reviewed_by,
 				reviewed_at=clock_timestamp()
-		`, ws, in.SourceID, in.DeviceRef, in.Kind, in.ItemKey, digest, revision+1, in.Status, in.Reason,
+		`, ws, in.SourceID, in.DeviceRef, in.Kind, in.ItemKey, digest, revision+1, in.Status, endpointAIReviewReason(in.Status),
 			in.ExceptionUntil, actor); err != nil {
 			return err
 		}
-		target := fmt.Sprintf("%d/%s/%s/%s", in.SourceID, in.DeviceRef, in.Kind, in.ItemKey)
-		return identityAudit(ctx, tx, ws, actor, "endpoint_ai_review", target,
-			map[string]any{"revision": revision + 1, "status": in.Status, "markerDigest": digest, "exceptionUntil": in.ExceptionUntil})
+		return auditEndpointAIReview(ctx, tx, ws, actor, in.Kind, revision+1, in.Status, in.ExceptionUntil != nil)
 	})
 	return storeError(err)
+}
+
+func endpointAIReviewReason(status string) string {
+	switch status {
+	case "approved":
+		return "已审核通过"
+	case "risk":
+		return "已标记风险"
+	case "exception":
+		return "已登记限期例外"
+	}
+	return ""
 }
 
 func endpointAIReviewTarget(report aiendpointdiscovery.Report, kind, key string) (string, bool) {
@@ -165,16 +174,21 @@ func endpointAIReviews(ctx context.Context, tx pgx.Tx, ws int64, out *EndpointAI
 	sources, refs := make([]int64, 0, len(out.Items)), make([]string, 0, len(out.Items))
 	for i := range out.Items {
 		item := &out.Items[i]
+		if item.ResultProtocol != 1 {
+			continue
+		}
 		items[device{item.SourceID, item.DeviceRef}] = item
 		sources, refs = append(sources, item.SourceID), append(refs, item.DeviceRef)
 	}
+	if len(items) == 0 {
+		return nil
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT r.source_id,r.device_ref,r.kind,r.item_key,r.marker_digest,r.revision,r.status,r.reason,
-			COALESCE(u.username,''),r.reviewed_at,r.exception_until
+		SELECT r.source_id,r.device_ref,r.kind,r.item_key,r.marker_digest,r.revision,r.status,
+			COALESCE('成员 #'||r.reviewed_by::text,''),r.reviewed_at,r.exception_until
 		FROM unnest($2::bigint[],$3::text[]) AS preview(source_id,device_ref)
 		JOIN plume.ai_endpoint_reviews r USING (source_id,device_ref)
-		LEFT JOIN plume.users u ON u.id=r.reviewed_by
-		WHERE r.workspace_id=$1
+		WHERE r.workspace_id=$1 AND r.result_protocol=1
 	`, ws, sources, refs)
 	if err != nil {
 		return err
@@ -184,10 +198,11 @@ func endpointAIReviews(ctx context.Context, tx pgx.Tx, ws int64, out *EndpointAI
 		var scope device
 		var kind, key, digest string
 		var review EndpointAIReview
-		if err := rows.Scan(&scope.source, &scope.ref, &kind, &key, &digest, &review.Revision, &review.Status, &review.Reason,
+		if err := rows.Scan(&scope.source, &scope.ref, &kind, &key, &digest, &review.Revision, &review.Status,
 			&review.Owner, &review.ReviewedAt, &review.ExceptionUntil); err != nil {
 			return err
 		}
+		review.Reason = endpointAIReviewReason(review.Status)
 		item := items[scope]
 		if kind == "tool" {
 			for i := range item.Tools {

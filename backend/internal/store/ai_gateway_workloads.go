@@ -51,8 +51,33 @@ func gatewayWorkloadLock(ctx context.Context, tx pgx.Tx, ws int64) error {
 	return err
 }
 
-func gatewayWorkloadAudit(in GatewayWorkloadBinding) map[string]any {
-	return map[string]any{"bindingId": in.ID, "revision": in.Revision, "applicationId": in.ApplicationID, "issuer": in.Issuer, "audience": in.Audience, "subject": in.Subject, "publicKeysDigest": gatewayDigest(in.JWKS), "maxTtlSeconds": in.MaxTTLSeconds, "enabled": in.Enabled}
+// Trust coordinates and public keys stay in the owner-managed configuration.
+type gatewayWorkloadAuditResult struct {
+	Version       int   `json:"version"`
+	BindingID     int64 `json:"bindingId"`
+	Revision      int64 `json:"revision"`
+	Enabled       bool  `json:"enabled"`
+	MaxTTLSeconds int64 `json:"maxTtlSeconds"`
+	CredentialID  int64 `json:"credentialId,omitempty"`
+}
+
+func gatewayWorkloadAudit(in GatewayWorkloadBinding) gatewayWorkloadAuditResult {
+	return gatewayWorkloadAuditResult{Version: 1, BindingID: in.ID, Revision: in.Revision, Enabled: in.Enabled, MaxTTLSeconds: in.MaxTTLSeconds}
+}
+func publicWorkloadAudit(e GatewayAuditEvent, browser bool) GatewayAuditEvent {
+	var v gatewayWorkloadAuditResult
+	if json.Unmarshal(e.Payload, &v) == nil && v.Version == 1 && v.BindingID > 0 && fmt.Sprint(v.BindingID) == e.Target && v.Revision > 0 && v.MaxTTLSeconds >= 1 && v.MaxTTLSeconds <= 300 {
+		canonical, _ := json.Marshal(v)
+		exchange := e.Action == "gateway.workload_token_exchanged"
+		if string(canonical) == string(e.Payload) && ((exchange && v.CredentialID > 0 && v.Enabled) || (!exchange && v.CredentialID == 0)) && (e.Action != "gateway.workload_binding_revoked" || !v.Enabled) {
+			return e
+		}
+	}
+	anchor := withheldGatewayAuditEvent(e)
+	if browser {
+		anchor.Action, anchor.OccurredAt = e.Action, e.OccurredAt
+	}
+	return anchor
 }
 
 func (s *Store) GatewayWorkloads(ctx context.Context, ws, actor int64, cursor string, limit int) (out GatewayWorkloadPage, err error) {
@@ -66,7 +91,12 @@ func (s *Store) GatewayWorkloads(ctx context.Context, ws, actor int64, cursor st
 	}
 	out.Items = []GatewayWorkloadBinding{}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
+		role, e := checkRole(ctx, tx, ws, actor, false)
+		if e != nil {
+			return e
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
 			return e
 		}
 		rows, e := tx.Query(ctx, `SELECT `+gatewayWorkloadColumns+` FROM plume.ai_gateway_workload_bindings WHERE workspace_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT $3`, ws, before, limit+1)
@@ -82,6 +112,14 @@ func (s *Store) GatewayWorkloads(ctx context.Context, ws, actor int64, cursor st
 			if len(out.Items) == limit {
 				out.HasMore = true
 				break
+			}
+			if role != "owner" {
+				item.Name = fmt.Sprintf("binding-%d", item.ID)
+				item.ApplicationID = taskEvidenceRef(key, "application", item.ApplicationID)
+				item.Issuer = key.ref("lease-issuer", item.Issuer)
+				item.Audience = key.ref("lease-audience", item.Audience)
+				item.Subject = key.ref("lease-subject", item.Subject)
+				item.JWKS = json.RawMessage(`{"keys":[]}`)
 			}
 			out.Items = append(out.Items, item)
 		}

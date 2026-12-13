@@ -188,7 +188,7 @@ func TestGatewayMediaLegacyTaskCanCompleteOriginalSettledReceipt(t *testing.T) {
 		t.Fatal("historical task facts changed", detail, err)
 	}
 	var version string
-	if err = f.pool.QueryRow(ctx, `SELECT payload::jsonb->'audit'->'decision'->>'mediaInspectionVersion' FROM plume.ai_gateway_audit WHERE workspace_id=$1 AND action='gateway.task_step_completed' AND target=$2 ORDER BY sequence DESC LIMIT 1`, f.ws.ID, task.ID).Scan(&version); err != nil || version != aisecurity.LegacyMediaInspectionVersion {
+	if err = f.pool.QueryRow(ctx, `SELECT payload::jsonb->>'mediaInspectionVersion' FROM plume.ai_gateway_audit WHERE workspace_id=$1 AND action='gateway.task_step_completed' AND target=$2 ORDER BY sequence DESC LIMIT 1`, f.ws.ID, task.ID).Scan(&version); err != nil || version != aisecurity.LegacyMediaInspectionVersion {
 		t.Fatal("task history silently promoted old confidence evidence", version, err)
 	}
 }

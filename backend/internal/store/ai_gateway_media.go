@@ -1,11 +1,15 @@
 package store
 
-import "github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
+import (
+	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
+	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
+)
 
 // This contract is written only by admission, inside the persisted reservation.
 // It is absent from public request/authorization DTOs. Text-only inputs also pin
 // it because their provider response may contain media.
 type gatewayReservationEvidence struct {
+	TaskSources []gatewaygovernance.TaskSource `json:"taskSources,omitempty"`
 	GatewayAuthorization
 	RequiredMediaInspectionVersion string `json:"requiredMediaInspectionVersion,omitempty"`
 }

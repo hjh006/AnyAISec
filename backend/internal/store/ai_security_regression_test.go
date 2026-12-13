@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,5 +195,107 @@ func TestAIRegressionPublicationRechecksExpiredAuthorization(t *testing.T) {
 	})
 	if _, e = f.repo.PublishAISecurity(ctx, f.ws.ID, reviewer, 1, old.ID, "Recheck expired permissions"); !errors.Is(e, ErrEvidenceRequired) {
 		t.Fatalf("expired cached gate published: %v", e)
+	}
+}
+
+func TestAIRegressionFrozenFamilyAndReferencesAcrossProtocols(t *testing.T) {
+	f := assessmentSourceTestStore(t)
+	ctx := t.Context()
+	newLegacy := func(family, version string) (AISecurityRegressionPack, int64) {
+		t.Helper()
+		p := BaselineAISecurityRegressionPack()
+		p.PackID, p.Version = family, version
+		p.Digest = aiPackDigest(p)
+		raw, _ := json.Marshal(p)
+		var id int64
+		if err := f.pool.QueryRow(ctx, `INSERT INTO plume.ai_security_regression_packs(workspace_id,pack_id,version,digest,pack,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, f.ws.ID, family, version, p.Digest, raw, f.user.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return p, id
+	}
+	if _, err := f.repo.SaveAISecurityConfiguration(ctx, f.ws.ID, f.user.ID, 0, aiTestConfig()); err != nil {
+		t.Fatal(err)
+	}
+	p, id := newLegacy("synthetic-family-A", "synthetic-version-A")
+	member, e := f.repo.AISecurityRegressionPack(ctx, f.ws.ID, f.user.ID, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// A historically legal raw family can be identical to a genuine new alias.
+	// It must receive another alias and retain its independent gate.
+	_, lookalike := newLegacy(member.PackID, member.Version)
+	distinct, e := f.repo.AISecurityRegressionPack(ctx, f.ws.ID, f.user.ID, lookalike)
+	if e != nil || distinct.PackID == member.PackID || distinct.Version == member.Version {
+		t.Fatal("old authoring text was trusted as a locally issued ref", e)
+	}
+	old, e := f.repo.RunAISecurityRegression(ctx, f.ws.ID, f.user.ID, id)
+	if e != nil || !old.GateEligible || old.Pack.Digest != p.Digest {
+		t.Fatal("valid historical gate / evidence lost", e)
+	}
+	// Seed the pre-results evaluation wire and freeze its original pack checksum.
+	// A reviewer must still be able to publish against this legitimate evidence.
+	at := time.Now().UTC()
+	historical := aiEvaluateRegression(aiTestConfig(), 1, p, aiPackSummary(id, p, at), at)
+	raw, _ := json.Marshal(historical)
+	var historicalID, reviewer int64
+	if e = f.pool.QueryRow(ctx, `INSERT INTO plume.ai_security_evaluations(workspace_id,actor_id,configuration_revision,catalog_digest,status,result) VALUES($1,$2,1,$3,'passed',$4) RETURNING id`, f.ws.ID, f.user.ID, historical.CatalogDigest, raw).Scan(&historicalID); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.pool.QueryRow(ctx, `INSERT INTO plume.users(username,password_hash) VALUES($1,'unused') RETURNING id`, fmt.Sprintf("pack-result-reviewer-%d", f.ws.ID)).Scan(&reviewer); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = f.pool.Exec(ctx, `DELETE FROM plume.workspaces WHERE id=$1`, f.ws.ID)
+		_, _ = f.pool.Exec(ctx, `DELETE FROM plume.users WHERE id=$1`, reviewer)
+	})
+	if _, e = f.pool.Exec(ctx, `INSERT INTO plume.memberships(workspace_id,user_id,role) VALUES($1,$2,'reviewer')`, f.ws.ID, reviewer); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.repo.PublishAISecurity(ctx, f.ws.ID, reviewer, 1, historicalID, "synthetic review"); e != nil {
+		t.Fatal("genuine frozen pre-upgrade gate rejected", e)
+	}
+	next := p
+	next.Version = "synthetic-version-B"
+	next.Digest = aiPackDigest(next)
+	version2, e := f.repo.ImportAISecurityRegressionPack(ctx, f.ws.ID, f.user.ID, p.Version, next)
+	if e != nil || version2.PackID != member.PackID {
+		t.Fatal("legacy direct CAS lost family", e)
+	}
+	if _, e = f.repo.PublishAISecurity(ctx, f.ws.ID, reviewer, 1, historicalID, "synthetic review"); !errors.Is(e, ErrEvidenceRequired) {
+		t.Fatal("superseded frozen pre-upgrade gate republished", e)
+	}
+	old, e = f.repo.RunAISecurityRegression(ctx, f.ws.ID, f.user.ID, id)
+	if e != nil || old.GateEligible || !slices.Contains(old.CoverageGaps, "test_pack_superseded") {
+		t.Fatal("new signed version allowed superseded authoring pack", e)
+	}
+	current, e := f.repo.RunAISecurityRegression(ctx, f.ws.ID, f.user.ID, lookalike)
+	if e != nil || !current.GateEligible {
+		t.Fatal("unrelated family was superseded", e)
+	}
+	if _, e = f.repo.ImportAISecurityRegressionPack(ctx, f.ws.ID, f.user.ID, next.Version, p); !errors.Is(e, ErrConflict) {
+		t.Fatal("old version reimported into signed family", e)
+	}
+	var frozen string
+	if e = f.pool.QueryRow(ctx, `SELECT digest FROM plume.ai_security_regression_packs WHERE id=$1`, id).Scan(&frozen); e != nil || frozen != p.Digest {
+		t.Fatal("legacy immutable checksum changed", e)
+	}
+	if _, e = f.pool.Exec(ctx, `UPDATE plume.ai_security_regression_packs SET pack_id='mismatched-frozen-column' WHERE id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.repo.AISecurityRegressionPack(ctx, f.ws.ID, f.user.ID, id); !errors.Is(e, ErrConflict) {
+		t.Fatal("frozen identity column bypassed verified pack", e)
+	}
+}
+
+func TestStrictDestinationsBlockPublicationEvenWhenNotSelectedByProbe(t *testing.T) {
+	c := aiTestConfig()
+	p := BaselineAISecurityRegressionPack()
+	now := time.Now().UTC()
+	c.Policy.RequireZeroRetentionNoTraining = true
+	gate := aiEvaluateRegression(c, 1, p, aiPackSummary(1, p, now), now)
+	if gate.GateEligible || gate.Status != "failed" || !slices.Contains(gate.CoverageGaps, "destination_privacy_evidence_required") {
+		t.Fatal(gate.CoverageGaps)
 	}
 }

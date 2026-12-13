@@ -2,23 +2,20 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
 	"github.com/hjh006/scarlet-plume/backend/internal/collector"
-	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 func main() {
@@ -28,7 +25,17 @@ func main() {
 	once := flag.Bool("once", false, "只领取一次任务")
 	pdf := flag.Bool("file-pdf", false, "本地文件显式启用Poppler文本提取")
 	ocr := flag.Bool("file-ocr", false, "本地文件显式启用Tesseract图片OCR")
+	full := flag.Bool("full", false, "始终重新执行文件内容提取与识别")
+	check := flag.Bool("check-config", false, "仅检查本地必填项和授权范围格式，不联网或读取业务内容")
+	ready := flag.Bool("check-ready", false, "核对平台任务绑定与本地规则，无需领取任务或连接业务源")
+	registration := flag.Bool("registration", false, "离线生成仅含引用的登记 JSON，无需平台地址、令牌或连接业务源")
 	flag.Parse()
+	if *registration && (*check || *ready || *once) || *check && (*once || *ready) || *ready && *once {
+		log.Fatal("请分别执行登记、配置检查、接入检查或单次运行")
+	}
+	if flag.NArg() != 0 {
+		log.Fatal("不接受位置参数")
+	}
 	minimum := 5 * time.Second
 	if *localDocker {
 		minimum = 2 * time.Second
@@ -38,72 +45,87 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	referenceKey, e := collector.CatalogReferenceKey(os.Getenv("SCARLET_CATALOG_KEY_HEX"))
+	if e != nil {
+		log.Fatal(e)
+	}
+
+	agent := localDiscovery{key: referenceKey, insecure: *insecure, localDocker: *localDocker, full: *full, pdf: *pdf, ocr: *ocr}
+	if err := agent.configure(); err != nil {
+		log.Fatal(err)
+	}
+	if *registration {
+		r, err := agent.registration()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if json.NewEncoder(os.Stdout).Encode(r) != nil {
+			log.Fatal("无法写入登记引用")
+		}
+		return
+	}
 	endpoint, token := os.Getenv("SCARLET_URL"), os.Getenv("SCARLET_DISCOVERY_TOKEN")
-	if len(token) != 43 {
-		log.Fatal("请配置SCARLET_DISCOVERY_TOKEN")
+	if b, err := base64.RawURLEncoding.Strict().DecodeString(token); len(token) != 43 || err != nil || len(b) != 32 {
+		log.Fatal("请配置有效的 SCARLET_DISCOVERY_TOKEN")
 	}
 	if e := validatePlatform(endpoint, *insecure, *localDocker); e != nil {
 		log.Fatal(e)
 	}
-	var e error
+	if *check || *ready {
+		if _, err := localRules(nil); err != nil {
+			log.Fatal(err)
+		}
+		if err := agent.checkLocal(); err != nil {
+			log.Fatal(err)
+		}
+		if *check {
+			log.Print(agentpoll.Checked)
+			return
+		}
+	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer transport.CloseIdleConnections()
-	post := func(path string, input, output any) error {
-		body, e := json.Marshal(input)
-		if e != nil {
-			return e
+	platform := platformClient{client: client, endpoint: endpoint, token: token}
+	if *ready {
+		n, err := platform.preflight(ctx, &agent)
+		if err != nil {
+			log.Fatal(err)
 		}
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(body))
-		if e != nil {
-			return e
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		resp, e := client.Do(req)
-		if e != nil {
-			return errors.New("平台连接失败")
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("平台拒绝任务请求(%d)", resp.StatusCode)
-		}
-		decoder := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024))
-		return decoder.Decode(output)
+		log.Printf("平台绑定与 %d 项规则检查通过，未领取任务或连接业务源", n)
+		return
 	}
-	for {
-		var response struct {
-			Claim *store.DiscoveryClaim `json:"claim"`
+	failures := 0
+	for ctx.Err() == nil {
+		claim, err := platform.claim(ctx)
+		failed := false
+		if err == nil && claim != nil {
+			submission, reused := agent.collect(ctx, claim)
+			if ctx.Err() != nil {
+				return
+			}
+			err = platform.submit(ctx, submission)
+			if err == nil {
+				failed = submission.Status != "success"
+				log.Printf("来源 #%d %s %s 表 %d 文件 %d 复用 %d", claim.SourceID, submission.Status, submission.ErrorCode, len(submission.Result.Tables), len(submission.Result.Files), reused)
+			}
 		}
-		if e = post("/api/v1/discovery-agent/claim", struct{}{}, &response); e != nil {
-			log.Printf("任务领取失败：%v", e)
-		} else if response.Claim != nil {
-			claim := response.Claim
-			dsn := os.Getenv("SCARLET_DISCOVERY_DSN")
-			if claim.Config.Provider == "openmetadata" {
-				dsn = os.Getenv("SCARLET_OPENMETADATA_URL")
+		delay := *interval
+		if err != nil {
+			failures = min(failures+1, 6)
+			delay = max(delay, min(5*time.Minute, 5*time.Second<<failures))
+			var retry agentpoll.WaitError
+			if errors.As(err, &retry) {
+				delay = max(delay, retry.After)
 			}
-			var result collector.DiscoveryResult
-			var collectErr error
-			if claim.Config.Provider == "local_files" {
-				result, collectErr = collector.DiscoverLocalFiles(ctx, claim.Config, os.Getenv("SCARLET_FILE_ROOT"), collector.FileScanOptions{FingerprintKey: os.Getenv("SCARLET_VALUE_KEY_HEX"), FingerprintKeyID: os.Getenv("SCARLET_VALUE_KEY_ID"), FingerprintScope: os.Getenv("SCARLET_VALUE_SCOPE"), DigestKey: []byte(token), PDF: *pdf, OCR: *ocr, OCRLanguages: os.Getenv("SCARLET_FILE_OCR_LANGUAGES")})
-			} else {
-				result, collectErr = collector.DiscoverWithConnection(ctx, claim.Config, collector.DiscoveryConnection{DSN: dsn, Token: os.Getenv("SCARLET_OPENMETADATA_TOKEN"), AllowInsecureLoopback: *insecure, LocalDocker: *localDocker})
-			}
-			submission := store.DiscoverySubmission{SourceID: claim.SourceID, Revision: claim.Revision, RunRef: claim.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: result}
-			if collectErr != nil {
-				submission.Status = "error"
-				submission.ErrorCode = "collection_failed"
-				log.Printf("来源%s采集失败（请核对连接、授权及范围）", claim.Source)
-			}
-			var receipt store.DiscoveryRun
-			if e = post("/api/v1/discovery-agent/runs", submission, &receipt); e != nil {
-				log.Printf("结果提交失败：%v", e)
-			} else {
-				log.Printf("任务%s：%s，表%d", claim.Source, receipt.Status, len(result.Tables))
-			}
+			log.Printf("平台通信失败：%v", err)
+		} else {
+			failures = 0
+		}
+		if *once && (err != nil || failed) {
+			log.Fatal("本次任务未完成")
 		}
 		if *once {
 			return
@@ -111,7 +133,7 @@ func main() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(*interval):
+		case <-time.After(delay):
 		}
 	}
 }

@@ -96,8 +96,9 @@ func TestAISecurityHTTPRolesGateExportAndNoRawBody(t *testing.T) {
 	cfg.Documents = []aisecurity.Document{{ID: "document", Version: "v1", ACLVersion: "acl-v1", KnowledgeBaseID: "kb", Enabled: true, AllowedPrincipalIDs: []string{"principal"}}}
 	pub, key, e := ed25519.GenerateKey(nil)
 	must(e)
-	statement := aisecurity.ArtifactStatement{Kind: "skill", AssetID: "agents:verified-skill", PublisherID: "test-publisher",
-		Version: "v1", SourceRef: "private-registry/skills", Digest: strings.Repeat("a", 64)}
+	statement := aisecurity.ArtifactStatement{Kind: "skill", AssetID: "agents:skill-" + strings.Repeat("a", 32), PublisherID: "test-publisher",
+		Version: "v1", SourceRef: "private-registry/skills", Digest: strings.Repeat("a", 64),
+		SkillPackage: &aisecurity.SignedSkillPackage{ArchiveSHA256: strings.Repeat("7", 64), ManifestSHA256: strings.Repeat("8", 64), ExpiresAt: time.Now().UTC().Truncate(time.Second).Add(time.Hour)}}
 	statement.Signature = hex.EncodeToString(ed25519.Sign(key, aisecurity.ArtifactSignatureMessage(statement)))
 	cfg.Policy.ArtifactProvenance = &aisecurity.ArtifactProvenancePolicy{
 		Publishers:        []aisecurity.ArtifactPublisher{{ID: statement.PublisherID, PublicKey: hex.EncodeToString(pub)}},
@@ -140,37 +141,85 @@ func TestAISecurityHTTPRolesGateExportAndNoRawBody(t *testing.T) {
 	publish := map[string]any{"expectedRevision": 1, "evaluationId": batch.ID, "note": "Independent HTTP review"}
 	call("POST", base+"/publish", publish, ownerCookie, origin, 403)
 	call("POST", base+"/publish", publish, reviewCookie, origin, 200)
+	collection := call("GET", base+"/evaluations/export?limit=10", nil, viewerCookie, origin, 200)
+	if !strings.Contains(collection.Body.String(), `"note":"independent_review"`) || strings.Contains(collection.Body.String(), "Independent HTTP review") {
+		t.Fatal("export omitted the independent review or exposed the reviewer's note")
+	}
+
 	must(json.Unmarshal(call("GET", base+"/artifacts", nil, viewerCookie, origin, 200).Body.Bytes(), &artifacts))
 	if len(artifacts.Published) != 1 || artifacts.Published[0].CatalogMatch != "endpoint_observation_required" ||
 		len(artifacts.Published[0].ApplicationIDs) != 1 || artifacts.Published[0].ApplicationIDs[0] != "application" {
 		t.Fatalf("unexpected published artifact evidence %+v", artifacts)
 	}
 	sourceDigest := sessionHash("artifact-observation-fixture")
-	_, e = repo.CreateOperationsSource(ctx, ws.ID, owner.ID, store.OperationsSourceInput{Name: "Verified skill fixture", Kind: "security_events", OwnerTeam: "QA"}, sourceDigest)
+	endpointSource, e := repo.CreateOperationsSource(ctx, ws.ID, owner.ID, store.OperationsSourceInput{Name: "Verified skill fixture", Kind: "security_events", OwnerTeam: "QA"}, sourceDigest)
 	must(e)
 	report := aiendpointdiscovery.Report{DeviceRef: strings.Repeat("b", 64), OS: "darwin", ObservedAt: time.Now().UTC(),
 		ProcessScan: "unavailable", SkillScans: []aiendpointdiscovery.SkillScan{{Runtime: "agents", Status: "complete"}},
-		Skills: []aiendpointdiscovery.Skill{{Runtime: "agents", Name: "verified-skill", MarkerDigest: statement.Digest}}}
+		Skills: []aiendpointdiscovery.Skill{{Runtime: "agents", Name: strings.TrimPrefix(statement.AssetID, "agents:"), MarkerDigest: statement.Digest}}}
 	_, e = repo.ReceiveEndpointAIDiscovery(ctx, sourceDigest, report)
 	must(e)
 	report.DeviceRef = strings.Repeat("c", 64)
+	report.Skills[0].Name = "skill-" + strings.Repeat("c", 32)
 	report.Skills[0].MarkerDigest = strings.Repeat("d", 64)
 	_, e = repo.ReceiveEndpointAIDiscovery(ctx, sourceDigest, report)
 	must(e)
 	must(json.Unmarshal(call("GET", base+"/artifacts", nil, viewerCookie, origin, 200).Body.Bytes(), &artifacts))
-	if artifacts.Published[0].MarkerMatches != 1 || artifacts.Published[0].MarkerMismatches != 1 {
+	if artifacts.Published[0].MarkerComparison != "unverified" || artifacts.Draft[0].MarkerComparison != "unverified" || artifacts.Published[0].MarkerMatches != 0 || artifacts.Published[0].MarkerMismatches != 0 {
 		t.Fatalf("unexpected marker observation counts %+v", artifacts.Published[0])
 	}
-	call("GET", base+"/runtime-config", nil, viewerCookie, origin, 200)
+	// Only a separately enrolled, device-scoped expected marker can supply
+	// comparison evidence, including when an alias resembles a catalog name.
+	var published aisecurity.Config
+	must(json.Unmarshal(call("GET", base+"/runtime-config", nil, viewerCookie, origin, 200).Body.Bytes(), &published))
+	statementRef, ok := aisecurity.SkillBaselineStatementRef(published, statement.AssetID, time.Now())
+	if !ok {
+		t.Fatal("expected a usable signed statement")
+	}
+	skill := report.Skills[0]
+	baseline := aiendpointdiscovery.SkillBaseline{DeviceRef: report.DeviceRef, Runtime: skill.Runtime, SkillRef: skill.Name,
+		ExpectedMarkerRef: skill.MarkerDigest, CatalogDigest: aisecurity.ConfigDigest(published), StatementRef: statementRef}
+	baselinePath := fmt.Sprintf("%s/endpoint-inventory/baselines/%d/%s/%s/%s", base, endpointSource.ID, baseline.DeviceRef, baseline.Runtime, baseline.SkillRef)
+	enroll := map[string]any{"baseline": baseline, "expectedRevision": 0}
+	identityHTTPRequest(t, handler, http.MethodGet, baselinePath, "", nil, "artifact-observation-fixture", http.StatusUnauthorized)
+	identityHTTPRequest(t, handler, http.MethodGet, baselinePath, "", &http.Cookie{Name: "__Host-scarlet-session", Value: ownerCookie}, "artifact-observation-fixture", http.StatusForbidden)
+	call("PUT", baselinePath, enroll, ownerCookie, "", 403)
+	call("PUT", baselinePath, enroll, reviewCookie, origin, 403)
+	call("PUT", baselinePath, map[string]any{"baseline": baseline}, ownerCookie, origin, 400)
+	call("PUT", baselinePath, map[string]any{"baseline": baseline, "expectedRevision": 0, "sourcePath": "synthetic-private"}, ownerCookie, origin, 400)
+	call("PUT", baselinePath+"1", enroll, ownerCookie, origin, 400)
+	call("PUT", baselinePath, enroll, ownerCookie, origin, 200)
+	call("PUT", baselinePath, enroll, ownerCookie, origin, 409)
+	get := call("GET", baselinePath, nil, ownerCookie, origin, 200)
+	if get.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("owner baseline can be cached")
+	}
+	assertCounters := func(matches, mismatches int, status string) {
+		t.Helper()
+		var view store.AIArtifactInventory
+		must(json.Unmarshal(call("GET", base+"/artifacts", nil, viewerCookie, origin, 200).Body.Bytes(), &view))
+		if len(view.Published) != 1 || view.Published[0].MarkerMatches != matches || view.Published[0].MarkerMismatches != mismatches || view.Published[0].MarkerComparison != status {
+			t.Fatal("wrong source-reported artifact comparison")
+		}
+	}
+	assertCounters(1, 0, "source_reported_marker")
+	report.ObservedAt = report.ObservedAt.Add(time.Second)
+	report.Skills[0].MarkerDigest = strings.Repeat("e", 64)
+	_, e = repo.ReceiveEndpointAIDiscovery(ctx, sourceDigest, report)
+	must(e)
+	assertCounters(0, 1, "source_reported_marker")
+	call("DELETE", baselinePath, map[string]any{"expectedRevision": 1}, ownerCookie, origin, 200)
+	assertCounters(0, 0, "unverified")
 	now := time.Now().UTC()
 	request := aisecurity.Request{RequestID: "http-raw-body-check-001", Kind: "rag", ApplicationID: "application", PrincipalID: "principal", DocumentIDs: []string{"document"}, Input: "raw-body-secret-must-not-return", IssuedAt: now, ExpiresAt: now.Add(4 * time.Second)}
-	response := call("POST", base+"/evaluate", request, ownerCookie, origin, 201)
-	if strings.Contains(response.Body.String(), request.Input) || !strings.Contains(response.Body.String(), `"mode":"evaluation"`) {
-		t.Fatal("preview returned raw content or omitted its mode")
+	rejected := call("POST", base+"/evaluate", request, ownerCookie, origin, 400)
+	if strings.Contains(rejected.Body.String(), request.Input) {
+		t.Fatal("rejection echoed input")
 	}
+	call("POST", base+"/evaluate", map[string]string{"fixtureId": "catalog-baseline"}, ownerCookie, origin, 201)
 	export := call("GET", base+"/export", nil, viewerCookie, origin, 200)
-	if strings.Contains(export.Body.String(), request.Input) || !strings.Contains(export.Body.String(), "Independent HTTP review") {
-		t.Fatal("export leaked raw body or lost independent publication evidence")
+	if strings.Contains(export.Body.String(), request.Input) || strings.Contains(export.Body.String(), "Independent HTTP review") || !strings.Contains(export.Body.String(), "independent_review") {
+		t.Fatal("export exposed text or lost independent publication evidence")
 	}
 	var obj map[string]any
 	raw, _ := json.Marshal(request)

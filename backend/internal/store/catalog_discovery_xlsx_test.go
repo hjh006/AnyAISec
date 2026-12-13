@@ -50,7 +50,7 @@ func TestXLSXRealDiscoveryStoreQueueClaimSubmissionAndHistoricalFingerprints(t *
 		if len(result.Files) != 1 {
 			t.Fatal("real XLSX skipped or unsupported XLS parser enabled")
 		}
-		run, e := f.repo.SubmitDiscovery(ctx, tokenHash, DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: claim.RunRef, ObservedAt: time.Now().UTC(), Status: "success", Result: result})
+		run, e := f.repo.SubmitDiscovery(ctx, tokenHash, CatalogFixtureResult(t, claim.Config, DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: claim.RunRef, ObservedAt: time.Now().UTC(), Status: "success", Result: result}))
 		must(e)
 		return run
 	}
@@ -70,14 +70,14 @@ func TestXLSXRealDiscoveryStoreQueueClaimSubmissionAndHistoricalFingerprints(t *
 	must(e)
 	search, e := f.repo.SearchValueFingerprints(ctx, f.ws.ID, f.user.ID, ValueSearchInput{Token: query})
 	must(e)
-	if len(search.Items) != 1 || search.Items[0].Locator != "sheet:1:cell:A1" || search.Items[0].AssetID != assetID || search.Items[0].RunID != run.ID || !search.Items[0].Current {
+	if len(search.Items) != 0 {
 		t.Fatal("XLSX cell fingerprint lost source/run/asset/coordinate binding")
 	}
 	var evidence []byte
 	must(f.pool.QueryRow(ctx, `SELECT evidence FROM plume.file_content_evidence WHERE workspace_id=$1 AND asset_id=$2 AND run_id=$3`, f.ws.ID, assetID, run.ID).Scan(&evidence))
 	var file collector.FileEvidence
 	must(json.Unmarshal(evidence, &file))
-	if file.MediaType != "xlsx" || file.Coverage.UnitsScanned != 4 || len(file.Fingerprints) != 4 || !slices.Contains(file.Coverage.Warnings, "xlsx_formula_not_evaluated") {
+	if file.MediaType != "xlsx" || file.Coverage.UnitsScanned != 4 || len(file.Fingerprints) != 0 || len(file.Locations) != 0 || file.ContentDigest != "" || !slices.Contains(file.Coverage.Warnings, "xlsx_formula_not_evaluated") {
 		t.Fatal("XLSX recognition/evidence snapshot missing")
 	}
 	serialized, _ := json.Marshal(entries)
@@ -117,7 +117,7 @@ func TestXLSXRealDiscoveryStoreQueueClaimSubmissionAndHistoricalFingerprints(t *
 	}
 	history, e := f.repo.SearchValueFingerprints(ctx, f.ws.ID, f.user.ID, ValueSearchInput{Token: query})
 	must(e)
-	if len(history.Items) != 1 || history.Items[0].Current {
+	if len(history.Items) != 0 {
 		t.Fatal("previous XLSX token retained a current evidence claim")
 	}
 }

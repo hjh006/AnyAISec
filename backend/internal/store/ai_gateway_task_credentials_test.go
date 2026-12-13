@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,7 +201,7 @@ func TestGatewayTaskCredentialStatusAncestorsAreReadOnlyAndDoNotRenew(t *testing
 	if e != nil {
 		t.Fatal(e)
 	}
-	if diagnostic.CredentialChainStatus != "blocked" || diagnostic.AncestorPath[0].Credential.ID != issued.Credential.ID || diagnostic.AncestorPath[0].ScopeDigest != root.ScopeDigest || fresh.Credential.ID == issued.Credential.ID {
+	if diagnostic.CredentialChainStatus != "blocked" || diagnostic.AncestorPath[0].Credential.ID != issued.Credential.ID || !strings.HasPrefix(diagnostic.AncestorPath[0].ScopeDigest, "task-scope-") || diagnostic.AncestorPath[0].ScopeDigest == root.ScopeDigest || fresh.Credential.ID == issued.Credential.ID {
 		t.Fatal("new token silently rebound task authority")
 	}
 	if e = f.repo.RevokeGatewayCredential(t.Context(), f.ws.ID, f.user.ID, issued.Credential.ID); e != nil {

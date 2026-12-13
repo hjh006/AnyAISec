@@ -1,6 +1,6 @@
 # Customer-side application API collector
 
-This command reads one customer-approved, read-only JSON configuration endpoint and submits only allowlisted configuration observations. It does not inspect arbitrary application responses, read prompts or customer records, prove actual provider behavior, or make legal/compliance decisions.
+This command reads one customer-approved, read-only JSON configuration endpoint and derives configuration results in memory. The platform receives the asset ID, observation time, batch ID and the result for each reported field.
 
 Configure these environment variables in the customer runtime:
 
@@ -9,13 +9,17 @@ Configure these environment variables in the customer runtime:
 - `SCARLET_APPLICATION_API_URL`: the approved HTTPS snapshot endpoint, without user info, query or fragment.
 - `SCARLET_APPLICATION_API_TOKEN`: optional source-side Bearer token. It is not sent to the platform.
 
-Run `go run ./cmd/application-agent -interval 1m` from `backend`. `-once` performs one collection/delivery. The minimum interval is 30 seconds. A failed or invalid source response sends an empty error observation so prior observations can become unavailable; an unavailable platform is logged as an unconfirmed delivery. Logs contain no endpoint, response body or credential.
+Run `go run ./cmd/application-agent -interval 1m` from `backend`. `-once` performs one collection/delivery. The minimum interval is 30 seconds. A failed or invalid source response sends an empty error observation so prior observations can become unavailable. An unavailable platform is logged as an unconfirmed delivery.
+
+For an upgrade, stop the old collector before it polls again. Replace it with `/usr/local/bin/scarlet-application-agent` from the matching backend image and restart it with the same source token and asset mappings. Older collectors submit original field values to the retired observations endpoint. The new collector posts to `/api/v1/application-agent/results` and validates the returned record ID, batch ID, status and replay flag.
 
 The source API must respond with `Content-Type: application/json` and this schema:
 
 ```json
 {"items":[{"assetId":41,"facts":{"application_name":"Support assistant","application_vendor":"configured provider","application_model":"configured model","application_region":"CN","application_training_use":"disabled"}}]}
 ```
+
+For this example the platform receives `configured` for the application, vendor and model, `CN` for the region and `disabled` for training use. Names of knowledge bases, tools and data categories produce configuration status only. The collector also recognizes `not_configured` and `unknown`. A specific value can be retained for recognized region codes, an enabled or disabled training setting, an audience category (internal, external, public or mixed), or a retention duration from 0 to 36,500 days. Other nonempty declarations become `configured`. This status indicates that the source supplied a value.
 
 `assetId` must come from an explicit customer-approved mapping to a platform asset. There is no matching by display name. The platform must independently enforce the token's registered workspace/source/asset scope. There may be zero through fifty unique positive asset IDs. Each item must contain at least one observed fact. Optional facts are string fields from exactly this list: `application_name`, `application_vendor`, `application_model`, `application_region`, `application_retention`, `application_training_use`, `application_service_audience`, `application_knowledge_bases`, `application_tools`, `application_data_categories`. Omit unknown values; blank values are not observations. Values are at most 1,000 Unicode characters and cannot contain control characters or credential-shaped data. Duplicate or unknown JSON fields, structured/raw data fields, oversized responses and suspicious values reject the entire snapshot; no partial fact batch is submitted.
 

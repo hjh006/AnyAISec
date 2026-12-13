@@ -8,6 +8,10 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -21,6 +25,7 @@ import (
 const (
 	maxRequestBytes = 512 * 1024
 	sessionDuration = 8 * time.Hour
+	pageReadGrace   = 60 * time.Millisecond
 )
 
 type server struct {
@@ -32,6 +37,43 @@ type server struct {
 	loginSlots         chan struct{}
 	runtimeSlots       chan struct{}
 	identityHTTPClient *http.Client
+}
+
+// Workspace reads use scalar selectors. URL.Query silently drops malformed
+// pairs and Values.Get takes just the first value of a repeated key.
+func scalarQuery(r *http.Request) (url.Values, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, store.ErrInvalid
+	}
+	for name, items := range values {
+		if name == "" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
+			len(items) != 1 || !utf8.ValidString(items[0]) || strings.IndexFunc(items[0], unicode.IsControl) >= 0 {
+			return nil, store.ErrInvalid
+		}
+	}
+	return values, nil
+}
+
+func exactQuery(r *http.Request, allowed ...string) (url.Values, error) {
+	values, err := scalarQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	for name := range values {
+		if !slices.Contains(allowed, name) {
+			return nil, store.ErrInvalid
+		}
+	}
+	return values, nil
+}
+
+func positiveID(raw string) (int64, error) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+		return 0, store.ErrInvalid
+	}
+	return id, nil
 }
 
 func New(st *store.Store, origin string, secure bool) http.Handler {
@@ -95,7 +137,7 @@ func NewWithClassificationAI(st *store.Store, origin string, secure bool, manage
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead &&
-			r.Header.Get("Origin") != s.origin && !strings.HasPrefix(r.URL.Path, "/scim/v2/") && !gatewayMachineOriginExempt(r) && !gatewayWorkloadTokenOriginExempt(r) && !gatewayTaskLeaseRenewalOriginExempt(r) && !agentKubernetesOriginExempt(r) && !(r.Method == http.MethodPost && (r.URL.Path == aiSecurityRuntimePath || r.URL.Path == applicationObservationsPath || r.URL.Path == automationRunPath || r.URL.Path == gatewayRuntimePath || r.URL.Path == otlpRuntimePath || r.URL.Path == CatalogDiscoveryClaimPath || r.URL.Path == CatalogDiscoveryRunPath || r.URL.Path == securityEventsPath || r.URL.Path == hostProtectionSnapshotsPath || r.URL.Path == legacyHostProtectionSnapshotsPath || r.URL.Path == runtimeControlReceiptsPath || r.URL.Path == postgresControlClaimPath || r.URL.Path == postgresControlReceiptsPath || r.URL.Path == apiValidationClaimPath || r.URL.Path == apiValidationResultPath || r.URL.Path == classificationDeliveryClaimPath || r.URL.Path == classificationDeliveryReceiptPath || r.URL.Path == CryptoTransformPath || r.URL.Path == endpointHeartbeatPath || r.URL.Path == endpointReceiptsPath || r.URL.Path == endpointSessionEventsPath || r.URL.Path == endpointAIDiscoveryPath)) {
+			r.Header.Get("Origin") != s.origin && !strings.HasPrefix(r.URL.Path, "/scim/v2/") && !gatewayMachineOriginExempt(r) && !gatewayWorkloadTokenOriginExempt(r) && !gatewayTaskLeaseRenewalOriginExempt(r) && !agentKubernetesOriginExempt(r) && !(r.Method == http.MethodPost && (r.URL.Path == aiSecurityRuntimePath || r.URL.Path == applicationObservationsPath || (r.URL.Path == applicationResultsPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == automationRunPath || r.URL.Path == inventoryPreflightPath || r.URL.Path == feedPreflightPath || r.URL.Path == listenerHeartbeatPath || r.URL.Path == store.ArtifactCheckPath || r.URL.Path == legacyGatewayRuntimePath || (r.URL.Path == gatewayRuntimePath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == otlpRuntimePath || (r.URL.Path == otlpResultsPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == CatalogDiscoveryClaimPath || r.URL.Path == CatalogDiscoveryPreflightPath || r.URL.Path == CatalogDiscoveryRunPath || r.URL.Path == securityEventsPath || r.URL.Path == hostProtectionSnapshotsPath || r.URL.Path == legacyHostProtectionSnapshotsPath || r.URL.Path == runtimeControlReceiptsPath || r.URL.Path == postgresControlClaimPath || r.URL.Path == postgresControlReceiptsPath || r.URL.Path == apiValidationClaimPath || r.URL.Path == apiValidationResultPath || r.URL.Path == classificationDeliveryClaimPath || r.URL.Path == classificationDeliveryReceiptPath || r.URL.Path == legacyCryptoTransformPath || (r.URL.Path == CryptoTransformPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == endpointHeartbeatPath || r.URL.Path == endpointReceiptsPath || r.URL.Path == endpointSessionEventsPath || r.URL.Path == endpointAIDiscoveryPath || (r.URL.Path == endpointAIResultsPath && len(r.Header.Values("Origin")) == 0))) {
 			fail(w, http.StatusForbidden, "请求来源不受信任。")
 			return
 		}
@@ -110,7 +152,7 @@ func gatewayMachineOriginExempt(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/v1/internal/ai-gateway/resolve", "/api/v1/internal/ai-gateway/authorize", "/api/v1/internal/ai-gateway/settle", "/api/v1/internal/ai-gateway/heartbeat", "/api/v1/internal/ai-gateway/events", "/api/v1/internal/ai-gateway/cache/get", "/api/v1/internal/ai-gateway/cache/put", "/api/v1/internal/ai-gateway/task/check", "/api/v1/internal/ai-gateway/task/steps/admit", "/api/v1/internal/ai-gateway/task/steps/complete":
+	case "/api/v1/internal/ai-gateway/results", "/api/v1/internal/ai-gateway/resolve", "/api/v1/internal/ai-gateway/authorize", "/api/v1/internal/ai-gateway/settle", "/api/v1/internal/ai-gateway/heartbeat", "/api/v1/internal/ai-gateway/events", "/api/v1/internal/ai-gateway/cache/get", "/api/v1/internal/ai-gateway/cache/put", "/api/v1/internal/ai-gateway/task/check", "/api/v1/internal/ai-gateway/task/steps/admit", "/api/v1/internal/ai-gateway/task/steps/complete":
 		return true
 	default:
 		return false
@@ -129,6 +171,12 @@ func fail(w http.ResponseWriter, status int, message string) {
 
 func storeFailure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		// The client left while the store was using the request context.
+		// A server deadline or a database-side cancellation still reports a failure.
+		return
+	case errors.Is(err, store.ErrInvalid):
+		fail(w, http.StatusBadRequest, "请检查提交的字段，名称和标签中请勿填写敏感信息。")
 	case errors.Is(err, store.ErrNotFound):
 		fail(w, http.StatusNotFound, "找不到此工作区或记录。")
 	case errors.Is(err, store.ErrConflict):
@@ -191,27 +239,59 @@ func (s *server) setSession(w http.ResponseWriter, token string, maxAge int) {
 	})
 }
 
-func (s *server) currentUser(w http.ResponseWriter, r *http.Request) (store.User, bool) {
+func (s *server) sessionDigest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	cookie, err := r.Cookie(s.cookieName())
 	if err != nil || len(cookie.Value) != 43 {
 		fail(w, http.StatusUnauthorized, "请先登录。")
-		return store.User{}, false
+		return "", false
 	}
-	user, err := s.store.SessionUser(r.Context(), sessionHash(cookie.Value))
-	if errors.Is(err, store.ErrNotFound) {
-		fail(w, http.StatusUnauthorized, "请先登录。")
-		return store.User{}, false
+	return sessionHash(cookie.Value), true
+}
+
+// Give an in-flight page read a brief chance to finish its transaction when
+// navigation closes the connection. Interrupting a pgx read immediately can
+// discard the pooled connection. Never extend the server's deadline or delay
+// cancellation for mutations, machine requests or exports.
+func pageRead(r *http.Request) (*http.Request, func()) {
+	parent := r.Context()
+	deadline, bounded := parent.Deadline()
+	if !bounded || parent.Err() != nil || r.Method != http.MethodGet {
+		return r, func() {}
 	}
-	if err != nil {
-		storeFailure(w, err)
-		return store.User{}, false
+	switch path.Base(r.URL.Path) {
+	case "export", "export.json", "export.csv":
+		return r, func() {}
 	}
-	return user, true
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(parent), deadline)
+	stop := context.AfterFunc(parent, func() {
+		if parent.Err() == context.Canceled {
+			time.AfterFunc(pageReadGrace, cancel)
+		}
+	})
+	return r.WithContext(ctx), func() {
+		stop()
+		cancel()
+	}
 }
 
 func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.currentUser(w, r)
+	digest, ok := s.sessionDigest(w, r)
 	if !ok {
+		return
+	}
+	client := r.Context()
+	r, release := pageRead(r)
+	defer release()
+	user, err := s.store.SessionUser(r.Context(), digest)
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusUnauthorized, "请先登录。")
+		return
+	}
+	if err != nil {
+		storeFailure(w, err)
+		return
+	}
+	if client.Err() == context.Canceled {
 		return
 	}
 	workspaces, err := s.store.ListWorkspaces(r.Context(), user.ID)
@@ -285,18 +365,34 @@ type workspaceAction func(http.ResponseWriter, *http.Request, store.User, store.
 
 func (s *server) workspace(write bool, action workspaceAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := s.currentUser(w, r)
+		digest, ok := s.sessionDigest(w, r)
 		if !ok {
 			return
 		}
-		workspace, err := s.store.Membership(r.Context(), user.ID, r.PathValue("slug"))
+		client := r.Context()
+		r, release := pageRead(r)
+		defer release()
+		user, workspace, err := s.store.SessionWorkspace(r.Context(), digest, r.PathValue("slug"))
+		if errors.Is(err, store.ErrInvalidSession) {
+			fail(w, http.StatusUnauthorized, "请先登录。")
+			return
+		}
 		if err != nil {
 			storeFailure(w, err)
+			return
+		}
+		if client.Err() == context.Canceled {
 			return
 		}
 		if write && workspace.Role != "owner" && workspace.Role != "operator" {
 			fail(w, http.StatusForbidden, "当前账号无权执行此操作。")
 			return
+		}
+		if r.URL.RawQuery != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if _, err := scalarQuery(r); err != nil {
+				fail(w, http.StatusBadRequest, "筛选参数无效或重复，请检查后重试。")
+				return
+			}
 		}
 		action(w, r, user, workspace)
 	}

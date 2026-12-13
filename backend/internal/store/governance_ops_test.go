@@ -98,7 +98,7 @@ func TestGovernanceOpsTenantEvidenceIndependenceAndHistory(t *testing.T) {
 	secondCheck, err := repo.CreateCheck(ctx, ws.ID, owner.ID, CheckInput{AssetID: asset, ActivityID: &secondActivity.ID, RequirementCode: "P01", OwnerTeam: "privacy", Note: "other processing evidence"})
 	must(err)
 	secondEvidence := addEvidence(secondCheck.ID, owner.ID, "other processing receipt")
-	in := governanceops.Input{Kind: "rights_request", Title: "Copy request", Owner: "privacy", ActivityID: activity.ID, CheckIDs: []int64{check.ID}, EvidenceIDs: []int64{evidence}, RegulationIDs: []string{"cn-pipl-2021"}, Applicability: "applicable", ApplicabilityReason: "Verified relevant processing", Details: governanceops.Details{RequestType: "copy", SubjectRef: strings.Repeat("a", 64), ReceivedAt: &now, IdentityStatus: "verified", IdentityEvidenceID: evidence, Outcome: "delivered by source", Resolution: "fulfilled"}, Receipts: []governanceops.Receipt{{Purpose: "identity_verification", EvidenceID: evidence}, {Purpose: "response_delivery", EvidenceID: evidence}}}
+	in := governanceops.Input{Kind: "rights_request", Title: "rights_request", Owner: "privacy", ActivityID: activity.ID, CheckIDs: []int64{check.ID}, EvidenceIDs: []int64{evidence}, RegulationIDs: []string{"cn-pipl-2021"}, Applicability: "applicable", ApplicabilityReason: "scope_verified", Details: governanceops.Details{RequestType: "copy", SubjectRef: "ref:" + strings.Repeat("a", 32), ReceivedAt: &now, IdentityStatus: "verified", IdentityEvidenceID: evidence, Outcome: "delivered", Resolution: "fulfilled"}, Receipts: []governanceops.Receipt{{Purpose: "identity_verification", EvidenceID: evidence}, {Purpose: "response_delivery", EvidenceID: evidence}}}
 	bad := in
 	bad.ActivityID = foreignActivity.ID
 	_, err = repo.SaveGovernanceOps(ctx, ws.ID, operator, 0, bad, unscoped)
@@ -134,7 +134,7 @@ func TestGovernanceOpsTenantEvidenceIndependenceAndHistory(t *testing.T) {
 	want(err, ErrInvalid)
 	_, err = repo.SaveGovernanceOps(ctx, ws.ID, viewer, 0, in, unscoped)
 	want(err, ErrForbidden)
-	pendingPlan := governanceops.Input{Kind: "audit", Title: "Audit plan", Owner: "privacy", Applicability: "unknown", ApplicabilityReason: "Collecting scale and scope", Details: governanceops.Details{Scope: "PI compliance audit"}}
+	pendingPlan := governanceops.Input{Kind: "audit", Title: "audit", Owner: "privacy", Applicability: "unknown", ApplicabilityReason: "pending_evidence", Details: governanceops.Details{Scope: "personal_data"}}
 	plan, err := repo.SaveGovernanceOps(ctx, ws.ID, operator, 0, pendingPlan, unscoped)
 	must(err)
 	if plan.Status != "draft" || len(plan.Evidence) != 0 || len(plan.Regulations) != 0 {
@@ -148,14 +148,19 @@ func TestGovernanceOpsTenantEvidenceIndependenceAndHistory(t *testing.T) {
 	if len(staleRecord.EvidenceIssues) == 0 {
 		t.Fatal("old receipt silently accepted for new request")
 	}
-	staleRecord, err = repo.ActGovernanceOps(ctx, ws.ID, operator, staleRecord.ID, governanceops.Action{Revision: staleRecord.Revision, Action: "start", Note: "investigate stale evidence"}, unscoped)
+	staleRecord, err = repo.ActGovernanceOps(ctx, ws.ID, operator, staleRecord.ID, governanceops.Action{Revision: staleRecord.Revision, Action: "start", Note: "evidence_reviewed"}, unscoped)
 	must(err)
-	_, err = repo.ActGovernanceOps(ctx, ws.ID, operator, staleRecord.ID, governanceops.Action{Revision: staleRecord.Revision, Action: "submit", Note: "attempt old receipt reuse"}, unscoped)
+	_, err = repo.ActGovernanceOps(ctx, ws.ID, operator, staleRecord.ID, governanceops.Action{Revision: staleRecord.Revision, Action: "submit", Note: "evidence_reviewed"}, unscoped)
 	want(err, ErrEvidenceRequired)
 	record, err := repo.SaveGovernanceOps(ctx, ws.ID, operator, 0, in, unscoped)
 	must(err)
-	if len(record.Evidence) != 1 || record.Evidence[0].SourceRecord != "receipt-1" || len(record.Evidence[0].SnapshotDigest) != 64 || len(record.Regulations) != 1 || len(record.History) != 1 {
+	if len(record.Evidence) != 1 || record.Evidence[0].ID != evidence || record.Evidence[0].SourceRecord != "" || len(record.Evidence[0].SnapshotDigest) != 64 || len(record.Regulations) != 1 || len(record.History) != 1 {
 		t.Fatalf("missing frozen evidence: %#v", record)
+	}
+	var storedText string
+	must(pool.QueryRow(ctx, `SELECT r.input::text || r.evidence::text || e.snapshot::text FROM plume.governance_ops_records r JOIN plume.governance_ops_events e ON e.record_id=r.id WHERE r.id=$1`, record.ID).Scan(&storedText))
+	if strings.Contains(storedText, "original recorded receipt") || strings.Contains(storedText, "receipt-1") {
+		t.Fatal("source text retained in governance result")
 	}
 	// The original evidence author is a contributor even though a different
 	// operator created the case. Neither can independently approve it.
@@ -166,15 +171,15 @@ func TestGovernanceOpsTenantEvidenceIndependenceAndHistory(t *testing.T) {
 	must(err)
 	frozen, err := repo.GovernanceOpsRecord(ctx, ws.ID, viewer, record.ID, unscoped)
 	must(err)
-	if frozen.Evidence[0].Summary != "original recorded receipt" {
+	if frozen.Evidence[0].Summary != "" || frozen.Evidence[0].SnapshotDigest != record.Evidence[0].SnapshotDigest {
 		t.Fatal("snapshot overwritten by source changes")
 	}
 	action := func(actor int64, name string) (GovernanceOpsRecord, error) {
-		return repo.ActGovernanceOps(ctx, ws.ID, actor, record.ID, governanceops.Action{Revision: record.Revision, Action: name, Note: "independent case handling"}, unscoped)
+		return repo.ActGovernanceOps(ctx, ws.ID, actor, record.ID, governanceops.Action{Revision: record.Revision, Action: name, Note: "evidence_reviewed"}, unscoped)
 	}
 	record, err = action(operator, "start")
 	must(err)
-	_, err = repo.ActGovernanceOps(ctx, ws.ID, operator, record.ID, governanceops.Action{Revision: 1, Action: "submit", Note: "stale revision"}, unscoped)
+	_, err = repo.ActGovernanceOps(ctx, ws.ID, operator, record.ID, governanceops.Action{Revision: 1, Action: "submit", Note: "evidence_reviewed"}, unscoped)
 	want(err, ErrConflict)
 	record, err = action(operator, "submit")
 	must(err)

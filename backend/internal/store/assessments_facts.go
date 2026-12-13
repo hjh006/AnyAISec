@@ -19,7 +19,7 @@ func assessmentDigest(value any) string {
 	return hex.EncodeToString(digest[:])
 }
 func assessmentActivityDigest(activity Activity) string {
-	return assessmentDigest(activity.ActivityInput)
+	return assessmentDigest(resultActivity(activity))
 }
 func assessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID int64, activity Activity) ([]AssessmentFact, error) {
 	facts := []AssessmentFact{}
@@ -69,7 +69,8 @@ func sortedAssessmentKeys(values map[string]bool) []string {
 	return keys
 }
 func markAssessmentsStale(ctx context.Context, tx pgx.Tx, workspaceID, activityID, actorID int64) error {
-	rows, err := tx.Query(ctx, `UPDATE plume.assessments SET stale=true,reassessment_pending=true,revision=revision+1,updated_at=clock_timestamp()
+	rows, err := tx.Query(ctx, `UPDATE plume.assessments SET stale=true,reassessment_pending=true,revision=revision+1,updated_at=clock_timestamp(),
+ next_refresh_at=CASE WHEN status='approved' AND auto_reassessment AND next_refresh_at IS NOT NULL THEN LEAST(next_refresh_at,now()) ELSE next_refresh_at END
  WHERE workspace_id=$1 AND activity_id=$2 AND NOT stale RETURNING id`, workspaceID, activityID)
 	if err != nil {
 		return err
@@ -89,31 +90,13 @@ func markAssessmentsStale(ctx context.Context, tx pgx.Tx, workspaceID, activityI
 	return nil
 }
 func (s *Store) RefreshDueAssessments(ctx context.Context, limit int) (int, error) {
-	if limit < 1 || limit > 50 {
-		return 0, ErrInvalid
-	}
-	refreshed := 0
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id,workspace_id FROM plume.assessments WHERE next_refresh_at<=statement_timestamp() ORDER BY next_refresh_at,id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
-		if err != nil {
-			return err
-		}
-		type target struct{ id, workspace int64 }
-		targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (target, error) {
-			var t target
-			err := row.Scan(&t.id, &t.workspace)
-			return t, err
+	// Skip edited activities and locked assessments independently.
+	return s.runDue(ctx, limit, 50, pgx.ReadCommitted, "assessments", `SELECT a.workspace_id,a.id,0::bigint FROM plume.assessments a
+        JOIN plume.activities p ON p.id=a.activity_id AND p.workspace_id=a.workspace_id
+        WHERE a.next_refresh_at<=statement_timestamp() AND (a.worker_retry_at IS NULL OR a.worker_retry_at<=statement_timestamp())
+        AND NOT EXISTS (SELECT 1 FROM plume.assessment_reassessment_tasks t WHERE t.assessment_id=a.id AND t.successor_id IS NOT NULL)
+        ORDER BY a.next_refresh_at,a.id FOR SHARE OF p SKIP LOCKED FOR UPDATE OF a SKIP LOCKED LIMIT 1`,
+		func(tx pgx.Tx, ws, id, actor int64) error {
+			return refreshAssessmentFacts(ctx, tx, ws, actor, id, false)
 		})
-		if err != nil {
-			return err
-		}
-		for _, t := range targets {
-			if err := refreshAssessmentFacts(ctx, tx, t.workspace, 0, t.id, false); err != nil {
-				return err
-			}
-			refreshed++
-		}
-		return nil
-	})
-	return refreshed, storeError(err)
 }

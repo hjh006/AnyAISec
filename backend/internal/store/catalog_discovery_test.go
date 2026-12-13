@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -65,16 +67,16 @@ func TestCatalogDiscoveryLifecycle(t *testing.T) {
 	table := collector.DiscoveryTable{Database: "approved", Schema: "approved", Name: "customers", Fields: []collector.DiscoveryField{{Name: "department", Type: "varchar", Hits: []collector.DiscoveryHit{{RuleKey: rule.Key, RuleVersion: 1, Category: "business", Method: "metadata", MatchCount: 1, ScannedCount: 1}}}}, PermissionsStatus: "unknown", ScannedRows: 2}
 	table.Fields = append(table.Fields, collector.DiscoveryField{Name: "email", Type: "text", Hits: []collector.DiscoveryHit{{RuleKey: "builtin.email", RuleVersion: 1, Category: "email", Method: "bounded_customer_sample", MatchCount: 2, ScannedCount: 2}}})
 	submission := store.DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: claim.RunRef, Status: "success", ObservedAt: time.Now(), Result: collector.DiscoveryResult{Tables: []collector.DiscoveryTable{table}, Coverage: collector.DiscoveryCoverage{Metadata: "observed", Content: "bounded_sample", Permissions: "unknown", Lineage: "unknown"}}}
-	run, e := repo.SubmitDiscovery(ctx, token, submission)
+	run, e := repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, submission))
 	must(e)
-	replay, e := repo.SubmitDiscovery(ctx, token, submission)
+	replay, e := repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, submission))
 	must(e)
 	if replay.ID != run.ID {
 		t.Fatal("replay duplicate")
 	}
 	targets, e := repo.CurrentCatalogFlowTargets(ctx, ws.ID)
 	must(e)
-	if len(targets) != 1 || targets[0].Table != "customers" || len(targets[0].Categories) != 2 {
+	if len(targets) != 1 || targets[0].Table != store.CatalogFixtureRef("table", "mysql", "approved", "approved", "customers") || len(targets[0].Categories) != 2 {
 		t.Fatalf("no current precise target %+v", targets)
 	}
 	otherTargets, e := repo.CurrentCatalogFlowTargets(ctx, ws.ID+10000000)
@@ -95,8 +97,9 @@ func TestCatalogDiscoveryLifecycle(t *testing.T) {
 	must(e)
 	_, e = repo.UpdateAssetClassification(ctx, ws.ID, user.ID, entry.AssetID, store.AssetClassificationInput{Revision: classified.Revision, Category: "sensitive_personal", BusinessLevel: "confidential", StatutoryCategory: "general", Basis: "test confirmed higher category"})
 	must(e)
-	must(repo.ConfirmCatalogMetadata(ctx, ws.ID, user.ID, entry.ID, entry.Revision, map[string]string{"ownerTeam": "confirmed-team"}))
+	must(repo.ConfirmCatalogMetadata(ctx, ws.ID, user.ID, entry.ID, entry.Revision, map[string]string{"ownerTeam": store.CatalogFixtureRef("ref", "cmdb", "cmdb", "ownerTeam", "confirmed-team")}))
 	cmdb := store.CMDBImport{Version: 1, Source: "cmdb", BatchID: "b1", Records: []store.CMDBRecord{{AssetID: entry.AssetID, SourceRef: "external", Kind: "table", Name: "customers", System: "mysql", Metadata: map[string]string{"ownerTeam": "incoming-team", "region": "CN"}}}}
+	cmdb = store.CatalogFixtureCMDB(t, cmdb)
 	imported, e := repo.ImportCMDB(ctx, ws.ID, user.ID, cmdb)
 	must(e)
 	if imported.Conflicts != 1 {
@@ -109,13 +112,26 @@ func TestCatalogDiscoveryLifecycle(t *testing.T) {
 	}
 	entries, e = repo.ListCatalogEntries(ctx, ws.ID, "table", "")
 	must(e)
-	if entries[0].ConfirmedMetadata["ownerTeam"] != "confirmed-team" || entries[0].Metadata["region"] != "CN" {
+	if entries[0].ConfirmedMetadata["ownerTeam"] != store.CatalogFixtureRef("ref", "cmdb", "cmdb", "ownerTeam", "confirmed-team") || entries[0].Metadata["region"] != "CN" {
 		t.Fatal("confirmed metadata overwritten")
 	}
-	cmdb.Records[0].Metadata["region"] = "other"
+	cmdb.Records[0].Metadata["region"] = "US"
 	_, e = repo.ImportCMDB(ctx, ws.ID, user.ID, cmdb)
 	if !errors.Is(e, store.ErrConflict) {
 		t.Fatalf("same batch mutation accepted %v", e)
+	}
+
+	// Simulate an older source result with unbounded metadata immediately before a
+	// rescan. Graph capture and the next stored revision must not copy these fields.
+	const legacyRaw = "private-catalog-rescan-fixture"
+	_, e = pool.Exec(ctx, `UPDATE plume.catalog_entries SET metadata=metadata||jsonb_build_object('freeform',$2::text,'warnings',jsonb_build_array($2::text)) WHERE workspace_id=$1 AND kind IN ('field','table')`, ws.ID, legacyRaw)
+	must(e)
+	graph, e := repo.DataFlows(ctx, ws.ID, user.ID, store.DataFlowFilter{})
+	must(e)
+	graphJSON, e := json.Marshal(graph)
+	must(e)
+	if len(graph.Nodes) == 0 || bytes.Contains(graphJSON, []byte(legacyRaw)) {
+		t.Fatal("catalog flow reused unprojected fields")
 	}
 	must(repo.QueueDiscoverySource(ctx, ws.ID, user.ID, source.ID, source.Revision, "collect"))
 	claim, e = repo.ClaimDiscovery(ctx, token, "33333333333333333333333333333333")
@@ -124,10 +140,16 @@ func TestCatalogDiscoveryLifecycle(t *testing.T) {
 	submission.ObservedAt = time.Now()
 	submission.Result.Tables = []collector.DiscoveryTable{table}
 	submission.Result.Tables[0].Fields[1].Hits = []collector.DiscoveryHit{}
-	_, e = repo.SubmitDiscovery(ctx, token, submission)
+	_, e = repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, submission))
 	must(e)
 	entries, e = repo.ListCatalogEntries(ctx, ws.ID, "table", "")
 	must(e)
+
+	var leaks int
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM plume.catalog_entries ce JOIN plume.catalog_history h ON h.entry_id=ce.id AND h.revision=ce.revision WHERE ce.workspace_id=$1 AND (strpos(ce.metadata::text,$2)>0 OR strpos(h.metadata::text,$2)>0)`, ws.ID, legacyRaw).Scan(&leaks))
+	if leaks != 0 {
+		t.Fatal("rescan copied old free text to a new catalog or history revision")
+	}
 	if entries[0].Category != "sensitive_personal" || entries[0].Metadata["region"] != "CN" {
 		t.Fatal("negative sampling downgraded manual classification or discarded CMDB enrichment")
 	}
@@ -137,7 +159,7 @@ func TestCatalogDiscoveryLifecycle(t *testing.T) {
 	submission.RunRef = claim.RunRef
 	submission.ObservedAt = time.Now()
 	submission.Result.Tables = []collector.DiscoveryTable{}
-	_, e = repo.SubmitDiscovery(ctx, token, submission)
+	_, e = repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, submission))
 	must(e)
 	targets, e = repo.CurrentCatalogFlowTargets(ctx, ws.ID)
 	must(e)

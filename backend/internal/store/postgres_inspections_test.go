@@ -70,7 +70,8 @@ func TestManagedPostgresInspectionEvidence(t *testing.T) {
 	want(err, nil)
 	table := collector.PostgreSQLTable{
 		Asset: collector.Asset{SourceRef: "inventory.customers", Name: "customers"}, Schema: "inventory", Owner: "source_admin",
-		Columns: []collector.PostgreSQLColumn{{Name: "email", Type: "text", Ordinal: 1, Sensitivity: "email"}},
+		Comment: "private-table-note",
+		Columns: []collector.PostgreSQLColumn{{Name: "email", Type: "text", Ordinal: 1, Sensitivity: "email", Comment: "private-column-note"}},
 		Grants: []collector.PostgreSQLGrant{
 			{Grantee: "source_admin", Grantor: "source_admin", Privilege: "SELECT", SchemaUsage: true},
 			{Grantee: "PUBLIC", Grantor: "source_admin", Public: true, Privilege: "SELECT", Column: "email", SchemaUsage: true},
@@ -111,10 +112,24 @@ func TestManagedPostgresInspectionEvidence(t *testing.T) {
 		t.Fatalf("unexpected source assets: %+v", assets)
 	}
 	asset := assets[0]
+	var storedComments bool
+	want(pool.QueryRow(ctx, `SELECT inspection ? 'comment' OR (inspection->'columns'->0) ? 'comment'
+		FROM plume.postgres_asset_inspections WHERE asset_id=$1`, asset.ID).Scan(&storedComments), nil)
+	if storedComments {
+		t.Fatal("inspection persisted source comments")
+	}
+	// An inspection written before the result-only boundary must still load.
+	_, err = pool.Exec(ctx, `UPDATE plume.postgres_asset_inspections SET inspection =
+		jsonb_set(inspection || '{"comment":"legacy-table"}', '{columns,0,comment}', '"legacy-column"')
+		WHERE asset_id=$1`, asset.ID)
+	want(err, nil)
 	inspection, err := repo.GetAssetPostgresInspection(ctx, workspace.ID, reviewer.ID, asset.ID)
 	want(err, nil)
 	if inspection.JobID != job.ID || inspection.RunID != initial.RunID || len(inspection.Table.Columns) != 1 {
 		t.Fatalf("unexpected inspection: %+v", inspection)
+	}
+	if inspection.Table.Comment != "" || inspection.Table.Columns[0].Comment != "" || inspection.Table.Columns[0].Sensitivity != "email" {
+		t.Fatal("inspection must retain only the classification derived from comments")
 	}
 	_, err = repo.GetAssetPostgresInspection(ctx, 0, owner.ID, asset.ID)
 	want(err, store.ErrNotFound)

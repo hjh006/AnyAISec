@@ -53,6 +53,7 @@ type TaskLeaseIdentity struct {
 	Subject   string `json:"subject"`
 }
 type TaskLeaseCredentialPlan struct {
+	FactsRef       string             `json:"factsRef,omitempty"`
 	TaskID         string             `json:"taskId"`
 	Source         GatewayCredential  `json:"source"`
 	Target         GatewayCredential  `json:"target"`

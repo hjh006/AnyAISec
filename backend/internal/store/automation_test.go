@@ -235,7 +235,7 @@ func TestPostgreSQLAutomation(t *testing.T) {
 	report, err := repo.ComplianceReport(ctx, workspace.ID, reviewer.ID, 0)
 	want(err, nil)
 	if len(report.Checks) != 1 || len(report.Checks[0].Evidence) != 3 ||
-		report.Checks[0].Evidence[0].AutomationRunID != ret.RunID {
+		report.Checks[0].Evidence[0].AutomationJobID == nil || *report.Checks[0].Evidence[0].AutomationJobID != job.ID || report.Checks[0].Evidence[0].ObservedAt != ret.ObservedAt || report.Checks[0].Evidence[0].AutomationRunID != "" {
 		t.Fatalf("automated retest provenance absent from report: %+v", report)
 	}
 }

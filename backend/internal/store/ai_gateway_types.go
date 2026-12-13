@@ -14,6 +14,11 @@ var (
 	ErrGatewayTaskSteps = errors.New("gateway task step limit exceeded")
 )
 
+const (
+	gatewayQuotaRateOnly      = "rate_only"
+	gatewayQuotaBudgetAndRate = "budget_and_rate"
+)
+
 type GatewayCachePolicy struct {
 	Enabled    bool   `json:"enabled"`
 	TTLSeconds int64  `json:"ttlSeconds"`
@@ -33,9 +38,15 @@ type GatewayApplication struct {
 	PrincipalID       string             `json:"principalId"`
 	ModelIDs          []string           `json:"modelIds"`
 	ToolIDs           []string           `json:"toolIds"`
+	QuotaMode         string             `json:"quotaMode,omitempty"`
 	BudgetMicros      int64              `json:"budgetMicros"`
 	RequestsPerMinute int64              `json:"requestsPerMinute"`
 	TokensPerMinute   int64              `json:"tokensPerMinute"`
+}
+
+func (a GatewayApplication) enforcesCostQuota() bool {
+	// Omitted mode retains the existing hard budget, including zero denying a provider call.
+	return a.QuotaMode != gatewayQuotaRateOnly
 }
 
 type GatewayProvider struct {
@@ -112,6 +123,7 @@ type GatewayOverview struct {
 // These DTOs form the authenticated control-plane protocol used by every gateway node.
 // A request ID is unique within a workspace for its entire retention period.
 type GatewayAuthorizeInput struct {
+	ResultsOnly bool `json:"-"`
 	gatewaygovernance.TaskContext
 	ApprovalID             string   `json:"approvalId,omitempty"`
 	SourceDigests          []string `json:"sourceDigests,omitempty"`
@@ -133,7 +145,8 @@ type GatewayAuthorizeInput struct {
 	ModelID               string `json:"modelId"`
 	ToolID                string `json:"toolId"`
 	Action                string `json:"action"`
-	Target                string `json:"target"`
+	Target                string `json:"-"`
+	TargetRef             int    `json:"targetRef,omitempty"`
 	RequestDigest         string `json:"requestDigest"`
 	CatalogDigest         string `json:"catalogDigest"`
 	InputBytes            int64  `json:"inputBytes"`
@@ -187,14 +200,16 @@ type GatewayAuditEvent = gatewaygovernance.AuditEvent
 type GatewayAuditPage = gatewaygovernance.AuditPage
 
 type GatewayResolveInput struct {
-	WorkspaceSlug string `json:"workspaceSlug"`
-	TokenHash     string `json:"tokenHash"`
+	WorkspaceSlug  string `json:"workspaceSlug"`
+	TokenHash      string `json:"tokenHash"`
+	ModelDiscovery bool   `json:"modelDiscovery,omitempty"`
 }
 type GatewayIdentity struct {
 	RequireTask    bool                `json:"requireTask,omitempty"`
 	OpenModelIDs   []string            `json:"openModelIds"`
 	Fallbacks      map[string][]string `json:"fallbacks"`
 	ToolIDs        []string            `json:"toolIds"`
+	ModelIDs       *[]string           `json:"modelIds,omitempty"`
 	CatalogDigest  string              `json:"catalogDigest"`
 	ConfigRevision int64               `json:"configRevision"`
 	CredentialID   int64               `json:"credentialId"`

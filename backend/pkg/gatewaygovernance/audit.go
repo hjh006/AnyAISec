@@ -9,15 +9,16 @@ import (
 )
 
 type AuditEvent struct {
-	Sequence     int64           `json:"sequence"`
-	WorkspaceID  int64           `json:"workspaceId"`
-	ActorID      int64           `json:"actorId"`
-	Action       string          `json:"action"`
-	Target       string          `json:"target"`
-	Payload      json.RawMessage `json:"payload"`
-	OccurredAt   time.Time       `json:"occurredAt"`
-	PreviousHash string          `json:"previousHash"`
-	Hash         string          `json:"hash"`
+	PayloadWithheld bool            `json:"payloadWithheld,omitempty"`
+	Sequence        int64           `json:"sequence"`
+	WorkspaceID     int64           `json:"workspaceId"`
+	ActorID         int64           `json:"actorId"`
+	Action          string          `json:"action"`
+	Target          string          `json:"target"`
+	Payload         json.RawMessage `json:"payload"`
+	OccurredAt      time.Time       `json:"occurredAt"`
+	PreviousHash    string          `json:"previousHash"`
+	Hash            string          `json:"hash"`
 }
 
 type AuditPage struct {

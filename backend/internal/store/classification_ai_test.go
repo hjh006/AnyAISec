@@ -188,9 +188,18 @@ func TestClassificationAIProfilesMetadataAndSuggestions(t *testing.T) {
 	want(e, nil)
 	saved, e := repo.SaveClassificationAISuggestion(ctx, ws.ID, operator, suggestion)
 	want(e, nil)
-	if saved.Actor != names[1] || saved.ID < 1 {
-		t.Fatalf("missing suggestion provenance %+v", saved)
+	if saved.Actor != fmt.Sprintf("成员 #%d", operator) || saved.Model != fmt.Sprintf("模型配置 #%d v%d", profile.ID, profile.Revision) || saved.ID < 1 {
+		t.Fatal("suggestion provenance must only identify the member and versioned profile")
 	}
+	var storedModel string
+	want(pool.QueryRow(ctx, "SELECT model FROM plume.classification_ai_suggestions WHERE id=$1", saved.ID).Scan(&storedModel), nil)
+	if storedModel != saved.Model || storedModel == profile.Model {
+		t.Fatal("new suggestion retained a free-form model identifier")
+	}
+	// Older deployments froze the provider name, rationale and full knowledge excerpts.
+	_, e = pool.Exec(ctx, `UPDATE plume.classification_ai_suggestions SET model=$2,rationale=$2,
+		knowledge_context=jsonb_build_array(jsonb_build_object('id',13,'revision',5,'score',1,'name',$2::text,'excerpt',$2::text)) WHERE id=$1`, saved.ID, "legacy-private-ai-marker")
+	want(e, nil)
 	actual, e := repo.GetAssetClassification(ctx, ws.ID, reviewer, asset.ID)
 	want(e, nil)
 	if actual.Revision != 0 || actual.Asset.Category != "unknown" || actual.Asset.StatutoryCategory != "unknown" || len(actual.History) != 0 {
@@ -198,8 +207,14 @@ func TestClassificationAIProfilesMetadataAndSuggestions(t *testing.T) {
 	}
 	suggestions, e := repo.ListClassificationAISuggestions(ctx, ws.ID, reviewer, asset.ID)
 	want(e, nil)
-	if len(suggestions) != 2 || suggestions[0].ID != saved.ID {
-		t.Fatal("suggestion not persisted")
+	if len(suggestions) != 2 || suggestions[0].ID != saved.ID || suggestions[0].CreatedBy != operator || suggestions[0].Actor != saved.Actor || suggestions[0].Model != saved.Model ||
+		len(suggestions[0].KnowledgeContext) != 1 || suggestions[0].KnowledgeContext[0].Revision != 5 {
+		t.Fatal("historical suggestion lost provenance")
+	}
+	historical, e := json.Marshal(suggestions)
+	want(e, nil)
+	if bytes.Contains(historical, []byte("legacy-private-ai-marker")) || bytes.Contains(historical, []byte(names[1])) || bytes.Contains(historical, []byte(profile.Model)) {
+		t.Fatal("historical suggestion exposed free text")
 	}
 	_, e = repo.ListClassificationAISuggestions(ctx, otherWS.ID, other.ID, asset.ID)
 	want(e, store.ErrNotFound)

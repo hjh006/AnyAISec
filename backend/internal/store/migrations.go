@@ -11,6 +11,29 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// Ready checks the schema required by this binary. Additional migrations may
+// already be present during a rolling upgrade.
+func (s *Store) Ready(ctx context.Context) error {
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	versions := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		versions = append(versions, entry.Name())
+	}
+	var applied int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM plume.schema_migrations WHERE version=ANY($1::text[])
+	`, versions).Scan(&applied); err != nil {
+		return err
+	}
+	if applied != len(versions) {
+		return fmt.Errorf("required database migrations are missing")
+	}
+	return nil
+}
+
 // Migrate applies the Go service's migrations in order within the plume schema.
 func (s *Store) Migrate(ctx context.Context) error {
 	entries, err := migrationFiles.ReadDir("migrations")

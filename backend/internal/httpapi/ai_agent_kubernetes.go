@@ -10,18 +10,25 @@ import (
 )
 
 func agentKubernetesOriginExempt(r *http.Request) bool {
-	return r.Method == http.MethodPost && r.URL.Path == aiagentinventory.KubernetesPath && r.Header.Get("Origin") == ""
+	return r.Method == http.MethodPost && (r.URL.Path == aiagentinventory.KubernetesPath || r.URL.Path == aiagentinventory.LegacyKubernetesPath) && r.Header.Get("Origin") == ""
 }
 
 func (s *server) aiAgentKubernetesRoutes(mux *http.ServeMux, base string) {
 	mux.HandleFunc("POST "+base+"/kubernetes", s.workspace(true, s.createAIAgentKubernetesSource))
 	mux.HandleFunc("POST "+base+"/kubernetes/{source}/revoke", s.workspace(true, s.revokeAIAgentKubernetesSource))
+	mux.HandleFunc("POST "+aiagentinventory.LegacyKubernetesPath, func(w http.ResponseWriter, _ *http.Request) {
+		fail(w, http.StatusGone, "请升级客户侧采集器并使用命名空间引用上报盘点结果。")
+	})
 	mux.HandleFunc("POST "+aiagentinventory.KubernetesPath, s.receiveAIAgentKubernetesObservation)
 }
 
 func (s *server) createAIAgentKubernetesSource(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var in store.AIAgentKubernetesSourceInput
 	if !readJSONLimit(w, r, &in, 2048) {
+		return
+	}
+	if !aiagentinventory.ValidNamespaceRef(in.Namespace) {
+		fail(w, http.StatusBadRequest, "请填写客户侧运行 scarlet-ai-agent-inventory -namespace <命名空间> -namespace-ref 生成的引用。")
 		return
 	}
 	random, err := sessionToken()
@@ -52,8 +59,7 @@ func (s *server) receiveAIAgentKubernetesObservation(w http.ResponseWriter, r *h
 		return
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	prefix := aiagentinventory.KubernetesTokenPrefix
-	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, prefix) || len(token) != len(prefix)+43 {
+	if !ok || !strings.EqualFold(scheme, "Bearer") || !aiagentinventory.ValidToken(token) {
 		fail(w, http.StatusUnauthorized, "请使用有效的 Kubernetes 盘点来源令牌。")
 		return
 	}
@@ -65,7 +71,12 @@ func (s *server) receiveAIAgentKubernetesObservation(w http.ResponseWriter, r *h
 		return
 	}
 	var observation aiagentinventory.KubernetesObservation
-	if !readJSONLimit(w, r, &observation, 64<<10) {
+	if !readCustomerJSON(w, r, &observation, 64<<10) {
+		return
+	}
+	receipt, err := aiagentinventory.ResultReceipt(observation)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "盘点结果格式无效。")
 		return
 	}
 	if err := s.store.ReceiveAIAgentKubernetesObservation(r.Context(), sessionHash(token), observation); err != nil {
@@ -77,5 +88,6 @@ func (s *server) receiveAIAgentKubernetesObservation(w http.ResponseWriter, r *h
 		operationsFailure(w, err)
 		return
 	}
+	w.Header().Set(aiagentinventory.ResultReceiptHeader, receipt)
 	w.WriteHeader(http.StatusNoContent)
 }

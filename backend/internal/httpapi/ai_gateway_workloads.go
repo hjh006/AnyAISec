@@ -26,12 +26,13 @@ func gatewayWorkloadTokenOriginExempt(r *http.Request) bool {
 }
 
 func (s *server) getGatewayWorkloads(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	q, qerr := exactQuery(r, "before", "limit")
 	limit, err := gatewayTaskLimit(r)
-	if err != nil || len(r.URL.Query()["before"]) > 1 {
+	if err != nil || qerr != nil {
 		gatewayFailure(w, store.ErrInvalid)
 		return
 	}
-	out, err := s.store.GatewayWorkloads(r.Context(), ws.ID, u.ID, r.URL.Query().Get("before"), limit)
+	out, err := s.store.GatewayWorkloads(r.Context(), ws.ID, u.ID, q.Get("before"), limit)
 	if err != nil {
 		gatewayFailure(w, err)
 		return

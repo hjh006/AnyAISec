@@ -1,9 +1,16 @@
 package collector
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"net"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 func TestDiscoveryLocalDockerConnectionScope(t *testing.T) {
@@ -76,6 +83,53 @@ func TestDiscoveryLocalDockerRealFixtures(t *testing.T) {
 				t.Fatal("Docker sample source not read")
 			}
 			t.Logf("fixed %s service: %d tables, %d fields, %d synthetic rows observed", provider, len(result.Tables), len(result.Tables[0].Fields), result.Tables[0].ScannedRows)
+		})
+	}
+}
+
+type failedMySQLHandshake struct{ net.Conn }
+
+func (failedMySQLHandshake) Read([]byte) (int, error) { return 0, errors.New("synthetic-mysql-error") }
+
+func TestDiscoveryMySQLDriverErrorsStayLocalAndUnlogged(t *testing.T) {
+	var logs bytes.Buffer
+	previous := mysql.NewConfig().Logger
+	if err := mysql.SetLogger(log.New(&logs, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mysql.SetLogger(previous) })
+	mysql.RegisterDialContext("tcp", func(context.Context, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		t.Cleanup(func() { server.Close() })
+		return failedMySQLHandshake{client}, nil
+	})
+	t.Cleanup(func() { mysql.DeregisterDialContext("tcp") })
+
+	c := DiscoveryConfig{Provider: "mysql", System: "mysql", Database: "inventory"}
+	_, err := discoverMySQL(t.Context(), c, "reader:synthetic@tcp(127.0.0.1:3306)/inventory", true, false)
+	if err == nil || strings.Contains(err.Error(), "synthetic") || logs.Len() != 0 {
+		t.Fatal("MySQL discovery disclosed a driver error or accepted a failed handshake")
+	}
+}
+
+func TestOfflineConnectionSettingsRespectAuthorizedDatabase(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	for _, row := range []struct{ provider, dsn, invalid string }{
+		{"postgresql", "postgres://reader@db.example.invalid:5432/approved?sslmode=verify-full", "postgres://reader@db.example.invalid:5432/approved?sslmode=disable"},
+		{"mysql", "reader@tcp(db.example.invalid:3306)/approved", "reader@tcp(db.example.invalid:3306)/approved?multiStatements=true"},
+		{"mariadb", "reader@tcp(db.example.invalid:3306)/approved", "reader@tcp(db.example.invalid:3306)/approved?allowAllFiles=true"},
+		{"mongodb", "mongodb+srv://db.example.invalid/approved", "mongodb+srv://db.example.invalid/approved?tls=false"},
+	} {
+		t.Run(row.provider, func(t *testing.T) {
+			c := DiscoveryConfig{Provider: row.provider, Database: "approved"}
+			if e := CheckConnectionSettings(c, DiscoveryConnection{DSN: row.dsn}); e != nil {
+				t.Fatal(e)
+			}
+			for _, dsn := range []string{row.invalid, strings.Replace(row.dsn, "approved", "unapproved", 1)} {
+				if e := CheckConnectionSettings(c, DiscoveryConnection{DSN: dsn}); e == nil || strings.Contains(e.Error(), "example.invalid") {
+					t.Fatal("accepted a mismatch or exposed an address")
+				}
+			}
 		})
 	}
 }

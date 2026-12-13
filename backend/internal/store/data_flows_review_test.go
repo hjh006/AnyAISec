@@ -274,8 +274,10 @@ func TestDataFlowInvestigationMatchesFocusedNodeBeforeTruncation(t *testing.T) {
 	must(err)
 	graph, err := repo.DataFlows(ctx, workspace.ID, actor.ID, DataFlowFilter{})
 	must(err)
+	var contactsID int64
+	must(pool.QueryRow(ctx, `SELECT id FROM plume.assets WHERE workspace_id=$1 AND source_ref='inventory.contacts'`, workspace.ID).Scan(&contactsID))
 	index := slices.IndexFunc(graph.Nodes, func(node DataFlowNode) bool {
-		return node.Kind == "table" && node.Label == "scarlet_sample.inventory.contacts"
+		return node.Kind == "table" && node.AssetID == contactsID && node.ID == fmt.Sprintf("table:%d", contactsID)
 	})
 	if index < 0 {
 		t.Fatal("current PostgreSQL table missing from graph")
@@ -321,8 +323,10 @@ func TestDataFlowInvestigationMatchesFocusedNodeBeforeTruncation(t *testing.T) {
 	if len(result.Items) != 500 || !result.Truncated {
 		t.Fatalf("matching-event limit: items=%d truncated=%t, want 500 and true", len(result.Items), result.Truncated)
 	}
+	var resultKey flowResultKey
+	must(pool.QueryRow(ctx, "SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1", workspace.ID).Scan(&resultKey))
 	for _, item := range result.Items {
-		if len(item.DatabaseTargets) != 1 || item.DatabaseTargets[0].Table != "contacts" || item.DatabaseTargets[0].Source != job.Source {
+		if len(item.DatabaseTargets) != 1 || item.DatabaseTargets[0].Table != resultKey.ref("table", "contacts") || item.DatabaseTargets[0].Source != resultKey.ref("source", job.Source) {
 			t.Fatal("focused investigation admitted unrelated table or source")
 		}
 	}

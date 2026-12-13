@@ -22,12 +22,12 @@ func (s *server) activityRoutes(mux *http.ServeMux) {
 }
 
 func optionalQueryID(w http.ResponseWriter, r *http.Request, key string) (int64, bool) {
-	raw := r.URL.Query().Get(key)
-	if raw == "" {
+	query := r.URL.Query()
+	if !query.Has(key) {
 		return 0, true
 	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id < 1 {
+	id, err := positiveID(query.Get(key))
+	if err != nil {
 		fail(w, http.StatusBadRequest, "筛选或分页参数无效。")
 		return 0, false
 	}

@@ -70,6 +70,7 @@ type AssessmentTemplateInput struct {
 	Questions      []AssessmentQuestion `json:"questions"`
 }
 type AssessmentInput struct {
+	RefreshMode        string    `json:"refreshMode"`
 	ActivityID         int64     `json:"activityId"`
 	TemplateRevisionID int64     `json:"templateRevisionId"`
 	Title              string    `json:"title"`
@@ -107,6 +108,7 @@ type AssessmentCheck struct {
 	OwnerTeam       string `json:"ownerTeam"`
 }
 type AssessmentEvent struct {
+	ActorID   int64     `json:"actorId,omitempty"`
 	ID        int64     `json:"id"`
 	Action    string    `json:"action"`
 	Actor     string    `json:"actor"`
@@ -120,12 +122,22 @@ type AssessmentApplicability struct {
 	Record string `json:"record,omitempty"`
 }
 type AssessmentDetail struct {
+	AutoReassessment bool  `json:"autoReassessment,omitempty"`
+	ReassessmentDays int   `json:"reassessmentDays,omitempty"`
+	ReassessmentID   int64 `json:"reassessmentId,omitempty"`
+	ReassessesID     int64 `json:"reassessesId,omitempty"`
+	WorkerRecovery
+	// A pre-automation archive has no scheduler fields. Never add synthetic
+	// defaults, which would change an already receipted historical snapshot.
+	RefreshMode            string                  `json:"refreshMode,omitempty"`
+	NextRefreshAt          time.Time               `json:"nextRefreshAt,omitzero"`
 	AutomaticApplicability AssessmentApplicability `json:"automaticApplicability"`
 	EvidenceTruncated      bool                    `json:"evidenceTruncated,omitempty"`
 	Assessment
 	Revision            int64                `json:"revision"`
 	Creator             string               `json:"creator"`
 	Reviewer            string               `json:"reviewer,omitempty"`
+	ReviewerID          int64                `json:"reviewerId,omitempty"`
 	ReviewNote          string               `json:"reviewNote"`
 	Template            AssessmentTemplate   `json:"template"`
 	Activity            Activity             `json:"activity"`

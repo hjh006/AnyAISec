@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/jackc/pgx/v5"
 )
@@ -44,14 +46,15 @@ type DataSecuritySnapshot struct {
 	EngineVersion string              `json:"engineVersion"`
 }
 type DataSecurityCase struct {
-	ID             int64                  `json:"id"`
-	Title          string                 `json:"title"`
-	Scope          DataSecurityScope      `json:"scope"`
-	Snapshot       DataSecuritySnapshot   `json:"snapshot"`
-	SnapshotDigest string                 `json:"snapshotDigest"`
-	Actor          string                 `json:"actor"`
-	CreatedAt      time.Time              `json:"createdAt"`
-	Notes          []DataSecurityCaseNote `json:"notes"`
+	ID                      int64                  `json:"id"`
+	Title                   string                 `json:"title"`
+	ProjectedSnapshotDigest string                 `json:"projectedSnapshotDigest,omitempty"`
+	Scope                   DataSecurityScope      `json:"scope"`
+	Snapshot                DataSecuritySnapshot   `json:"snapshot"`
+	SnapshotDigest          string                 `json:"snapshotDigest"`
+	Actor                   string                 `json:"actor"`
+	CreatedAt               time.Time              `json:"createdAt"`
+	Notes                   []DataSecurityCaseNote `json:"notes"`
 }
 type DataSecurityCaseNote struct {
 	ID        int64          `json:"id"`
@@ -82,7 +85,7 @@ func readDataSecurityWindow(ctx context.Context, tx pgx.Tx, ws int64, scope Data
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM plume.operations_security_events e WHERE`+filter, args...).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT e.id,e.source_id,s.name,COALESCE(e.check_id,0),COALESCE(c.status,''),e.asset_id,e.metadata,s.revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner') FROM plume.operations_security_events e JOIN plume.operations_sources s ON s.id=e.source_id LEFT JOIN plume.checks c ON c.id=e.check_id AND c.workspace_id=e.workspace_id WHERE`+filter+` ORDER BY e.observed_at,e.id LIMIT 200`, args...)
+	rows, err := tx.Query(ctx, `SELECT e.id,e.source_id,COALESCE(e.check_id,0),COALESCE(c.status,''),e.asset_id,e.metadata,s.revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner') FROM plume.operations_security_events e JOIN plume.operations_sources s ON s.id=e.source_id LEFT JOIN plume.checks c ON c.id=e.check_id AND c.workspace_id=e.workspace_id WHERE`+filter+` ORDER BY e.observed_at,e.id LIMIT 200`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -90,10 +93,11 @@ func readDataSecurityWindow(ctx context.Context, tx pgx.Tx, ws int64, scope Data
 	for rows.Next() {
 		var e DataSecurityEvent
 		var assetID int64
-		if err = rows.Scan(&e.ID, &e.SourceID, &e.Source, &e.CheckID, &e.CheckStatus, &assetID, &e.SecurityEventInput, &e.SourceCurrent); err != nil {
+		if err = rows.Scan(&e.ID, &e.SourceID, &e.CheckID, &e.CheckStatus, &assetID, &e.SecurityEventInput, &e.SourceCurrent); err != nil {
 			return out, err
 		}
 		e.AssetID = assetID
+		e.OperationsSecurityEvent = operationsEventView(e.OperationsSecurityEvent)
 		out.Items = append(out.Items, e)
 	}
 	out.Truncated = out.Total > int64(len(out.Items))
@@ -190,20 +194,31 @@ func (s *Store) CreateDataSecurityCase(ctx context.Context, ws, actor int64, tit
 		if len(window.Items) == 0 {
 			return ErrEvidenceRequired
 		}
-		out.Title, out.Scope, out.Snapshot = title, scope, dataSecuritySnapshot(window)
+		out.Scope, out.Snapshot = scope, dataSecuritySnapshot(window)
 		out.SnapshotDigest = classificationml.Digest(out.Snapshot)
-		return tx.QueryRow(ctx, `INSERT INTO plume.data_security_cases(workspace_id,actor_id,title,scope,snapshot,snapshot_digest)VALUES($1,$2,$3,$4,$5,$6)RETURNING id,created_at,(SELECT username FROM plume.users WHERE id=$2)`, ws, actor, title, scope, out.Snapshot, out.SnapshotDigest).Scan(&out.ID, &out.CreatedAt, &out.Actor)
+		return tx.QueryRow(ctx, `INSERT INTO plume.data_security_cases(workspace_id,actor_id,title,scope,snapshot,snapshot_digest)VALUES($1,$2,'数据安全调查',$3,$4,$5) RETURNING id,created_at,'成员 #'||actor_id::text`, ws, actor, scope, out.Snapshot, out.SnapshotDigest).Scan(&out.ID, &out.CreatedAt, &out.Actor)
 	})
+	out.Title = fmt.Sprintf("数据安全调查 #%d", out.ID)
 	out.Notes = []DataSecurityCaseNote{}
 	return out, storeError(err)
 }
 
-const dataSecurityCaseColumns = `c.id,c.title,c.scope,c.snapshot,c.snapshot_digest,u.username,c.created_at`
+const dataSecurityCaseColumns = `c.id,'数据安全调查 #'||c.id::text,c.scope,c.snapshot,c.snapshot_digest,'成员 #'||c.actor_id::text,c.created_at`
 
 func scanDataSecurityCase(row pgx.Row) (DataSecurityCase, error) {
 	var c DataSecurityCase
 	err := row.Scan(&c.ID, &c.Title, &c.Scope, &c.Snapshot, &c.SnapshotDigest, &c.Actor, &c.CreatedAt)
 	c.Notes = []DataSecurityCaseNote{}
+	for i := range c.Snapshot.Window.Items {
+		e := &c.Snapshot.Window.Items[i]
+		e.OperationsSecurityEvent = operationsEventView(e.OperationsSecurityEvent)
+	}
+	// Recompute narrative and chains from the frozen, projected events. Older
+	// snapshots can carry free-form summaries independent of those events.
+	c.Snapshot = dataSecuritySnapshot(c.Snapshot.Window)
+	if projected := classificationml.Digest(c.Snapshot); projected != c.SnapshotDigest {
+		c.ProjectedSnapshotDigest = projected
+	}
 	return c, err
 }
 
@@ -223,7 +238,7 @@ func (s *Store) DataSecurityCases(ctx context.Context, ws, actor int64) ([]DataS
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT c.id,c.title,c.scope,c.snapshot_digest,u.username,c.created_at,jsonb_array_length(c.snapshot#>'{window,items}') FROM plume.data_security_cases c JOIN plume.users u ON u.id=c.actor_id WHERE c.workspace_id=$1 ORDER BY c.id DESC LIMIT 100`, ws)
+		rows, err := tx.Query(ctx, `SELECT c.id,'数据安全调查 #'||c.id::text,c.scope,c.snapshot_digest,'成员 #'||c.actor_id::text,c.created_at,jsonb_array_length(c.snapshot#>'{window,items}') FROM plume.data_security_cases c WHERE c.workspace_id=$1 ORDER BY c.id DESC LIMIT 100`, ws)
 		if err != nil {
 			return err
 		}
@@ -246,19 +261,52 @@ func (s *Store) DataSecurityCase(ctx context.Context, ws, actor, id int64) (Data
 			return err
 		}
 		var err error
-		out, err = scanDataSecurityCase(tx.QueryRow(ctx, `SELECT `+dataSecurityCaseColumns+` FROM plume.data_security_cases c JOIN plume.users u ON u.id=c.actor_id WHERE c.workspace_id=$1 AND c.id=$2`, ws, id))
+		out, err = scanDataSecurityCase(tx.QueryRow(ctx, `SELECT `+dataSecurityCaseColumns+` FROM plume.data_security_cases c WHERE c.workspace_id=$1 AND c.id=$2`, ws, id))
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT n.id,n.kind,n.snapshot,u.username,n.created_at FROM plume.data_security_case_notes n JOIN plume.users u ON u.id=n.actor_id WHERE n.workspace_id=$1 AND n.case_id=$2 ORDER BY n.id LIMIT 200`, ws, id)
+		rows, err := tx.Query(ctx, `SELECT n.id,n.kind,n.snapshot,'成员 #'||n.actor_id::text,n.created_at FROM plume.data_security_case_notes n WHERE n.workspace_id=$1 AND n.case_id=$2 ORDER BY n.id LIMIT 200`, ws, id)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		facts := DataSecurityCaseFacts(out)
 		for rows.Next() {
 			var n DataSecurityCaseNote
-			if err = rows.Scan(&n.ID, &n.Kind, &n.Snapshot, &n.Actor, &n.CreatedAt); err != nil {
+			var raw json.RawMessage
+			if err = rows.Scan(&n.ID, &n.Kind, &raw, &n.Actor, &n.CreatedAt); err != nil {
 				return err
+			}
+			// Older feedback and model references may contain narrative text.
+			// Keep the decision, severity and evidence links used by the case.
+			switch n.Kind {
+			case "feedback":
+				var v struct{ Decision string }
+				_ = json.Unmarshal(raw, &v)
+				decision := resultEnum(v.Decision, "needs_investigation", "expected_activity", "false_positive")
+				n.Snapshot = map[string]any{"decision": decision, "note": decision, "effect": "human_feedback_only_no_check_closure"}
+			case "ai_reference":
+				// Decode the recorded result as numbers and closed codes. Old
+				// snapshots keep the provider's original prose in the audit row.
+				var v struct {
+					ProfileID       int64                            `json:"profileId"`
+					ProfileRevision int64                            `json:"profileRevision"`
+					Protocol        string                           `json:"protocol"`
+					CaseDigest      string                           `json:"caseDigest"`
+					Result          classificationai.EventAssessment `json:"result"`
+				}
+				n.Snapshot = map[string]any{}
+				if json.Unmarshal(raw, &v) == nil && v.CaseDigest == out.SnapshotDigest {
+					result := v.Result.ResultOnly()
+					if classificationai.ValidateEventAssessment(result, facts) {
+						n.Snapshot = map[string]any{
+							"profileId": v.ProfileID, "profileRevision": v.ProfileRevision, "protocol": resultEnum(v.Protocol, "chat_completions", "responses"),
+							"caseDigest": v.CaseDigest, "adopted": false, "result": result,
+						}
+					}
+				}
+			default:
+				n.Snapshot = map[string]any{}
 			}
 			out.Notes = append(out.Notes, n)
 		}
@@ -270,7 +318,7 @@ func (s *Store) AddDataSecurityCaseFeedback(ctx context.Context, ws, actor, id i
 	if !slices.Contains([]string{"needs_investigation", "expected_activity", "false_positive"}, decision) || !validCheckText(note, 600) {
 		return ErrInvalid
 	}
-	return s.addDataSecurityCaseNote(ctx, ws, actor, id, "feedback", map[string]any{"decision": decision, "note": note, "effect": "human_feedback_only_no_check_closure"})
+	return s.addDataSecurityCaseNote(ctx, ws, actor, id, "feedback", map[string]any{"decision": decision, "note": decision, "effect": "human_feedback_only_no_check_closure"})
 }
 func (s *Store) addDataSecurityCaseNote(ctx context.Context, ws, actor, id int64, kind string, snapshot any) error {
 	return storeError(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

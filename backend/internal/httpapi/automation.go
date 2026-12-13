@@ -16,14 +16,38 @@ import (
 
 const automationRunPath = "/api/v1/automation/runs"
 const automationTokenPrefix = "spl_"
+const inventoryPreflightPath = automationRunPath + "/preflight"
 
 func (s *server) automationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/automation/status", s.workspace(false, s.automationStatus))
 	const jobs = "/api/v1/workspaces/{slug}/automation/jobs"
 	mux.HandleFunc("GET "+jobs, s.workspace(false, s.listAutomationJobs))
 	mux.HandleFunc("POST "+jobs, s.workspace(false, s.createAutomationJob))
+	mux.HandleFunc("POST "+jobs+"/{job}/customer-node", s.workspace(false, s.transferInventory))
 	mux.HandleFunc("DELETE "+jobs+"/{job}", s.workspace(false, s.revokeAutomationJob))
 	mux.HandleFunc("GET "+jobs+"/{job}/runs", s.workspace(false, s.listAutomationRuns))
+	mux.HandleFunc("POST "+inventoryPreflightPath, s.preflightInventory)
+	mux.HandleFunc("POST "+feedPreflightPath, s.preflightFeed)
+	mux.HandleFunc("POST "+listenerHeartbeatPath, s.listenerHeartbeat)
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/automation/listeners/policy", s.workspace(false, s.getListenerPolicy))
+	mux.HandleFunc("PUT /api/v1/workspaces/{slug}/automation/listeners/policy", s.workspace(false, s.setListenerPolicy))
+	mux.HandleFunc("POST "+store.ArtifactCheckPath, s.operationsExternal("security_events", s.artifactResult))
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/automation/artifacts", s.workspace(false, s.artifactChecks))
 	mux.HandleFunc("POST "+automationRunPath, s.deliverAutomationRun)
+}
+
+func (s *server) automationStatus(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.RawQuery != "" {
+		fail(w, 400, "自动化状态无需提交查询参数。")
+		return
+	}
+	v, err := s.store.AutomationStatus(r.Context(), ws.ID, user.ID)
+	if err != nil {
+		storeFailure(w, err)
+		return
+	}
+	respond(w, http.StatusOK, v)
 }
 
 func automationFailure(w http.ResponseWriter, err error) {
@@ -46,7 +70,35 @@ func (s *server) listAutomationJobs(w http.ResponseWriter, r *http.Request, user
 		automationFailure(w, err)
 		return
 	}
+	if s.managed == nil {
+		for i := range jobs {
+			if cfg := jobs[i].Managed; cfg != nil {
+				cfg.Host, cfg.User, cfg.Database, cfg.Port, cfg.Schemas = "", "", "", 0, []string{}
+			}
+		}
+	}
 	respond(w, http.StatusOK, map[string]any{"items": jobs})
+}
+
+func (s *server) transferInventory(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {
+	if ws.Role != "owner" {
+		automationFailure(w, store.ErrForbidden)
+		return
+	}
+	job, ok := automationJobID(w, r)
+	if !ok {
+		return
+	}
+	var in store.InventoryTransferRequest
+	if !readStrictResultJSON(w, r, &in, 512) {
+		return
+	}
+	plan, err := s.store.TransferInventory(r.Context(), ws.ID, user.ID, job, in)
+	if err != nil {
+		automationFailure(w, err)
+		return
+	}
+	respond(w, http.StatusOK, plan)
 }
 
 func (s *server) createAutomationJob(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
@@ -108,25 +160,31 @@ func (s *server) listAutomationRuns(w http.ResponseWriter, r *http.Request, user
 }
 
 type automationManifest struct {
-	RunID      string          `json:"runId"`
-	Provider   string          `json:"provider"`
-	ObservedAt time.Time       `json:"observedAt"`
-	ErrorCode  string          `json:"errorCode,omitempty"`
-	Assets     *manifest       `json:"assets,omitempty"`
-	Feishu     *feishuManifest `json:"feishu,omitempty"`
+	RunID      string            `json:"runId"`
+	Provider   string            `json:"provider"`
+	ObservedAt time.Time         `json:"observedAt"`
+	ErrorCode  string            `json:"errorCode,omitempty"`
+	Assets     *manifest         `json:"assets,omitempty"`
+	CMDB       *store.CMDBImport `json:"cmdb,omitempty"`
+	Feishu     *feishuManifest   `json:"feishu,omitempty"`
 }
 
 func (m automationManifest) delivery(now time.Time) (store.AutomationDelivery, error) {
-	if !batchIDPattern.MatchString(m.RunID) || m.ObservedAt.IsZero() || m.ObservedAt.After(now.Add(5*time.Minute)) {
+	if !validCatalogRunID(m.RunID) || m.ObservedAt.IsZero() || m.ObservedAt.After(now.Add(5*time.Minute)) {
 		return store.AutomationDelivery{}, store.ErrInvalid
 	}
 	m.ObservedAt = m.ObservedAt.UTC()
 	input := store.AutomationDelivery{RunID: m.RunID, Provider: m.Provider, FailureCode: m.ErrorCode, ObservedAt: m.ObservedAt}
 	switch {
 	case m.ErrorCode != "":
-		if m.Assets != nil || m.Feishu != nil {
+		if m.Assets != nil || m.Feishu != nil || m.CMDB != nil {
 			return store.AutomationDelivery{}, store.ErrInvalid
 		}
+	case m.CMDB != nil || m.Provider == "cmdb":
+		if m.Provider != "cmdb" || m.CMDB == nil || m.Assets != nil || m.Feishu != nil {
+			return store.AutomationDelivery{}, store.ErrInvalid
+		}
+		input.CMDB = m.CMDB
 	case availableProvider(m.Provider):
 		if m.Assets == nil || m.Feishu != nil || m.Assets.Provider != m.Provider {
 			return store.AutomationDelivery{}, store.ErrInvalid
@@ -160,19 +218,47 @@ func (m automationManifest) delivery(now time.Time) (store.AutomationDelivery, e
 	return input, nil
 }
 
-func (s *server) deliverAutomationRun(w http.ResponseWriter, r *http.Request) {
+func automationTokenDigest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, automationTokenPrefix) ||
 		len(token) != len(automationTokenPrefix)+43 {
 		automationFailure(w, store.ErrAutomationUnauthorized)
-		return
+		return "", false
 	}
 	if _, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(token, automationTokenPrefix)); err != nil {
 		automationFailure(w, store.ErrAutomationUnauthorized)
+		return "", false
+	}
+	return sessionHash(token), true
+}
+
+func (s *server) preflightInventory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	digest, ok := automationTokenDigest(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		Binding string `json:"bindingDigest"`
+	}
+	if !readCustomerJSON(w, r, &input, 256) {
+		return
+	}
+	if err := s.store.PreflightInventory(r.Context(), digest, input.Binding); err != nil {
+		automationFailure(w, err)
+		return
+	}
+	w.Header().Set("X-Scarlet-Inventory", "authorized-v1")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) deliverAutomationRun(w http.ResponseWriter, r *http.Request) {
+	digest, ok := automationTokenDigest(w, r)
+	if !ok {
 		return
 	}
 	var manifest automationManifest
-	if !readJSONLimit(w, r, &manifest, maxRequestBytes+1024) {
+	if !readCustomerJSON(w, r, &manifest, maxRequestBytes+1024) {
 		return
 	}
 	input, err := manifest.delivery(time.Now())
@@ -180,7 +266,7 @@ func (s *server) deliverAutomationRun(w http.ResponseWriter, r *http.Request) {
 		automationFailure(w, err)
 		return
 	}
-	run, err := s.store.DeliverAutomationRun(r.Context(), sessionHash(token), input)
+	run, err := s.store.DeliverAutomationRun(r.Context(), digest, input)
 	if err != nil {
 		automationFailure(w, err)
 		return

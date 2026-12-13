@@ -17,6 +17,7 @@ import (
 
 // DiscoveryRule is evaluated in the customer collector. No sampled values leave it.
 type DiscoveryRule struct {
+	substring  *regexp.Regexp
 	compiled   *regexp.Regexp
 	exact      map[string]struct{}
 	Key        string   `json:"key"`
@@ -46,11 +47,13 @@ type DiscoveryField struct {
 	Hits        []DiscoveryHit `json:"hits"`
 }
 type DiscoveryTable struct {
+	CatalogRef        string           `json:"catalogRef,omitempty"`
 	Database          string           `json:"database"`
 	Schema            string           `json:"schema"`
 	Name              string           `json:"name"`
 	Comment           string           `json:"comment"`
 	Fields            []DiscoveryField `json:"fields"`
+	PermissionCount   int              `json:"permissionCount,omitempty"`
 	PermissionsStatus string           `json:"permissionsStatus"`
 	Permissions       []string         `json:"permissions"`
 	Constraints       []string         `json:"constraints"`
@@ -68,9 +71,10 @@ type DiscoveryCoverage struct {
 	Warnings    []string `json:"warnings"`
 }
 type DiscoveryResult struct {
-	Tables   []DiscoveryTable  `json:"tables"`
-	Files    []FileEvidence    `json:"files,omitempty"`
-	Coverage DiscoveryCoverage `json:"coverage"`
+	ReusedFiles int               `json:"-"`
+	Tables      []DiscoveryTable  `json:"tables"`
+	Files       []FileEvidence    `json:"files,omitempty"`
+	Coverage    DiscoveryCoverage `json:"coverage"`
 }
 type DiscoveryConfig struct {
 	Provider string          `json:"provider"`
@@ -157,6 +161,9 @@ func discoveryMatch(rule DiscoveryRule, value string) bool {
 func prepareDiscoveryRule(rule DiscoveryRule) DiscoveryRule {
 	if rule.Kind == "regexp" {
 		rule.compiled, _ = regexp.Compile(rule.Expression)
+		if strings.HasPrefix(rule.Key, "builtin.") && rule.Target == "content" {
+			rule.substring, _ = regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$"))
+		}
 	}
 	if rule.Kind == "dictionary" {
 		rule.exact = make(map[string]struct{}, len(rule.Dictionary))
@@ -198,7 +205,20 @@ func discoveryFieldHits(f *DiscoveryField, rules []DiscoveryRule, values []strin
 		f.Sensitivity = PostgreSQLMetadataSensitivity(f.Name, f.Type, f.Comment)
 	}
 }
+
+// MySQL and MariaDB read the selected database. Only the TiDB adapter
+// currently binds a table allowlist into the metadata query.
+func ValidDatabaseScopes(c DiscoveryConfig) bool {
+	if (c.Provider != "mysql" && c.Provider != "mariadb") || c.Provider == "mysql" && c.System == "tidb" {
+		return true
+	}
+	return len(c.Scopes) == 0 || len(c.Scopes) == 1 && c.Scopes[0] == c.Database
+}
+
 func validDiscoveryConfig(c DiscoveryConfig) error {
+	if !ValidDatabaseScopes(c) {
+		return errors.New("MySQL 和 MariaDB 的授权范围应为所选数据库，按表授权仅支持 TiDB")
+	}
 	if !validText(c.Database, 128) || len(c.Scopes) > 100 {
 		return errors.New("请指定数据库与不超过100项范围")
 	}

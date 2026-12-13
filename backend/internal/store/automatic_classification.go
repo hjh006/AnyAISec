@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"time"
@@ -160,7 +159,7 @@ func applyAutomaticClassification(ctx context.Context, tx pgx.Tx, job Automation
 	if category == previous.Category && businessLevel == previous.BusinessLevel && reflect.DeepEqual(reference, item.Standard) {
 		return nil
 	}
-	basis := fmt.Sprintf("依据 %s 和 PostgreSQL 源内格式聚合自动识别数据属性。实际主体、业务用途及法定类别所需的影响评估继续采证。", evaluation.Standard.Code)
+	const basis = "依据源内格式统计自动分类"
 	if err := tx.QueryRow(ctx, `UPDATE plume.assets SET category = $2, business_level = $3,
 		classification_revision = classification_revision + 1, classification_origin = 'automatic',
 		classification_standard = $4, classification_basis = $5 WHERE id = $1 RETURNING classification_revision`,

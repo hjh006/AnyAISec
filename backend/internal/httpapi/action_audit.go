@@ -15,9 +15,14 @@ func (s *server) actionAuditRoutes(mux *http.ServeMux) {
 
 func (s *server) actionAudit(export bool) workspaceAction {
 	return func(w http.ResponseWriter, r *http.Request, _ store.User, workspace store.Workspace) {
+		query, err := exactQuery(r, "hours")
+		if err != nil {
+			fail(w, http.StatusBadRequest, "请核对审计时间范围。")
+			return
+		}
 		hours := 24
-		if raw := r.URL.Query().Get("hours"); raw != "" {
-			value, err := strconv.Atoi(raw)
+		if query.Has("hours") {
+			value, err := strconv.Atoi(query.Get("hours"))
 			if err != nil || (value != 24 && value != 168 && value != 720) {
 				fail(w, http.StatusBadRequest, "请选择 24 小时、7 天或 30 天的审计范围。")
 				return

@@ -16,10 +16,10 @@ func DataSecurityCaseFacts(c DataSecurityCase) []classificationai.EventFact {
 	}
 	for _, e := range c.Snapshot.Window.Items {
 		d := e.DataContext
-		if d == nil {
+		if d == nil || d.Validate() != nil {
 			continue
 		}
-		out = append(out, classificationai.EventFact{EventID: e.ID, Chain: chains[e.ID], Kind: d.Kind, Channel: d.Channel, Rule: e.Rule, Severity: e.Severity, Enforcement: d.Enforcement, Categories: d.Categories, SourceCurrent: e.SourceCurrent, Capture: d.Capture})
+		out = append(out, classificationai.EventFact{EventID: e.ID, Chain: chains[e.ID], Kind: d.Kind, Channel: d.Channel, Rule: "registered_rule", Severity: e.Severity, Enforcement: d.Enforcement, Categories: d.Categories, SourceCurrent: e.SourceCurrent, Capture: d.Capture})
 	}
 	return out
 }
@@ -45,7 +45,7 @@ func (s *Store) SaveDataSecurityAIReference(ctx context.Context, ws, actor, id i
 		if current.Revision != profile.Revision || !current.Enabled || !current.AllowMetadata {
 			return ErrConflict
 		}
-		c, err := scanDataSecurityCase(tx.QueryRow(ctx, `SELECT `+dataSecurityCaseColumns+` FROM plume.data_security_cases c JOIN plume.users u ON u.id=c.actor_id WHERE c.workspace_id=$1 AND c.id=$2`, ws, id))
+		c, err := scanDataSecurityCase(tx.QueryRow(ctx, `SELECT `+dataSecurityCaseColumns+` FROM plume.data_security_cases c WHERE c.workspace_id=$1 AND c.id=$2`, ws, id))
 		if err != nil {
 			return err
 		}
@@ -55,7 +55,7 @@ func (s *Store) SaveDataSecurityAIReference(ctx context.Context, ws, actor, id i
 		if err := dataSecurityCaseNoteSlot(ctx, tx, ws, id); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO plume.data_security_case_notes(workspace_id,case_id,actor_id,kind,snapshot)VALUES($1,$2,$3,'ai_reference',$4)`, ws, id, actor, map[string]any{"profileId": profile.ID, "profileRevision": profile.Revision, "model": profile.Model, "protocol": profile.Protocol, "caseDigest": digest, "result": result, "adopted": false})
+		_, err = tx.Exec(ctx, `INSERT INTO plume.data_security_case_notes(workspace_id,case_id,actor_id,kind,snapshot)VALUES($1,$2,$3,'ai_reference',$4)`, ws, id, actor, map[string]any{"profileId": current.ID, "profileRevision": current.Revision, "protocol": current.Protocol, "caseDigest": digest, "result": result.ResultOnly(), "adopted": false})
 		return err
 	}))
 }

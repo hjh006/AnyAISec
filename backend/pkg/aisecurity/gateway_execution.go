@@ -66,6 +66,22 @@ func (g *gatewayHandler) beforeRuntime(ctx context.Context, r Request, d Decisio
 	}
 	return g.before(ctx, fact)
 }
+
+// A local-model selection never fails over to an external provider.
+func (g *gatewayHandler) fallbackPreservesLocality(cfg Config, root, fallback string) bool {
+	var rootExternal, fallbackExternal bool
+	for _, m := range cfg.Models {
+		_, external := g.runtime.options.externalTextClasses[g.runtime.options.Targets[m.EndpointRef].URL]
+		if m.ID == root {
+			rootExternal = external
+		}
+		if m.ID == fallback {
+			fallbackExternal = external
+		}
+	}
+	return rootExternal || !fallbackExternal
+}
+
 func retryableGatewayResult(b *gatewayBuffer) bool {
 	if b.status != 502 {
 		return false
@@ -214,6 +230,10 @@ func (g *gatewayHandler) execute(w http.ResponseWriter, in *http.Request, identi
 		actual = root
 		chain.Attempt = attempt
 		if attempt > 0 {
+			if !g.fallbackPreservesLocality(c, root.ModelID, modelID) {
+				gatewayError(w, 403, "fallback_destination_scope_invalid")
+				return
+			}
 			if !fallbackPreservesTextRedaction(c, root.ModelID, modelID) {
 				gatewayError(w, 403, "fallback_text_redaction_scope_invalid")
 				return

@@ -93,6 +93,26 @@ func TestManagedSkillAdmissionUsesCurrentPublishedTrust(t *testing.T) {
 			if tc.name == "disabled application" {
 				cfg.Applications[0].Enabled = false
 			}
+			record := ArtifactProvenanceResults(cfg)[0]
+			wantStatus := "catalog_trusted"
+			switch tc.name {
+			case "expired signed trust":
+				wantStatus = "expired"
+			case "invalid signature":
+				wantStatus = "signature_invalid"
+			case "disabled application":
+				wantStatus = "not_trusted"
+			}
+			if record.SkillPackageStatus != wantStatus || record.CatalogMatch != "endpoint_observation_required" {
+				t.Fatalf("skill package trust = %q, want %q", record.SkillPackageStatus, wantStatus)
+			}
+			if wantStatus == "signature_invalid" {
+				if record.SkillExpiresAt != nil {
+					t.Fatal("unverified expiry reported")
+				}
+			} else if record.Signature != "verified" || record.SkillExpiresAt == nil || !record.SkillExpiresAt.Equal(statement.SkillPackage.ExpiresAt) {
+				t.Fatal("valid signature and expiry were lost")
+			}
 			request := ManagedSkillRequest{"app", statement.AssetID, statement.Version, ConfigDigest(cfg), tc.member}
 			if tc.name == "wrong version" {
 				request.Version = "v2"

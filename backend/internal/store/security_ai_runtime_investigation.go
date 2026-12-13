@@ -35,7 +35,7 @@ func (s *Store) AISecurityRuntimeInvestigation(ctx context.Context, ws, actor, r
 			SELECT e.id,s.id,e.event_id,e.record,e.received_at,
 				COALESCE(s.revoked_at IS NULL AND c.published_digest=s.catalog_digest AND EXISTS(
 					SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner'),false)
-			FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
+			FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
 			LEFT JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id
 			WHERE e.id=$2 AND s.workspace_id=$1 AND ($3='' OR s.application_id=$3) AND ($4='' OR s.catalog_digest=$4)
 				AND e.record->'decision'->>'applicationId'=s.application_id AND e.record->'decision'->>'catalogDigest'=s.catalog_digest
@@ -52,7 +52,7 @@ func (s *Store) AISecurityRuntimeInvestigation(ctx context.Context, ws, actor, r
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT id,source_id,event_id,record,received_at,$8::boolean
-			FROM plume.ai_security_runtime_events
+			FROM plume.retained_ai_runtime_events
 			WHERE source_id=$1 AND id<>$2 AND record->>'requestId'=$3
 				AND record->'decision'->>'requestDigest'=$4 AND record->'decision'->>'applicationId'=$5
 				AND record->'decision'->>'catalogDigest'=$6 AND COALESCE(record->>'attemptId','')=$7

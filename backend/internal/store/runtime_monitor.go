@@ -74,32 +74,39 @@ type RuntimeAudit struct {
 }
 
 type runtimeAuditWrite struct {
-	Observation runtimesecurity.Observation `json:"observation"`
-	ObservedAt  time.Time                   `json:"observed_at"`
-	Method      string                      `json:"method"`
-	Route       string                      `json:"route"`
-	RouteKey    string                      `json:"route_key"`
-	Status      int                         `json:"status"`
+	GatewayResultVerified bool                        `json:"gateway_result_verified"`
+	Ordinal               int                         `json:"ordinal"`
+	Observation           runtimesecurity.Observation `json:"observation"`
+	ObservedAt            time.Time                   `json:"observed_at"`
+	Method                string                      `json:"method"`
+	Route                 string                      `json:"route"`
+	RouteKey              string                      `json:"route_key"`
+	Status                int                         `json:"status"`
 }
 
-func persistRuntimeMonitor(ctx context.Context, tx pgx.Tx, sourceID int64, retained int, observations []runtimesecurity.Observation) (int, error) {
+func persistRuntimeMonitor(ctx context.Context, tx pgx.Tx, sourceID int64, retained int, observations []runtimesecurity.Observation) (int, []int64, error) {
 	// The delivery transaction has already normalized and checked every event.
 	// Project only fields used by monitoring and audit.
 	events := make([]runtimeAuditWrite, len(observations))
 	for i, event := range observations {
 		events[i] = runtimeAuditWrite{
-			Observation: event, ObservedAt: event.ObservedAt, Method: strings.ToUpper(event.Method), Route: event.Route,
+			Ordinal: i, Observation: event, GatewayResultVerified: event.GatewayRouteVerified, ObservedAt: event.ObservedAt, Method: strings.ToUpper(event.Method), Route: event.Route,
 			RouteKey: runtimesecurity.RouteKey(event.Route), Status: event.Status,
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	var ids []int64
+	// Preserve the exact input ordinal even for identical observations. MERGE's
+	// RETURNING binds each generated audit ID to its source row.
+	if err := tx.QueryRow(ctx, `
 		WITH incoming AS (
 			SELECT * FROM jsonb_to_recordset($2)
-			AS event(observed_at timestamptz, method text, route text, route_key text, status integer, observation jsonb)
+			AS event(ordinal integer, observed_at timestamptz, method text, route text, route_key text, status integer, observation jsonb, gateway_result_verified boolean)
 		), audit AS (
-			INSERT INTO plume.runtime_request_audit (source_id, observed_at, method, route, route_key, status, observation)
-			SELECT $1, observed_at, method, route, route_key, status, observation FROM incoming
-		)
+			MERGE INTO plume.runtime_request_audit a USING incoming i ON false
+			WHEN NOT MATCHED THEN INSERT (source_id, observed_at, method, route, route_key, status, observation,gateway_result_verified)
+			VALUES ($1, i.observed_at, i.method, i.route, i.route_key, i.status, i.observation,i.gateway_result_verified)
+			RETURNING i.ordinal,a.id
+		), minutes AS (
 		INSERT INTO plume.runtime_monitor_minutes AS current (source_id, minute_at, requests, responses_4xx, responses_5xx)
 		SELECT $1, date_trunc('minute', observed_at, 'UTC'), count(*),
 		       count(*) FILTER (WHERE status BETWEEN 400 AND 499),
@@ -109,15 +116,16 @@ func persistRuntimeMonitor(ctx context.Context, tx pgx.Tx, sourceID int64, retai
 			requests = current.requests + excluded.requests,
 			responses_4xx = current.responses_4xx + excluded.responses_4xx,
 			responses_5xx = current.responses_5xx + excluded.responses_5xx
-	`, sourceID, events); err != nil {
-		return 0, err
+		) SELECT COALESCE(array_agg(id ORDER BY ordinal),'{}'::bigint[]) FROM audit
+	`, sourceID, events).Scan(&ids); err != nil {
+		return 0, nil, err
 	}
 	expired, err := tx.Exec(ctx, `
 		DELETE FROM plume.runtime_request_audit
 		WHERE source_id = $1 AND observed_at < statement_timestamp() - make_interval(hours => $2)
 	`, sourceID, RuntimeAuditRetentionDays*24)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	retained += len(events) - int(expired.RowsAffected())
 	if overflow := retained - RuntimeAuditPerSourceLimit; overflow > 0 {
@@ -128,7 +136,7 @@ func persistRuntimeMonitor(ctx context.Context, tx pgx.Tx, sourceID int64, retai
 			)
 		`, sourceID, overflow)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		retained -= int(deleted.RowsAffected())
 	}
@@ -136,7 +144,7 @@ func persistRuntimeMonitor(ctx context.Context, tx pgx.Tx, sourceID int64, retai
 		DELETE FROM plume.runtime_monitor_minutes
 		WHERE source_id = $1 AND minute_at < statement_timestamp() - interval '25 hours'
 	`, sourceID)
-	return retained, err
+	return retained, ids, err
 }
 
 func (s *Store) RuntimeMonitor(ctx context.Context, workspaceID int64, hours int, sourceID int64) (RuntimeMonitor, error) {
@@ -206,8 +214,12 @@ func readRuntimeMonitorPoints(ctx context.Context, tx pgx.Tx, workspaceID, sourc
 }
 
 func readRuntimeMonitorTopRoutes(ctx context.Context, tx pgx.Tx, workspaceID, sourceID int64, monitor *RuntimeMonitor) error {
+	key, err := loadFlowResultKey(ctx, tx, workspaceID)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT a.method, min(a.route), count(*),
+		SELECT a.method, a.route_key, count(*),
 		       count(*) FILTER (WHERE a.status BETWEEN 400 AND 499),
 		       count(*) FILTER (WHERE a.status BETWEEN 500 AND 599),
 		       (sum(count(*)) OVER ())::bigint
@@ -226,6 +238,7 @@ func readRuntimeMonitorTopRoutes(ctx context.Context, tx pgx.Tx, workspaceID, so
 		if err := rows.Scan(&route.Method, &route.Route, &route.Requests, &route.Responses4xx, &route.Responses5xx, &audited); err != nil {
 			return err
 		}
+		route.Route = key.runtimeRoute(route.Route)
 		monitor.TopRoutes = append(monitor.TopRoutes, route)
 	}
 	monitor.TopRoutesPartial = audited < monitor.Totals.Requests
@@ -238,24 +251,62 @@ func (s *Store) RuntimeAudit(ctx context.Context, workspaceID int64, filter Runt
 	}
 	end := time.Now().UTC()
 	start := end.Add(-time.Duration(filter.Hours) * time.Hour)
-	rows, err := s.pool.Query(ctx, `
-		SELECT a.id, a.observed_at, s.id, s.name, s.service, s.kind, a.method, a.route, a.status
-		FROM plume.runtime_request_audit a JOIN plume.runtime_security_sources s ON s.id = a.source_id
+	const selection = ` FROM plume.runtime_request_audit a JOIN plume.runtime_security_sources s ON s.id = a.source_id
 		WHERE s.workspace_id = $1 AND ($2 = 0::bigint OR s.id = $2)
 		  AND a.observed_at >= $3 AND a.observed_at <= $4
-		  AND ($5 = '' OR a.method = $5) AND ($6 = 0 OR a.status = $6)
-		  AND ($7 = '' OR strpos(lower(a.route), lower($7)) > 0 OR strpos(lower(a.route_key), lower($8)) > 0)
-		ORDER BY a.observed_at DESC, a.id DESC LIMIT $9
-	`, workspaceID, filter.SourceID, start, end, filter.Method, filter.Status, filter.Route,
-		runtimesecurity.RouteKey(filter.Route), RuntimeAuditLimit+1)
-	if err != nil {
-		return RuntimeAudit{}, err
-	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RuntimeAuditEntry, error) {
-		var item RuntimeAuditEntry
-		err := row.Scan(&item.ID, &item.ObservedAt, &item.SourceID, &item.Source, &item.Service,
-			&item.Kind, &item.Method, &item.Route, &item.Status)
-		return item, err
+		  AND ($5 = '' OR a.method = $5) AND ($6 = 0 OR a.status = $6)`
+	args := []any{workspaceID, filter.SourceID, start, end, filter.Method, filter.Status}
+	var items []RuntimeAuditEntry
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		var routeKeys []string
+		if filter.Route != "" {
+			query := filter.Route
+			if strings.HasPrefix(query, "/") && !strings.HasPrefix(query, "/~") {
+				query = key.runtimeRoute(query)
+			}
+			// Match only display references. User-entered text never reaches SQL.
+			rows, err := tx.Query(ctx, "SELECT DISTINCT a.route_key"+selection, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var candidate string
+				if err = rows.Scan(&candidate); err != nil {
+					rows.Close()
+					return err
+				}
+				if strings.Contains(key.runtimeRoute(candidate), query) {
+					routeKeys = append(routeKeys, candidate)
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if len(routeKeys) == 0 {
+				items = []RuntimeAuditEntry{}
+				return nil
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT a.id,a.observed_at,s.id,s.service,s.kind,a.method,a.route_key,a.status`+selection+
+			` AND ($7 OR a.route_key=ANY($8::text[])) ORDER BY a.observed_at DESC,a.id DESC LIMIT $9`, append(args, filter.Route == "", routeKeys, RuntimeAuditLimit+1)...)
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (RuntimeAuditEntry, error) {
+			var item RuntimeAuditEntry
+			err := row.Scan(&item.ID, &item.ObservedAt, &item.SourceID, &item.Service,
+				&item.Kind, &item.Method, &item.Route, &item.Status)
+			item.Source = operationsSourceLabel(item.SourceID)
+			item.Service = key.service(item.Service)
+			item.Route = key.runtimeRoute(item.Route)
+			return item, err
+		})
+		return err
 	})
 	if err != nil {
 		return RuntimeAudit{}, err

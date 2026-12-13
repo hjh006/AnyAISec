@@ -127,7 +127,7 @@ func TestPostgreSQLAutomaticReportArchives(t *testing.T) {
 	var initial store.ComplianceReport
 	original := get(firstPath, true, 200).Body.String()
 	checkErr(json.Unmarshal([]byte(original), &initial))
-	if initial.Scope.Source == nil || initial.Scope.Source.RunID != first.RunID || initial.Counts.Draft != 2 ||
+	if initial.Scope.Source == nil || initial.Scope.Source.RunID != "" || initial.Scope.Source.JobID != job.ID || initial.Counts.Draft != 2 ||
 		initial.Counts.Evidence != 2 || initial.Identification == nil || initial.Identification.SensitiveCandidates != 1 ||
 		initial.Identification.PublicColumnSelect != 1 || len(initial.Checks) != 2 {
 		t.Fatalf("archive omitted run, automatic checks or identification: %+v", initial)
@@ -155,12 +155,12 @@ func TestPostgreSQLAutomaticReportArchives(t *testing.T) {
 	for _, entry := range updated.Checks {
 		if entry.Check.ID == classification.Check.ID && (entry.AutomaticEvaluation == nil ||
 			entry.AutomaticEvaluation.Assessment != "review_required" || entry.Check.Status != "in_review" ||
-			len(entry.Evidence) != 1 || entry.Evidence[0].AutomationRunID != "first") {
+			len(entry.Evidence) != 1 || entry.Evidence[0].AutomationRunID != "") {
 			t.Fatalf("current evaluation was conflated with review or historical evidence: %+v", entry)
 		}
 		if entry.Check.ID == classification.Check.ID {
 			automatic := entry.AutomaticEvaluation.Classification
-			if automatic == nil || automatic.RunID != second.RunID || automatic.Comparison != "insufficient" || automatic.Evaluation.AutoApplicable || len(automatic.Evaluation.MissingConditions) == 0 || automatic.Evaluation.Standard.ID == "" || entry.AutomaticEvaluation.SensitiveCandidateCount != 0 || entry.Evidence[0].Postgres == nil || entry.Evidence[0].Postgres.SensitiveCandidateCount != 1 {
+			if automatic == nil || automatic.RunID != "" || automatic.Comparison != "insufficient" || automatic.Evaluation.AutoApplicable || len(automatic.Evaluation.MissingConditions) == 0 || automatic.Evaluation.Standard.ID == "" || entry.AutomaticEvaluation.SensitiveCandidateCount != 0 || entry.Evidence[0].Postgres == nil || entry.Evidence[0].Postgres.SensitiveCandidateCount != 1 {
 				t.Fatal("latest metadata observation overwrote historical evidence or claimed complete classification")
 			}
 		}
@@ -177,7 +177,7 @@ func TestPostgreSQLAutomaticReportArchives(t *testing.T) {
 	html := get(firstPath+"/export?format=html", true, 200)
 	if !strings.HasSuffix(html.Header().Get("Content-Disposition"), ".html\"") ||
 		!strings.Contains(html.Body.String(), "本次自动判定") ||
-		!strings.Contains(html.Body.String(), "Catalog &lt;sample&gt;") {
+		strings.Contains(html.Body.String(), "Catalog &lt;sample&gt;") {
 		t.Fatal("automatic report HTML failed to render scope and rule output safely")
 	}
 
@@ -236,7 +236,7 @@ func TestPostgreSQLAutomaticReportArchives(t *testing.T) {
 		}
 		return w
 	}
-	hold := store.ReportArchiveRetentionInput{Revision: 1, Action: "hold", Basis: "Retain specific source report during investigation"}
+	hold := store.ReportArchiveRetentionInput{Revision: 1, Action: "hold", Basis: "archive-private-synthetic@example.invalid"}
 	post(firstPath+"/retention", "https://untrusted.invalid", hold, 403)
 	post(fmt.Sprintf("%s/%d/retention", pathFor(otherSlug), first.ID), "https://example.invalid", hold, 404)
 	var protected store.ReportArchive
@@ -244,6 +244,11 @@ func TestPostgreSQLAutomaticReportArchives(t *testing.T) {
 	if !protected.Retention.LegalHold || protected.Retention.Revision != 2 {
 		t.Fatal("hold route did not protect archive")
 	}
+	if protected.Retention.Basis == hold.Basis || protected.Retention.HoldReason == hold.Basis ||
+		strings.Contains(get(firstPath+"/retention-history", true, 200).Body.String(), hold.Basis) || strings.Contains(get(path, true, 200).Body.String(), hold.Basis) {
+		t.Fatal("retention action leaked the submitted note through the list or history")
+	}
+
 	post(firstPath+"/retention", "https://example.invalid", hold, 409)
 	post(firstPath+"/retention", "https://example.invalid", store.ReportArchiveRetentionInput{Revision: 2, Action: "release_hold", Basis: "No evidence"}, 422)
 	get(path+"?limit=101", true, 400)

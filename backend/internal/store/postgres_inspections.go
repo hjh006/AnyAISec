@@ -328,7 +328,7 @@ func ensurePostgresChecks(ctx context.Context, tx pgx.Tx, job AutomationJob, cfg
 	_, err = tx.Exec(ctx, `
 		WITH new_checks AS (
 			INSERT INTO plume.checks (workspace_id, asset_id, requirement_code, owner_team, note, created_by)
-			SELECT a.workspace_id, a.id, rule.code, COALESCE(NULLIF(left(a.owner_team, 80), ''), '自动采集'),
+			SELECT a.workspace_id, a.id, rule.code, '自动采集',
 			       rule.note||CASE WHEN rule.code='G03' AND a.id=ANY($8::bigint[]) THEN ' 本轮对照同源最近已复核的不可变授权快照，观测到新的正向 SELECT 授权变化。' ELSE '' END, $7
 			FROM plume.assets a
 			CROSS JOIN (VALUES

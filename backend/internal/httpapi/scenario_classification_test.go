@@ -194,10 +194,10 @@ func TestScenarioClassificationHTTPPrefillAndScope(t *testing.T) {
 		t.Fatal("no published PIA template")
 	}
 	var assessment store.AssessmentDetail
-	must(json.Unmarshal(call("POST", base+"/assessments", store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: *chosen.RevisionID, Title: "Synthetic scoped PIA", DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 1440}, ownerCookie, 201), &assessment))
+	must(json.Unmarshal(call("POST", base+"/assessments", store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: *chosen.RevisionID, DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 1440}, ownerCookie, 201), &assessment))
 	prefilled, scopeGap := false, false
 	for _, a := range assessment.Answers {
-		if a.Key == "classification_context" && a.Value != "" && a.Note != "" {
+		if a.Key == "classification_context" && a.Value == "source_ref" {
 			prefilled = true
 		}
 	}
@@ -209,7 +209,7 @@ func TestScenarioClassificationHTTPPrefillAndScope(t *testing.T) {
 	if !prefilled || !scopeGap {
 		t.Fatal("assessment did not reuse confirmed classification or hid the remaining scope question")
 	}
-	call("POST", base+"/assessments", store.AssessmentInput{ActivityID: unrelatedActivity.ID, TemplateRevisionID: *chosen.RevisionID, Title: "Other scope", DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 1440}, ownerCookie, 201)
+	call("POST", base+"/assessments", store.AssessmentInput{ActivityID: unrelatedActivity.ID, TemplateRevisionID: *chosen.RevisionID, DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 1440}, ownerCookie, 201)
 	for _, target := range []struct{ assetID, activityID int64 }{{asset.ID, activity.ID}, {unrelated.ID, unrelatedActivity.ID}} {
 		call("POST", base+"/checks", store.CheckInput{AssetID: target.assetID, ActivityID: &target.activityID, RequirementCode: "G01", OwnerTeam: "Synthetic team", Note: "Synthetic scoped check"}, ownerCookie, 201)
 	}

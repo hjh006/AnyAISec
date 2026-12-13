@@ -97,9 +97,9 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 			event.Decision.Outcome = "deny"
 			event.Decision.Code = "output_policy_denied"
 		}
-		first, err := f.repo.ReceiveAISecurityRuntimeEvent(ctx, token, event)
+		first, err := historicalRuntimeReceipt(f, ctx, token, event)
 		must(err)
-		replay, err := f.repo.ReceiveAISecurityRuntimeEvent(ctx, token, event)
+		replay, err := historicalRuntimeReceipt(f, ctx, token, event)
 		must(err)
 		if first.Replayed || !replay.Replayed || first.ID != replay.ID {
 			t.Fatal("invalid receipt replay fixture")
@@ -171,9 +171,10 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 	if waiting.ID != "waiting" || waiting.Draft != nil || waiting.Published == nil || waiting.Receipts != (store.AIInventoryReceiptSummary{}) {
 		t.Fatalf("configured but silent source was treated as observed: %+v", waiting)
 	}
-	if out.Coverage != (store.AIPublishedCoverage{WindowDays: 7, PublishedApps: 2, AuthorizedApps: 1}) ||
+	if out.Coverage != (store.AIPublishedCoverage{WindowDays: 7, PublishedApps: 2, AuthorizedApps: 1, IntakeReadyApps: 1}) ||
 		candidate.Coverage != nil || waiting.Coverage == nil || waiting.Coverage.AuthorizedSources != 1 ||
-		waiting.Coverage.LastReportAt != nil || support.Coverage == nil || support.Coverage.AuthorizedSources != 0 || support.Coverage.LastReportAt != nil {
+		waiting.Coverage.LastReportAt != nil || waiting.Coverage.LastObservationAt != nil ||
+		support.Coverage == nil || support.Coverage.AuthorizedSources != 0 || support.Coverage.LastReportAt != nil {
 		t.Fatalf("draft, revoked and foreign source records distorted current coverage: %+v, apps %+v", out.Coverage, out.Applications)
 	}
 	if support.ID != "support" || support.Name != "Published support" || support.Draft == nil || support.Draft.Enabled ||
@@ -211,9 +212,16 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 
 	observe(f, "waiting", digest, idleToken, "decision", aisecurity.Execution{Outcome: "not_attempted"})
 	withDecision, _ := read()
-	if withDecision.Coverage.ReportingApps != 1 || withDecision.Coverage.ExecutionApps != 0 ||
+	if withDecision.Coverage.ReportingApps != 1 || withDecision.Coverage.RecentlyObservedApps != 1 || withDecision.Coverage.ExecutionApps != 0 ||
 		withDecision.Coverage.OutputHeldApps != 0 || !withDecision.Applications[2].Coverage.RecentReport {
 		t.Fatalf("decision-only evidence counted as execution or did not count as reporting: %+v", withDecision.Coverage)
+	}
+	_, err = f.pool.Exec(ctx, "UPDATE plume.ai_security_runtime_sources SET last_observed_at=now()-interval '8 days' WHERE id=$1", idleSource.ID)
+	must(err)
+	withBacklog, _ := read()
+	if withBacklog.Coverage.ReportingApps != 1 || withBacklog.Coverage.RecentlyObservedApps != 0 ||
+		withBacklog.Applications[2].Coverage.LastObservationAt == nil || withBacklog.Applications[2].Coverage.RecentObservation {
+		t.Fatalf("recent intake masked old source observations: %+v", withBacklog.Applications[2].Coverage)
 	}
 	_, err = f.pool.Exec(ctx, "UPDATE plume.ai_security_runtime_sources SET last_seen=now()-interval '8 days' WHERE id=$1", idleSource.ID)
 	must(err)
@@ -222,13 +230,18 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 		staleCoverage.Applications[2].Coverage.LastReportAt == nil {
 		t.Fatalf("stale source lost history or counted as recent: %+v", staleCoverage.Applications[2].Coverage)
 	}
-	_, blocked := issue(f, "support", digest, "private-blocking-source")
+	blockingSource, blocked := issue(f, "support", digest, "private-blocking-source")
 	observe(f, "support", digest, blocked, "completed", aisecurity.Execution{Attempted: true, Outcome: "blocked_output"})
+	_, err = f.pool.Exec(ctx, "UPDATE plume.ai_security_runtime_sources SET receipt_count=$2 WHERE id=$1", blockingSource.ID, blockingSource.ReceiptLimit)
+	must(err)
 	withCompletion, _ := read()
 	wanted := store.AIPublishedCoverage{
-		WindowDays: 7, PublishedApps: 2, AuthorizedApps: 2, ReportingApps: 1, ExecutionApps: 1, OutputHeldApps: 1,
+		WindowDays: 7, PublishedApps: 2, AuthorizedApps: 2, IntakeReadyApps: 1, AppsWithCapacityReachedSources: 1,
+		ReportingApps: 1, RecentlyObservedApps: 1, ExecutionApps: 1, OutputHeldApps: 1,
 	}
-	if withCompletion.Coverage != wanted || !withCompletion.Applications[1].Coverage.OutputHeldReceipt {
+	coverage := withCompletion.Applications[1].Coverage
+	if withCompletion.Coverage != wanted || !coverage.OutputHeldReceipt || coverage.IntakeReadySources != 0 ||
+		coverage.CapacityReachedSources != 1 || !coverage.RecentObservation {
 		t.Fatalf("completed blocked output evidence was omitted or miscounted: %+v", withCompletion.Coverage)
 	}
 	overviewResponse := identityHTTPRequest(t, f.handler, "GET", "/api/v1/workspaces/"+f.ws.Slug+"/security-overview?days=30", "", f.viewerCookie, "", http.StatusOK)
@@ -236,5 +249,14 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 	must(json.Unmarshal(overviewResponse.Body.Bytes(), &snapshot))
 	if snapshot.AICoverage != wanted {
 		t.Fatalf("dashboard coverage differs from current published inventory: %+v", snapshot.AICoverage)
+	}
+	// Keep the source heartbeat fresh but replay an old/invalid execution.
+	for _, at := range []string{time.Now().Add(-8 * 24 * time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "2026-02-31T00:00:00Z", "invalid"} {
+		_, err = f.pool.Exec(ctx, "UPDATE plume.ai_security_runtime_events SET record=jsonb_set(record,'{observedAt}',to_jsonb($2::text)) WHERE source_id=$1", blockingSource.ID, at)
+		must(err)
+		late, _ := read()
+		if late.Coverage.ReportingApps != 1 || late.Coverage.ExecutionApps != 0 || late.Coverage.OutputHeldApps != 0 {
+			t.Fatal("recent upload counted as recent execution", late.Coverage)
+		}
 	}
 }

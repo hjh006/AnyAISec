@@ -24,6 +24,10 @@ func (s *server) reportRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) loadReport(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) (store.ComplianceReport, bool) {
+	if _, err := exactQuery(r, "activityId", "format"); err != nil {
+		fail(w, http.StatusBadRequest, "请核对报告范围和导出格式。")
+		return store.ComplianceReport{}, false
+	}
 	activityID, ok := optionalQueryID(w, r, "activityId")
 	if !ok {
 		return store.ComplianceReport{}, false

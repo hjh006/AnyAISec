@@ -42,7 +42,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 		_, err := f.repo.CreateAISecurityRuntimeSource(ctx, f.ws.ID, f.owner.ID,
 			store.AISecurityRuntimeSourceInput{Name: "Synthetic source", ApplicationID: application, CatalogDigest: digest}, token)
 		must(err)
-		out, err := f.repo.ReceiveAISecurityRuntimeEvent(ctx, token, aisecurity.AuditRecord{
+		out, err := historicalRuntimeReceipt(f, ctx, token, aisecurity.AuditRecord{
 			EventID: strings.Repeat("a", 32), RequestID: "synthetic-receipt-for-check", Stage: "completed", ObservedAt: observedAt,
 			Decision: aisecurity.Decision{Outcome: "allow", Code: privateCode, CatalogVersion: config.Version, CatalogDigest: digest,
 				RequestDigest: strings.Repeat("b", 64), Kind: "model", ApplicationID: application, PrincipalID: "test-subject"},
@@ -93,7 +93,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 	response := identityHTTPRequest(t, f.handler, "GET", receiptURL(receipt), "", f.viewerCookie, "", http.StatusOK)
 	var exact store.AISecurityRuntimeEvent
 	must(json.Unmarshal(response.Body.Bytes(), &exact))
-	if exact.ID != receipt || !exact.Current || exact.ApplicationID != "support" || exact.CatalogDigest != digest {
+	if exact.ID != receipt || !exact.Current || exact.ApplicationID != "support" || exact.CatalogDigest != digest || strings.Contains(response.Body.String(), privateCode) || strings.Contains(response.Body.String(), "test-subject") || strings.Contains(response.Body.String(), "synthetic-receipt-for-check") {
 		t.Fatalf("lookup lost its exact receipt or application boundary: %+v", exact)
 	}
 	retest := func(id int64, status int) {
@@ -106,7 +106,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 	manual := store.EvidenceInput{
 		Kind: "observation", SourceSystem: "  SCARLET-AI-RUNTIME-LINKED ", SourceRecord: ref, Summary: "Manual", ObservedAt: observedAt,
 	}
-	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence", gatewayHTTPJSON(t, manual), f.cookie, "", http.StatusBadRequest)
+	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence/results", gatewayHTTPJSON(t, manual), f.cookie, "", http.StatusBadRequest)
 	adopt(receipt, f.cookie, http.StatusNoContent)
 	adopt(receipt, f.cookie, http.StatusNoContent)
 	detail, err := f.repo.CheckDetail(ctx, f.ws.ID, f.owner.ID, check.ID)
@@ -174,7 +174,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 	must(err)
 	currentReceipt := func(eventKey string, observed time.Time, stage string, exec aisecurity.Execution) int64 {
 		t.Helper()
-		item, err := f.repo.ReceiveAISecurityRuntimeEvent(ctx, token, aisecurity.AuditRecord{
+		item, err := historicalRuntimeReceipt(f, ctx, token, aisecurity.AuditRecord{
 			EventID: strings.Repeat(eventKey, 32), RequestID: "synthetic-source-retest-" + eventKey, Stage: stage, ObservedAt: observed,
 			Decision: aisecurity.Decision{Outcome: "allow", Code: "approved", CatalogVersion: config.Version, CatalogDigest: newDigest,
 				RequestDigest: strings.Repeat(eventKey, 64), Kind: "model", ApplicationID: "support", PrincipalID: "test-subject"},
@@ -193,7 +193,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 	old := currentReceipt("c", databaseNow(), "completed", completed)
 	retest(old, http.StatusConflict)
 	manual = store.EvidenceInput{Kind: "remediation", SourceSystem: "Test changes", SourceRecord: "synthetic-fix", Summary: "Remediation recorded", ObservedAt: databaseNow()}
-	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence", gatewayHTTPJSON(t, manual), f.cookie, "", http.StatusNoContent)
+	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence/results", gatewayHTTPJSON(t, map[string]any{"kind": manual.Kind, "observedAt": manual.ObservedAt}), f.cookie, "", http.StatusNoContent)
 	retest(old, http.StatusConflict)
 	prepared := currentReceipt("d", databaseNow(), "prepared", aisecurity.Execution{Outcome: "not_attempted"})
 	retest(prepared, http.StatusConflict)
@@ -207,7 +207,7 @@ func TestCheckAIRuntimeEvidenceAdoptionHTTP(t *testing.T) {
 	}
 	manual.SourceRecord = "second-synthetic-fix"
 	manual.ObservedAt = databaseNow()
-	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence", gatewayHTTPJSON(t, manual), f.cookie, "", http.StatusNoContent)
+	identityHTTPRequest(t, f.handler, "POST", checkURL+"/evidence/results", gatewayHTTPJSON(t, map[string]any{"kind": manual.Kind, "observedAt": manual.ObservedAt}), f.cookie, "", http.StatusNoContent)
 	identityHTTPRequest(t, f.handler, "POST", checkURL+"/submit", "{}", f.cookie, "", http.StatusConflict)
 	afterLastFix := currentReceipt("f", databaseNow(), "completed", completed)
 	retest(afterLastFix, http.StatusNoContent)

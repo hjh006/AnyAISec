@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -20,6 +21,24 @@ type RuntimeRisk struct {
 	RuntimeRiskInput
 	UpdatedBy string    `json:"updatedBy"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Free-form team names retain equality within one workspace while keeping
+// the displayed team reference usable by checks and ownership rollups.
+func (key flowResultKey) riskTeam(team string) string {
+	if known := checkOwnerResult(team); known != "未登记责任组" || team == known || team == "" {
+		return known
+	}
+	return "team-" + hex.EncodeToString(key.mac("id", "risk-team", []byte(team))[:16])
+}
+
+func runtimeRiskReason(reason string) string {
+	switch reason {
+	case "evidence_reviewed", "exposure_confirmed", "remediation_pending", "scope_verified":
+		return reason
+	default:
+		return "已记录风险研判。"
+	}
 }
 
 func (s *Store) UpdateRuntimeRisk(ctx context.Context, workspaceID, actorID, findingID int64, input RuntimeRiskInput) (RuntimeRisk, error) {
@@ -70,13 +89,19 @@ func (s *Store) UpdateRuntimeRisk(ctx context.Context, workspaceID, actorID, fin
 		if revision != input.Revision {
 			return ErrConflict
 		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		input.OwnerTeam = key.riskTeam(input.OwnerTeam)
+		input.Reason = runtimeRiskReason(input.Reason)
 		result.RuntimeRiskInput = input
 		result.Revision++
 		err = tx.QueryRow(ctx, `
 			INSERT INTO plume.runtime_risk_triage
 				(workspace_id, finding_id, revision, actor_id, severity, owner_team, due_date, reason)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			RETURNING created_at, (SELECT username FROM plume.users WHERE id = $4)
+			RETURNING created_at, '成员 #'||actor_id::text
 		`, workspaceID, findingID, result.Revision, actorID, input.Severity, input.OwnerTeam, dueDate, input.Reason).
 			Scan(&result.UpdatedAt, &result.UpdatedBy)
 		if err != nil {

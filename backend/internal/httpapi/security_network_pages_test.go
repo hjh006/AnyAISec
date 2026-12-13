@@ -99,8 +99,12 @@ func TestSecurityNetworkPagesHTTPTraverseSelectCurrentBindingAndIsolateTenants(t
 	identityHTTPRequest(t, f.handler, "GET", snapshotURL+"&cursor="+snapshots.NextCursor, "", f.viewerCookie, "", 200)
 	identityHTTPRequest(t, f.handler, "GET", base+"/snapshots?createdFrom=2026-10-12T00:00:00Z&cursor="+snapshots.NextCursor, "", f.viewerCookie, "", 400)
 	frozen := identityHTTPRequest(t, f.handler, "GET", base+"/snapshots/"+strconv.FormatInt(snapshots.Items[0].ID, 10), "", f.viewerCookie, "", 200)
-	if !strings.Contains(frozen.Header().Get("Content-Disposition"), "attachment") || strings.TrimSpace(frozen.Body.String()) != string(body) {
-		t.Fatal("existing snapshot download contract changed")
+	var summary struct {
+		OriginalDigest string
+		FindingsCount  int
+	}
+	if !strings.Contains(frozen.Header().Get("Content-Disposition"), "attachment") || json.Unmarshal(frozen.Body.Bytes(), &summary) != nil || summary.OriginalDigest != digest || summary.FindingsCount != 0 {
+		t.Fatal("historical snapshot download lost result or original digest")
 	}
 	for _, collection := range []string{"network-bindings", "network-changes", "snapshots"} {
 		identityHTTPRequest(t, f.handler, "GET", base+"/"+collection, "", nil, "", 401)

@@ -15,6 +15,7 @@ import (
 var runtimeDetectionRules = []string{"sensitive_response", "credential_response", "missing_auth", "subject_bulk_access", "error_spike", "off_hours", "sql_injection_signal", "xss_signal", "path_traversal_signal", "over_collection", "credential_cleartext_transport", "subject_multi_ip", "subject_multi_region", "client_region_mismatch", "recipient_scope", "destination_scope", "volume_limit", "subject_repeated_access"}
 
 type RuntimeDetectionPolicy struct {
+	GatewayRouteBound      bool     `json:"gatewayRouteBound,omitempty"`
 	ScopeKey               string   `json:"scopeKey,omitempty"`
 	SourceID               int64    `json:"sourceId,omitempty"`
 	Method                 string   `json:"method,omitempty"`
@@ -130,7 +131,10 @@ func (s *Store) RuntimeDetectionPolicies(ctx context.Context, workspaceID, actor
 		}
 		var err error
 		result, err = readRuntimeDetectionPolicies(ctx, tx, workspaceID)
-		return err
+		if err != nil {
+			return err
+		}
+		return projectRuntimePolicyRoutes(ctx, tx, workspaceID, result)
 	})
 	return result, storeError(err)
 }
@@ -165,7 +169,10 @@ func (s *Store) RuntimeDetectionPolicyHistory(ctx context.Context, workspaceID, 
 			p.ID, p.Rule, p.Revision, p.Enabled, p.CreatedAt = id, rule, revision, enabled, &at
 			result = append(result, p)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return projectRuntimePolicyRoutes(ctx, tx, workspaceID, result)
 	})
 	return result, storeError(err)
 }
@@ -202,6 +209,14 @@ func (s *Store) SaveRuntimeDetectionPolicy(ctx context.Context, workspaceID, act
 		}
 		if role != "owner" {
 			return ErrForbidden
+		}
+		input.GatewayRouteBound = false
+		if IsRuntimeResultRoute(input.Route) {
+			input.Route, err = resolveGatewayRouteScope(ctx, tx, workspaceID, input.SourceID, input.Method, input.Route)
+			if err != nil {
+				return err
+			}
+			input.GatewayRouteBound = true
 		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('plume:runtime-findings',$1))`, workspaceID); err != nil {
 			return err
@@ -258,7 +273,11 @@ func runtimeDetectionTitle(rule string) string {
 }
 
 func persistRuntimeDetectionSamples(ctx context.Context, tx pgx.Tx, batch runtimeFindingBatch, observations []runtimesecurity.Observation) error {
-	_, err := tx.Exec(ctx, `INSERT INTO plume.runtime_detection_samples(workspace_id,source_id,batch_id,ordinal,observed_at,observation) SELECT $1,$2,$3,n-1,(o->>'observedAt')::timestamptz,o FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS x(o,n) ON CONFLICT DO NOTHING`, batch.workspaceID, batch.sourceID, batch.batchID, observations)
+	verified := make([]bool, len(observations))
+	for i, o := range observations {
+		verified[i] = o.GatewayRouteVerified
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO plume.runtime_detection_samples(workspace_id,source_id,batch_id,ordinal,observed_at,observation,gateway_result_verified) SELECT $1,$2,$3,n-1,(o->>'observedAt')::timestamptz,o,($5::boolean[])[n] FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS x(o,n) ON CONFLICT DO NOTHING`, batch.workspaceID, batch.sourceID, batch.batchID, observations, verified)
 	if err != nil {
 		return err
 	}
@@ -270,13 +289,13 @@ func readRuntimeDetectionSamples(ctx context.Context, tx pgx.Tx, batch runtimeFi
 	// JSON timestamps round to PostgreSQL microseconds while pgx truncates the
 	// bound. Read one extra microsecond at either edge; evaluation below still
 	// uses the original JSON nanoseconds for the exact window and future cutoff.
-	rows, err := tx.Query(ctx, `SELECT observation FROM plume.runtime_detection_samples WHERE source_id=$1 AND workspace_id=$2 AND observed_at >= $3::timestamptz-interval '25 hours 1 microsecond' AND observed_at <= $3::timestamptz+interval '1 microsecond' ORDER BY observed_at DESC,id DESC LIMIT 20000`, batch.sourceID, batch.workspaceID, end)
+	rows, err := tx.Query(ctx, `SELECT observation,gateway_result_verified FROM plume.runtime_detection_samples WHERE source_id=$1 AND workspace_id=$2 AND observed_at >= $3::timestamptz-interval '25 hours 1 microsecond' AND observed_at <= $3::timestamptz+interval '1 microsecond' ORDER BY observed_at DESC,id DESC LIMIT 20000`, batch.sourceID, batch.workspaceID, end)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (runtimesecurity.Observation, error) {
 		var o runtimesecurity.Observation
-		err := r.Scan(&o)
+		err := r.Scan(&o, &o.GatewayRouteVerified)
 		return o, err
 	})
 }
@@ -430,6 +449,9 @@ func runtimeDetectionRequired(ctx context.Context, tx pgx.Tx, batch runtimeFindi
 		var method, path, auth string
 		if err := rows.Scan(&method, &path, &auth); err != nil {
 			return nil, err
+		}
+		if runtimesecurity.ValidGatewayRouteResult(path) {
+			continue
 		}
 		key := runtimeRouteKey{method, runtimesecurity.RouteKey(path)}
 		result[key] = result[key] || auth == "required"
@@ -586,7 +608,7 @@ func runtimeBulkWindowHasPositive(p RuntimeDetectionPolicy, samples []runtimesec
 	// triggering subject cannot clear another observed subject above the limit.
 	subjects := map[string]int{}
 	for _, o := range samples {
-		if o.Method == key.method && runtimesecurity.RouteKey(o.Route) == key.route && o.SubjectRef != "" && !o.ObservedAt.Before(end.Add(-time.Duration(p.WindowMinutes)*time.Minute)) && !o.ObservedAt.After(end) {
+		if runtimeObservationInScope(p, o) && o.Method == key.method && runtimesecurity.RouteKey(o.Route) == key.route && o.SubjectRef != "" && !o.ObservedAt.Before(end.Add(-time.Duration(p.WindowMinutes)*time.Minute)) && !o.ObservedAt.After(end) {
 			subjects[o.SubjectRef]++
 			if subjects[o.SubjectRef] >= max(p.Threshold, p.MinRequests) {
 				return true
@@ -649,7 +671,7 @@ func persistRuntimeDetectionRetests(ctx context.Context, tx pgx.Tx, batch runtim
 		var latest time.Time
 		known := false
 		for _, o := range incoming {
-			if o.Method != c.key.method || runtimesecurity.RouteKey(o.Route) != c.key.route || !o.ObservedAt.After(remediated) || !o.ObservedAt.After(c.positive) {
+			if !runtimeObservationInScope(p, o) || o.Method != c.key.method || runtimesecurity.RouteKey(o.Route) != c.key.route || !o.ObservedAt.After(remediated) || !o.ObservedAt.After(c.positive) {
 				continue
 			}
 			if p.Rule == "subject_bulk_access" && o.SubjectRef != c.d.SubjectRef {

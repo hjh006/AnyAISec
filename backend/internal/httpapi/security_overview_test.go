@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 )
 
 func TestSecurityOverviewBucketsDecisionAttemptsAndSecurityEventReceipts(t *testing.T) {
@@ -108,8 +109,8 @@ func TestSecurityOverviewBucketsDecisionAttemptsAndSecurityEventReceipts(t *test
 	event("recent", today.Add(-time.Microsecond))
 	event("older", today.AddDate(0, 0, -7))
 	_, err = f.pool.Exec(ctx, `INSERT INTO plume.ai_endpoint_inventory
-		(workspace_id,source_id,device_ref,observed_at,report_digest,report)
-		VALUES($1,$2,$3,$4,$5,'{}'),($1,$2,$6,$7,$5,'{}')`,
+		(workspace_id,source_id,device_ref,observed_at,report_digest,report,result_protocol)
+		VALUES($1,$2,$3,$4,$5,'{}',1),($1,$2,$3,$4,$5,'{}',0),($1,$2,$6,$7,$5,'{}',0)`,
 		f.ws.ID, opSource.ID, strings.Repeat("e", 64), today, digest, strings.Repeat("f", 64), today.AddDate(0, 0, -31))
 	must(err)
 	retiredEndpoint, err := f.repo.CreateOperationsSource(ctx, f.ws.ID, f.owner.ID, store.OperationsSourceInput{
@@ -143,5 +144,107 @@ func TestSecurityOverviewBucketsDecisionAttemptsAndSecurityEventReceipts(t *test
 	if long.WindowDays != 30 || len(long.Trend) != 30 || long.Counts.SecurityOverviewPeriodCounts != wanted ||
 		long.Trend[0].Day != today.AddDate(0, 0, -29).Format(time.DateOnly) {
 		t.Fatalf("unexpected 30-day dashboard trend %v, counts %+v", long.Trend, long.Counts)
+	}
+}
+
+func TestSecurityOverviewCountsGatewayTerminalResultsOnce(t *testing.T) {
+	f := newIdentityHTTPFixture(t)
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := gatewayHTTPConfig()
+	_, err := f.repo.SaveGatewayConfig(ctx, f.ws.ID, f.owner.ID, 0, cfg)
+	must(err)
+	_, client, err := f.repo.CreateGatewayCredential(ctx, f.ws.ID, f.owner.ID, "app", "Fixture credential")
+	must(err)
+	control := strings.Repeat("overview-control", 3)
+	t.Setenv("SCARLET_GATEWAY_CONTROL_TOKENS", gatewayHTTPJSON(t, map[string]string{f.ws.Slug: control}))
+	sourceHash := sessionHash("overview-source-" + f.ws.Slug)
+	_, err = f.pool.Exec(ctx, `INSERT INTO plume.ai_security_runtime_sources(workspace_id,created_by,name,application_id,catalog_digest,token_hash) VALUES($1,$2,'Fixture','app',$3,$4)`, f.ws.ID, f.owner.ID, cfg.CatalogDigest, sourceHash)
+	must(err)
+	base := "/api/v1/workspaces/" + f.ws.Slug
+	check := func(allowed, denied, other int64) store.SecurityOverview {
+		t.Helper()
+		w := identityHTTPRequest(t, f.handler, "GET", base+"/security-overview?days=7", "", f.viewerCookie, "", 200)
+		var overview store.SecurityOverview
+		must(json.Unmarshal(w.Body.Bytes(), &overview))
+		c := overview.Counts
+		if c.Allowed != allowed || c.Denied != denied || c.OtherDecisions != other || c.Events != 0 || c.ActiveRuntimeSources != 0 {
+			t.Fatalf("security counts %+v; want %d/%d/%d and no source bound to a published catalog", c, allowed, denied, other)
+		}
+		return overview
+	}
+	id := func(n int) string { return fmt.Sprintf("%032x", n) }
+	result := func(event, attempt int, stage, decision, execution string) aisecurity.ResultEnvelope {
+		return aisecurity.ResultEnvelope{Version: 1, Result: aisecurity.Result{EventID: id(event), AttemptID: id(attempt), ObservedAt: time.Now().UTC(), Kind: "model", Stage: stage, Decision: decision, Code: "policy_evaluated", Execution: aisecurity.Execution{Attempted: execution != "not_attempted", Outcome: execution}}}
+	}
+	fromSource := func(r aisecurity.ResultEnvelope) {
+		t.Helper()
+		r.Binding, r.ReservationID = "", ""
+		_, err := f.repo.ReceiveSourceResult(ctx, sourceHash, r)
+		must(err)
+	}
+	send := func(r aisecurity.ResultEnvelope) {
+		t.Helper()
+		postGatewayResultFixture(t, f, control, gatewayHTTPJSON(t, r), 200)
+	}
+	reserve := func(request int) (string, string) {
+		t.Helper()
+		binding := fmt.Sprintf("%064x", request)
+		a, err := f.repo.AuthorizeGateway(ctx, store.GatewayAuthorizeInput{WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(client), ApplicationID: "app", PrincipalID: "principal", Kind: "model", RequestID: id(request), ModelID: "model", RequestDigest: binding, CatalogDigest: cfg.CatalogDigest, InputBytes: 2, MaxOutputTokens: 8})
+		must(err)
+		return a.ReservationID, binding
+	}
+	scan := aisecurity.ResultEnvelope{Version: 1, Result: aisecurity.Result{EventID: id(7), ObservedAt: time.Now().UTC(), Stage: "completed", Kind: "openapi_scan", Decision: "allow", Code: "processed", Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded"}}}
+	fromSource(scan)
+	send(scan)
+	check(0, 0, 0)
+
+	deny := result(10, 11, "decision", "deny", "not_attempted")
+	fromSource(deny)
+	check(0, 1, 0)
+	send(deny)
+	send(deny)
+	check(0, 1, 0)
+	// A second channel may have the same event but lack the optional attempt ID.
+	_, err = f.pool.Exec(ctx, `UPDATE plume.ai_security_runtime_events SET record=record-'attemptId' WHERE source_id=(SELECT id FROM plume.ai_security_runtime_sources WHERE token_hash=$1) AND event_id=$2`, sourceHash, deny.Result.EventID)
+	must(err)
+	check(0, 1, 0)
+	sameAttempt := result(12, 11, "decision", "deny", "not_attempted")
+	fromSource(sameAttempt)
+	check(0, 1, 0)
+
+	unknown := result(20, 21, "completed", "deny", "unknown")
+	unknown.ReservationID, unknown.Binding = reserve(25)
+	send(unknown)
+	yesterday := time.Now().UTC().Add(-24 * time.Hour)
+	_, err = f.pool.Exec(ctx, `UPDATE plume.structured_results SET received_at=$1 WHERE workspace_id=$2 AND source_id IS NULL AND event_id=$3`, yesterday, f.ws.ID, unknown.Result.EventID)
+	must(err)
+	check(0, 1, 1)
+	success := result(22, 21, "completed", "allow", "succeeded")
+	success.ReservationID, success.Binding = unknown.ReservationID, unknown.Binding
+	send(success)
+	send(success)
+	fromSource(result(24, 21, "decision", "allow", "not_attempted"))
+	v := check(1, 1, 0)
+	if v.Trend[len(v.Trend)-1].Allowed != 1 || v.Trend[len(v.Trend)-2].OtherDecisions != 0 {
+		t.Fatal("correction counted on two days")
+	}
+	blocked := result(30, 31, "completed", "deny", "blocked_output")
+	blocked.ReservationID, blocked.Binding = reserve(35)
+	send(blocked)
+	check(1, 2, 0)
+	fromSource(result(40, 41, "decision", "allow", "not_attempted"))
+	check(2, 2, 0)
+	// The operations dashboard and independent source coverage keep their own scope.
+	w := identityHTTPRequest(t, f.handler, "GET", base+"/operations/overview", "", f.viewerCookie, "", 200)
+	var op store.OperationsOverview
+	must(json.Unmarshal(w.Body.Bytes(), &op))
+	if op.Counts.Events != 0 {
+		t.Fatal("AI result incorrectly counted as an operations incident")
 	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"github.com/jackc/pgx/v5"
@@ -9,16 +10,19 @@ import (
 
 type AIArtifactEvidence struct {
 	aisecurity.ArtifactProvenance
-	MarkerMatches    int `json:"markerMatches"`
-	MarkerMismatches int `json:"markerMismatches"`
+	MarkerComparison string `json:"markerComparison,omitempty"`
+	MarkerMatches    int    `json:"markerMatches"`
+	MarkerMismatches int    `json:"markerMismatches"`
 }
 
 type AIArtifactInventory struct {
-	DraftRevision     int64                `json:"draftRevision"`
-	PublishedRevision int64                `json:"publishedRevision"`
-	Draft             []AIArtifactEvidence `json:"draft"`
-	Published         []AIArtifactEvidence `json:"published"`
-	EndpointTruncated bool                 `json:"endpointTruncated"`
+	DraftRevision       int64                           `json:"draftRevision"`
+	PublishedRevision   int64                           `json:"publishedRevision"`
+	Draft               []AIArtifactEvidence            `json:"draft"`
+	Published           []AIArtifactEvidence            `json:"published"`
+	DraftModelScans     []aisecurity.ModelScanAdmission `json:"draftModelScans,omitempty"`
+	PublishedModelScans []aisecurity.ModelScanAdmission `json:"publishedModelScans,omitempty"`
+	EndpointTruncated   bool                            `json:"endpointTruncated"`
 }
 
 func (s *Store) AISecurityArtifacts(ctx context.Context, ws, actor int64) (result AIArtifactInventory, err error) {
@@ -33,62 +37,45 @@ func (s *Store) AISecurityArtifacts(ctx context.Context, ws, actor int64) (resul
 		result.DraftRevision = draft.Revision
 		result.PublishedRevision = draft.PublishedRevision
 		result.Draft = artifactEvidence(draft.Configuration)
+		now := time.Now().UTC()
+		result.DraftModelScans = aisecurity.ModelScanAdmissions(draft.Configuration, now)
 		result.Published = []AIArtifactEvidence{}
 		if draft.PublishedRevision == 0 {
 			return nil
 		}
-		published, _, err := publishedAISecurityCatalog(ctx, tx, ws)
+		published, digest, err := publishedAISecurityCatalog(ctx, tx, ws)
 		if err != nil {
 			return err
 		}
 		result.Published = artifactEvidence(published)
+		result.PublishedModelScans = aisecurity.ModelScanAdmissions(published, now)
+		if err := compareEndpointSkillBaselines(ctx, tx, ws, published, digest, now, &result); err != nil {
+			return err
+		}
+		if aisecurity.ConfigDigest(draft.Configuration) == digest {
+			// Identical catalogs have the same ordered provenance records.
+			for i := range result.Draft {
+				result.Draft[i].MarkerMatches = result.Published[i].MarkerMatches
+				result.Draft[i].MarkerMismatches = result.Published[i].MarkerMismatches
+				result.Draft[i].MarkerComparison = result.Published[i].MarkerComparison
+			}
+		}
 		return nil
 	})
-	if err != nil {
-		return result, storeError(err)
-	}
-	bySkill := map[string][]*AIArtifactEvidence{}
-	for _, records := range [][]AIArtifactEvidence{result.Draft, result.Published} {
-		for i := range records {
-			record := &records[i]
-			if record.Kind == "skill" {
-				bySkill[record.AssetID] = append(bySkill[record.AssetID], record)
-			}
-		}
-	}
-	if len(bySkill) == 0 {
-		return result, nil
-	}
-	endpoints, err := s.EndpointAIInventory(ctx, ws, actor)
-	if err != nil {
-		return result, err
-	}
-	result.EndpointTruncated = endpoints.HasMore
-	for _, endpoint := range endpoints.Items {
-		if !endpoint.Fresh || !endpoint.SourceActive {
-			continue
-		}
-		for _, skill := range endpoint.Skills {
-			if skill.MarkerDigest == "" {
-				continue
-			}
-			for _, record := range bySkill[skill.Runtime+":"+skill.Name] {
-				if skill.MarkerDigest == record.ExpectedDigest {
-					record.MarkerMatches++
-				} else {
-					record.MarkerMismatches++
-				}
-			}
-		}
-	}
-	return result, nil
+	return result, storeError(err)
 }
 
 func artifactEvidence(config aisecurity.Config) []AIArtifactEvidence {
 	results := aisecurity.ArtifactProvenanceResults(config)
 	out := make([]AIArtifactEvidence, 0, len(results))
 	for _, result := range results {
-		out = append(out, AIArtifactEvidence{ArtifactProvenance: result})
+		record := AIArtifactEvidence{ArtifactProvenance: result}
+		if result.Kind == "skill" {
+			// The device fingerprint and the signed package digest are in
+			// different key spaces. Comparing them cannot identify a package.
+			record.MarkerComparison = "unverified"
+		}
+		out = append(out, record)
 	}
 	return out
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,10 +258,12 @@ func TestControllerLiveDiscoveryAndScopedHeartbeat(t *testing.T) {
 				WorkspaceSlug, ID, Status string
 				Failures                  int
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.WorkspaceSlug != "workspace" || body.ID != "node-1" || body.Status != "healthy" || body.Failures != 0 {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.WorkspaceSlug != "workspace" || !digest.MatchString(body.ID) || body.Status != "healthy" || body.Failures != 0 {
 				t.Error("incorrect scoped heartbeat", body)
 			}
 			heartbeats.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Scarlet-Receipt-For", r.Header.Get("X-Scarlet-Receipt-Nonce")+"."+body.ID)
 			io.WriteString(w, `{"accepted":true}`)
 		default:
 			http.Error(w, "bad operation", 404)
@@ -304,26 +307,32 @@ func TestGatewayControllerTerminalSettlementAndReplayIsolation(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&in) != nil {
 				t.Fatal("bad fact")
 			}
-			fmt.Fprintf(w, `{"configRevision":1,"reservationId":"reservation-1","applicationId":"app","principalId":"alice","modelId":"enterprise","providerId":"provider-1","provider":"openai","upstreamModel":"enterprise","endpointRef":"env:SCARLET_GATEWAY_ENDPOINT","secretRef":"env:SCARLET_GATEWAY_PROVIDER_KEY","region":"CN","responseFormat":"openai_chat","requestId":%q,"requestDigest":%q,"catalogDigest":%q,"kind":"model","replayed":%t}`, in.RequestID, in.RequestDigest, in.CatalogDigest, replay.Load())
-		case "/api/v1/internal/ai-gateway/settle":
-			settled.Add(1)
-			io.WriteString(w, `{"ok":true}`)
-		case "/api/v1/internal/ai-gateway/events":
-			io.WriteString(w, `{"ok":true}`)
+			fmt.Fprintf(w, `{"configRevision":1,"reservationId":"00000000000000000000000000000001","applicationId":"app","principalId":"alice","modelId":"enterprise","providerId":"provider-1","provider":"openai","upstreamModel":"enterprise","endpointRef":"env:SCARLET_GATEWAY_ENDPOINT","secretRef":"env:SCARLET_GATEWAY_PROVIDER_KEY","region":"CN","responseFormat":"openai_chat","requestId":%q,"requestDigest":%q,"catalogDigest":%q,"kind":"model","replayed":%t}`, in.RequestID, in.RequestDigest, in.CatalogDigest, replay.Load())
+		case "/api/v1/internal/ai-gateway/results":
+			var report ResultEnvelope
+			if json.NewDecoder(r.Body).Decode(&report) != nil || !report.Result.Valid() {
+				t.Error("invalid projected result")
+			}
+			if report.ReservationID != "" {
+				settled.Add(1)
+			}
+			w.Header().Set("X-Scarlet-Receipt-For", r.Header.Get("X-Scarlet-Receipt-Nonce")+"."+report.Result.EventID)
+			io.WriteString(w, `{"id":1,"replayed":false}`)
 		default:
 			http.Error(w, "bad path", 404)
 		}
 	}))
 	defer server.Close()
-	client, err := NewGatewayController(GatewayControllerOptions{URL: server.URL, Token: strings.Repeat("x", 32), WorkspaceSlug: "workspace", Profile: profile, Catalog: func(context.Context) (Config, error) { return c, nil }, AllowLoopback: true})
+	client, err := NewGatewayController(GatewayControllerOptions{ResultJournal: filepath.Join(t.TempDir(), "journal"), URL: server.URL, Token: strings.Repeat("x", 32), WorkspaceSlug: "workspace", Profile: profile, Catalog: func(context.Context) (Config, error) { return c, nil }, AllowLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { client.Close() })
 	r := testRequest("model")
 	r.ModelID = "enterprise"
 	r.Input = `{"prompt":"safe"}`
 	d := Evaluate(c, r, r.IssuedAt.Add(1))
-	fact := GatewayAuthorization{Identity: Identity{"app", "alice"}, Kind: "model", RequestID: r.RequestID, ModelID: r.ModelID, RequestDigest: RequestDigest(r), CatalogDigest: ConfigDigest(c)}
+	fact := GatewayAuthorization{Identity: Identity{"app", "alice"}, TokenHash: tokenHash(aliceToken), Kind: "model", RequestID: r.RequestID, ModelID: r.ModelID, RequestDigest: RequestDigest(r), CatalogDigest: ConfigDigest(c)}
 	ctx := context.WithValue(context.Background(), gatewayCallIDKey{}, "call-1")
 	if err := client.BeforeExecute(ctx, fact); err != nil {
 		t.Fatal(err)
@@ -343,11 +352,14 @@ func TestGatewayControllerTerminalSettlementAndReplayIsolation(t *testing.T) {
 	}
 	denied := d
 	denied.Outcome = "deny"
-	if err := client.Audit(newCtx, AuditRecord{Stage: "decision", Decision: denied}); err != nil || settled.Load() != 0 {
+	if err := client.Audit(newCtx, AuditRecord{EventID: strings.Repeat("1", 32), ObservedAt: r.IssuedAt, Stage: "decision", Decision: denied, Execution: Execution{Outcome: "not_attempted"}}); err != nil || settled.Load() != 0 {
 		t.Fatal("new replay denial settled old reservation", err)
 	}
-	if err := client.Audit(ctx, AuditRecord{Stage: "completed", Decision: d, Execution: Execution{Attempted: true, Outcome: "unknown"}}); err != nil || settled.Load() != 1 {
+	if err := client.Audit(ctx, AuditRecord{EventID: strings.Repeat("2", 32), ObservedAt: r.IssuedAt, Stage: "completed", Decision: d, Execution: Execution{Attempted: true, Outcome: "unknown"}}); err != nil || settled.Load() != 1 {
 		t.Fatal(err, settled.Load())
+	}
+	if client.pending.size() != 0 || len(client.resultSlots) != 0 {
+		t.Fatal("confirmed or replayed call left pending reservations")
 	}
 }
 

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,8 +55,19 @@ type OverviewCounts struct {
 	PendingClassification int64 `json:"pendingClassification"`
 }
 
-const assetColumns = "id, name, system, owner_team, COALESCE(source_provider, ''), COALESCE(source, ''), COALESCE(source_ref, ''), " +
-	"category, business_level, statutory_category, classification_basis, description, created_at"
+// Public result views of collector-owned assets retain their numeric source
+// binding. Manually managed assets continue to use their configured names.
+const eventAssetNameSQL = `CASE WHEN a.source_provider='security-events' THEN '安全信号 · 来源 #' || a.source_ref ELSE a.name END`
+
+const resultAssetName = `CASE WHEN source_provider='security-events' THEN '安全信号 · 来源 #' || source_ref ELSE name END`
+const resultAssetSource = `CASE WHEN source_provider='security-events' THEN '来源 #' || source_ref ELSE COALESCE(source,'') END`
+
+const assetColumns = "id, " + resultAssetName + ", system, owner_team, COALESCE(source_provider,''), " + resultAssetSource + ", COALESCE(source_ref,''), " +
+	`category, business_level, statutory_category,
+    CASE WHEN classification_basis='' THEN ''
+         WHEN classification_origin='automatic' THEN '依据源内格式统计自动分类'
+         WHEN classification_basis='人工确认分类分级' THEN classification_basis
+         ELSE '已登记分类依据' END, '' AS description, created_at`
 const importColumns = "id, provider, source, batch_id, created_count, existing_count, created_at"
 
 func scanAsset(row pgx.Row, extra ...any) (Asset, error) {
@@ -140,8 +153,11 @@ func (s *Store) ListRecentAssets(ctx context.Context, workspaceID int64, limit i
 }
 
 func (s *Store) CreateAsset(ctx context.Context, workspaceID int64, name, system, ownerTeam string) (Asset, error) {
+	if dataformat.SensitiveLabel(name, system, ownerTeam) {
+		return Asset{}, ErrInvalid
+	}
 	return scanAsset(s.pool.QueryRow(ctx, `
-		INSERT INTO plume.assets (workspace_id, name, system, owner_team)
+        INSERT INTO plume.assets (workspace_id, name, system, owner_team)
 		VALUES ($1, $2, $3, $4) RETURNING `+assetColumns, workspaceID, name, system, ownerTeam))
 }
 
@@ -169,6 +185,14 @@ func (s *Store) ImportAssets(
 	ctx context.Context, workspaceID, userID int64, provider, source, batchID, digest string, assets []CollectedAsset,
 ) (ImportRun, error) {
 	var run ImportRun
+	if !collector.ValidCatalogAlias("source", source) {
+		return run, ErrInvalid
+	}
+	for _, a := range assets {
+		if !collector.ValidCatalogAlias("asset", a.SourceRef) || a.Name != a.SourceRef {
+			return run, ErrInvalid
+		}
+	}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var member bool
 		if err := tx.QueryRow(ctx, `

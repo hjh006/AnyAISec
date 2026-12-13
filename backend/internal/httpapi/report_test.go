@@ -182,8 +182,8 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 		t.Helper()
 		input := governanceops.Input{
 			Kind: "rights_request", Title: title, Owner: "privacy", ActivityID: target.ID,
-			Applicability: "applicable", ApplicabilityReason: "按处理活动核对请求",
-			Details: governanceops.Details{RequestType: "copy", SubjectRef: strings.Repeat("a", 64), ReceivedAt: &now, IdentityStatus: "pending"},
+			Applicability: "applicable", ApplicabilityReason: "scope_verified",
+			Details: governanceops.Details{RequestType: "copy", SubjectRef: "ref:" + strings.Repeat("a", 32), ReceivedAt: &now, IdentityStatus: "pending"},
 		}
 		if linked {
 			input.CheckIDs = []int64{verified.ID}
@@ -196,9 +196,9 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 		}
 		return record
 	}
-	governance := saveGovernance(workspace, owner, activity, "本活动办理 <测试>", true)
-	saveGovernance(workspace, owner, neighborActivity, "同资产其他办理", false)
-	saveGovernance(foreignWorkspace, foreign, otherActivity, "其他工作区办理", false)
+	governance := saveGovernance(workspace, owner, activity, "ref:"+strings.Repeat("1", 32), true)
+	saveGovernance(workspace, owner, neighborActivity, "ref:"+strings.Repeat("2", 32), false)
+	saveGovernance(foreignWorkspace, foreign, otherActivity, "ref:"+strings.Repeat("3", 32), false)
 
 	token, err := sessionToken()
 	if err != nil {
@@ -240,8 +240,8 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 	}
 	item := report.Checks[0]
 	if item.Check.ID != verified.ID || item.Check.Template == nil || item.Check.Template.Version != 1 ||
-		item.Check.Template.Item.AcceptanceCriteria != "权限与约定一致" || len(item.Evidence) != 3 ||
-		item.LatestReview == nil || item.LatestReview.Actor != reviewerName || item.LatestReview.Note != "独立复核通过" {
+		item.Check.Template.Item.AcceptanceCriteria != "" || len(item.Evidence) != 3 ||
+		item.LatestReview == nil || item.LatestReview.Actor != "" || item.LatestReview.Note != "" || item.LatestReview.Action != "verified" {
 		t.Fatalf("report lost pinned template, evidence or review: %+v", item)
 	}
 
@@ -252,7 +252,7 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(scopedJSON.Header().Get("Content-Disposition"), ".json\"") ||
-		scoped.Scope.Activity == nil || scoped.Scope.Activity.Recipient != "测试接收方" || scoped.Counts.Total != 1 {
+		scoped.Scope.Activity == nil || scoped.Scope.Activity.Recipient != "" || scoped.Scope.Activity.ID != activity.ID || scoped.Counts.Total != 1 {
 		t.Fatalf("unexpected scoped export: %+v", scoped)
 	}
 	refs := scoped.GovernanceReferences
@@ -260,7 +260,7 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 		t.Fatalf("unexpected governance references: %+v", refs)
 	}
 	ref := refs.Items[0]
-	if ref.ID != governance.ID || ref.Kind != "rights_request" || ref.Title != "本活动办理 <测试>" || ref.Status != "draft" ||
+	if ref.ID != governance.ID || ref.Kind != "rights_request" || ref.Title != "" || ref.Status != "draft" ||
 		ref.Revision != governance.Revision || ref.EvidenceRefs != 1 || ref.ReceiptRefs != 1 {
 		t.Fatalf("unexpected governance reference: %+v", ref)
 	}
@@ -268,11 +268,11 @@ func TestPostgreSQLComplianceReport(t *testing.T) {
 	if !strings.HasSuffix(html.Header().Get("Content-Disposition"), ".html\"") ||
 		!strings.HasPrefix(html.Header().Get("Content-Type"), "text/html") ||
 		!strings.Contains(html.Header().Get("Content-Security-Policy"), "default-src 'none'") ||
-		!strings.Contains(html.Body.String(), "&lt;script&gt;") ||
+		strings.Contains(html.Body.String(), "&lt;script&gt;") ||
 		strings.Contains(html.Body.String(), "<script>") ||
-		!strings.Contains(html.Body.String(), "共享模板初版") ||
+		strings.Contains(html.Body.String(), "共享模板初版") ||
 		strings.Contains(html.Body.String(), "后续模板版本") ||
-		!strings.Contains(html.Body.String(), "本活动办理 &lt;测试&gt;") ||
+		strings.Contains(html.Body.String(), "本活动办理 &lt;测试&gt;") ||
 		strings.Contains(html.Body.String(), "同资产其他办理") || strings.Contains(html.Body.String(), "其他工作区办理") {
 		t.Fatal("HTML export did not preserve safe rendering or pinned version")
 	}

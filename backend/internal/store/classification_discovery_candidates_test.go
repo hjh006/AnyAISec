@@ -70,7 +70,7 @@ func TestDiscoveredClassificationCandidatesAndFreshness(t *testing.T) {
 		if status == "error" {
 			input.ErrorCode = "collection_failed"
 		}
-		result, err := repo.SubmitDiscovery(ctx, token, input)
+		result, err := repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, input))
 		must(err)
 		return result
 	}
@@ -94,10 +94,10 @@ func TestDiscoveredClassificationCandidatesAndFreshness(t *testing.T) {
 	must(err)
 	var emailAsset, projectAsset int64
 	for _, entry := range fieldEntries {
-		if entry.Field == "contact_00_email" {
+		if entry.Field == store.CatalogFixtureRef("field", "mysql", "inventory", "inventory", "customers", "contact_00_email") {
 			emailAsset = entry.AssetID
 		}
-		if entry.Field == "project_code" {
+		if entry.Field == store.CatalogFixtureRef("field", "mysql", "inventory", "inventory", "customers", "project_code") {
 			projectAsset = entry.AssetID
 		}
 	}

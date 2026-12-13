@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jackc/pgx/v5"
+	"strings"
 	"time"
 )
 
@@ -37,14 +38,6 @@ func taskLeaseProposal(ctx context.Context, tx pgx.Tx, ws int64, task string, id
 	}
 	return
 }
-func taskLeaseProposalByOperation(ctx context.Context, tx pgx.Tx, ws int64, task, operation string, actor int64) (TaskLeaseProposal, error) {
-	var id int64
-	e := tx.QueryRow(ctx, `SELECT id FROM plume.ai_gateway_task_lease_proposals WHERE workspace_id=$1 AND task_id=$2 AND operation_id=$3`, ws, task, operation).Scan(&id)
-	if e != nil {
-		return TaskLeaseProposal{}, storeError(e)
-	}
-	return taskLeaseProposal(ctx, tx, ws, task, id, actor, "")
-}
 
 const taskLeaseChangeColumns = `id,operation_id,mode,task_id,changed_task_ids,actor_id,actor_credential_id,proposal_id,reason,before_digest,after_digest,changes,created_at`
 
@@ -59,27 +52,44 @@ func scanTaskLeaseChange(row pgx.Row) (c TaskLeaseChange, err error) {
 	}
 	return
 }
-func taskLeaseChangeByOperation(ctx context.Context, tx pgx.Tx, ws int64, task, operation string) (c TaskLeaseChange, intent string, err error) {
-	c, err = scanTaskLeaseChange(tx.QueryRow(ctx, `SELECT `+taskLeaseChangeColumns+` FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND task_id=$2 AND operation_id=$3`, ws, task, operation))
+func taskLeaseChangeByOperation(ctx context.Context, tx pgx.Tx, key flowResultKey, ws int64, task, operation string) (c TaskLeaseChange, intent string, err error) {
+	if strings.HasPrefix(operation, "~") {
+		id, e := leaseResultID(key, "change", task, operation)
+		if e != nil {
+			return c, "", e
+		}
+		c, err = scanTaskLeaseChange(tx.QueryRow(ctx, `SELECT `+taskLeaseChangeColumns+` FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND task_id=$2 AND id=$3`, ws, task, id))
+	} else {
+		c, err = scanTaskLeaseChange(tx.QueryRow(ctx, `SELECT `+taskLeaseChangeColumns+` FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND operation_id=ANY($2::text[])`, ws, []string{key.ref("lease-operation", operation), operation}))
+	}
 	if err != nil {
 		return
+	}
+	if c.TaskID != task {
+		return c, "", ErrConflict
 	}
 	err = tx.QueryRow(ctx, `SELECT intent_digest FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND id=$2`, ws, c.ID).Scan(&intent)
 	return
 }
 func (s *Store) GatewayTaskLeaseProposal(ctx context.Context, ws, actor int64, task string, id int64, operation string) (out TaskLeaseProposal, err error) {
-	if !gatewayRuntimeID.MatchString(task) || (id < 1 && !gatewayRuntimeID.MatchString(operation)) {
+	if !gatewayRuntimeID.MatchString(task) || (id < 1 && !gatewayRuntimeID.MatchString(operation) && !(strings.HasPrefix(operation, "~") && len(operation) <= 80)) {
 		return out, ErrInvalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		var e error
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		if id > 0 {
 			out, e = taskLeaseProposal(ctx, tx, ws, task, id, actor, "")
 		} else {
-			out, e = taskLeaseProposalByOperation(ctx, tx, ws, task, operation, actor)
+			out, e = lookupLeaseProposal(ctx, tx, key, ws, actor, task, operation, false)
+		}
+		if e == nil {
+			out = publicLeaseProposal(key, out)
 		}
 		return e
 	})
@@ -104,6 +114,10 @@ func (s *Store) GatewayTaskLeaseProposals(ctx context.Context, ws, actor int64, 
 		if _, e = gatewayTask(ctx, tx, ws, task); e != nil {
 			return e
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		rows, e := tx.Query(ctx, `SELECT `+taskLeaseProposalColumns+` FROM plume.ai_gateway_task_lease_proposals WHERE workspace_id=$1 AND task_id=$2 AND ($3::bigint=0 OR id<$3) ORDER BY id DESC LIMIT $4`, ws, task, before, limit+1)
 		if e != nil {
 			return e
@@ -119,7 +133,7 @@ func (s *Store) GatewayTaskLeaseProposals(ctx context.Context, ws, actor int64, 
 				break
 			}
 			p.CanReview = (role == "owner" || role == "reviewer") && p.ProposedBy != actor && p.Status == "proposed" && p.ExpiresAt.After(time.Now())
-			out.Items = append(out.Items, p)
+			out.Items = append(out.Items, publicLeaseProposal(key, p))
 		}
 		return rows.Err()
 	})
@@ -151,6 +165,10 @@ func (s *Store) GatewayTaskLeaseHistory(ctx context.Context, ws, actor int64, ta
 		for _, t := range chain {
 			path = append(path, t.ID)
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		rows, e := tx.Query(ctx, `SELECT `+taskLeaseChangeColumns+` FROM plume.ai_gateway_task_lease_changes WHERE workspace_id=$1 AND changed_task_ids && $2 AND ($3::bigint=0 OR id<$3) ORDER BY id DESC LIMIT $4`, ws, path, before, limit+1)
 		if e != nil {
 			return e
@@ -165,7 +183,7 @@ func (s *Store) GatewayTaskLeaseHistory(ctx context.Context, ws, actor int64, ta
 				out.HasMore = true
 				break
 			}
-			out.Items = append(out.Items, p)
+			out.Items = append(out.Items, publicLeaseChange(key, p))
 		}
 		return rows.Err()
 	})
@@ -238,10 +256,10 @@ func taskLeaseHistoricalCompletion(ctx context.Context, tx pgx.Tx, ws int64, cha
 
 func taskLeasePendingPreviousEpoch(ctx context.Context, tx pgx.Tx, ws int64, chain []GatewayTask, exceptStep string) error {
 	for _, t := range chain {
-		var step string
-		e := tx.QueryRow(ctx, `WITH RECURSIVE affected(id) AS (SELECT id FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id=$2 UNION SELECT q.id FROM plume.ai_gateway_tasks q JOIN affected a ON q.parent_task_id=a.id WHERE q.workspace_id=$1) SELECT s.step_id FROM plume.ai_gateway_task_steps s JOIN affected a ON s.task_id=a.id WHERE s.workspace_id=$1 AND s.status='admitted' AND s.step_id<>$3 AND (s.lease_chain_digest IS NULL OR s.lease_snapshot IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(s.lease_snapshot) x WHERE x->>'taskId'=$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements(s.lease_snapshot) x WHERE x->>'taskId'=$2 AND (x->>'leaseRevision')::bigint<>$4)) ORDER BY s.id LIMIT 1`, ws, t.ID, exceptStep, t.ExecutionLease.Revision).Scan(&step)
+		var step int64
+		e := tx.QueryRow(ctx, `WITH RECURSIVE affected(id) AS (SELECT id FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id=$2 UNION SELECT q.id FROM plume.ai_gateway_tasks q JOIN affected a ON q.parent_task_id=a.id WHERE q.workspace_id=$1) SELECT s.id FROM plume.ai_gateway_task_steps s JOIN affected a ON s.task_id=a.id WHERE s.workspace_id=$1 AND s.status='admitted' AND s.step_id<>$3 AND (s.lease_chain_digest IS NULL OR s.lease_snapshot IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(s.lease_snapshot) x WHERE x->>'taskId'=$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements(s.lease_snapshot) x WHERE x->>'taskId'=$2 AND (x->>'leaseRevision')::bigint<>$4)) ORDER BY s.id LIMIT 1`, ws, t.ID, exceptStep, t.ExecutionLease.Revision).Scan(&step)
 		if e == nil {
-			return leaseError("terminal_evidence_required", "旧epoch步骤尚未完成；请用新有效凭据提交原始终态回执及来源，费用未知须先核对。", ErrConflict, TaskLeaseIssue{TaskID: t.ID, StepID: step, Code: "terminal_evidence_required", State: "blocked", Message: "保留原步骤和预算；不会把未知执行伪造为成功。"})
+			return leaseError("terminal_evidence_required", "旧epoch步骤尚未完成；请用新有效凭据提交原始终态回执及来源，费用未知须先核对。", ErrConflict, TaskLeaseIssue{TaskID: t.ID, Code: "terminal_evidence_required", State: "blocked", Message: "保留原步骤和预算；不会把未知执行伪造为成功。"})
 		}
 		if !errors.Is(e, pgx.ErrNoRows) {
 			return e

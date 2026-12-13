@@ -20,28 +20,33 @@ var (
 )
 
 type Observation struct {
-	TransportHop       string             `json:"transportHop,omitempty"`
-	ClientIP           string             `json:"clientIp,omitempty"`
-	Transport          string             `json:"transport,omitempty"`
-	Context            *RuntimeContext    `json:"context,omitempty"`
-	ValueFingerprints  []ValueFingerprint `json:"valueFingerprints,omitempty"`
-	Method             string             `json:"method"`
-	Route              string             `json:"route"`
-	Status             int                `json:"status"`
-	ObservedAt         time.Time          `json:"observedAt"`
-	DatabaseSystems    []string           `json:"databaseSystems,omitempty"`
-	TraceRef           string             `json:"traceRef,omitempty"`
-	SpanRef            string             `json:"spanRef,omitempty"`
-	ParentSpanRef      string             `json:"parentSpanRef,omitempty"`
-	ServiceCalls       []ServiceCall      `json:"serviceCalls,omitempty"`
-	SubjectRef         string             `json:"subjectRef,omitempty"`
-	DatabaseTargets    []DatabaseTarget   `json:"databaseTargets,omitempty"`
-	DataFields         []DataField        `json:"dataFields,omitempty"`
-	CaptureWarnings    []string           `json:"captureWarnings,omitempty"`
-	AuthState          string             `json:"authState,omitempty"`
-	AuthRequired       *bool              `json:"authRequired,omitempty"`
-	SecuritySignals    []SecuritySignal   `json:"securitySignals,omitempty"`
-	InspectedLocations []string           `json:"inspectedLocations,omitempty"`
+	// GatewayRouteVerified identifies the typed route reference admitted by the gateway results receiver.
+	GatewayKeyRef           string             `json:"-"`
+	GatewayContractRouteRef string             `json:"-"`
+	GatewayRouteVerified    bool               `json:"-"`
+	GatewayEventID          string             `json:"-"`
+	TransportHop            string             `json:"transportHop,omitempty"`
+	ClientIP                string             `json:"clientIp,omitempty"`
+	Transport               string             `json:"transport,omitempty"`
+	Context                 *RuntimeContext    `json:"context,omitempty"`
+	ValueFingerprints       []ValueFingerprint `json:"valueFingerprints,omitempty"`
+	Method                  string             `json:"method"`
+	Route                   string             `json:"route"`
+	Status                  int                `json:"status"`
+	ObservedAt              time.Time          `json:"observedAt"`
+	DatabaseSystems         []string           `json:"databaseSystems,omitempty"`
+	TraceRef                string             `json:"traceRef,omitempty"`
+	SpanRef                 string             `json:"spanRef,omitempty"`
+	ParentSpanRef           string             `json:"parentSpanRef,omitempty"`
+	ServiceCalls            []ServiceCall      `json:"serviceCalls,omitempty"`
+	SubjectRef              string             `json:"subjectRef,omitempty"`
+	DatabaseTargets         []DatabaseTarget   `json:"databaseTargets,omitempty"`
+	DataFields              []DataField        `json:"dataFields,omitempty"`
+	CaptureWarnings         []string           `json:"captureWarnings,omitempty"`
+	AuthState               string             `json:"authState,omitempty"`
+	AuthRequired            *bool              `json:"authRequired,omitempty"`
+	SecuritySignals         []SecuritySignal   `json:"securitySignals,omitempty"`
+	InspectedLocations      []string           `json:"inspectedLocations,omitempty"`
 }
 
 // SecuritySignal is a bounded source-side pattern observation, not proof of a vulnerability.
@@ -60,12 +65,14 @@ type ServiceCall struct {
 }
 
 type DatabaseTarget struct {
-	System    string `json:"system"`
-	Source    string `json:"source"`
-	Database  string `json:"database"`
-	Schema    string `json:"schema"`
-	Table     string `json:"table"`
-	Operation string `json:"operation"`
+	CatalogSourceID int64  `json:"catalogSourceId,omitempty"`
+	CatalogRevision int64  `json:"catalogRevision,omitempty"`
+	System          string `json:"system"`
+	Source          string `json:"source"`
+	Database        string `json:"database"`
+	Schema          string `json:"schema"`
+	Table           string `json:"table"`
+	Operation       string `json:"operation"`
 }
 
 type DataField struct {

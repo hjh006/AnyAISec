@@ -20,9 +20,12 @@ func (s *server) dataFlowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/investigation", s.workspace(false, s.investigateDataFlows))
 }
 
-func dataFlowQuery(r *http.Request) store.DataFlowFilter {
-	q := r.URL.Query()
-	return store.DataFlowFilter{Service: strings.TrimSpace(q.Get("service")), Category: strings.TrimSpace(q.Get("category")), SubjectRef: strings.TrimSpace(q.Get("subjectRef")), TraceRef: strings.TrimSpace(q.Get("traceRef")), Focus: strings.TrimSpace(q.Get("focus"))}
+func dataFlowQuery(r *http.Request) (store.DataFlowFilter, error) {
+	q, err := exactQuery(r, "service", "category", "subjectRef", "traceRef", "focus")
+	if err != nil {
+		return store.DataFlowFilter{}, err
+	}
+	return store.DataFlowFilter{Service: strings.TrimSpace(q.Get("service")), Category: strings.TrimSpace(q.Get("category")), SubjectRef: strings.TrimSpace(q.Get("subjectRef")), TraceRef: strings.TrimSpace(q.Get("traceRef")), Focus: strings.TrimSpace(q.Get("focus"))}, nil
 }
 
 func dataFlowFailure(w http.ResponseWriter, err error) {
@@ -40,7 +43,12 @@ func dataFlowFailure(w http.ResponseWriter, err error) {
 
 func (s *server) dataFlowGraph(export bool) workspaceAction {
 	return func(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
-		graph, err := s.store.DataFlows(r.Context(), workspace.ID, user.ID, dataFlowQuery(r))
+		filter, err := dataFlowQuery(r)
+		if err != nil {
+			dataFlowFailure(w, err)
+			return
+		}
+		graph, err := s.store.DataFlows(r.Context(), workspace.ID, user.ID, filter)
 		if err != nil {
 			dataFlowFailure(w, err)
 			return
@@ -95,15 +103,10 @@ func (s *server) dataFlowSnapshot(w http.ResponseWriter, r *http.Request, user s
 }
 
 func (s *server) compareDataFlows(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
-	from, ok := optionalQueryID(w, r, "from")
-	if !ok {
-		return
-	}
-	to, ok := optionalQueryID(w, r, "to")
-	if !ok {
-		return
-	}
-	if from == 0 || to == 0 {
+	q, err := exactQuery(r, "from", "to")
+	from, fromErr := positiveID(q.Get("from"))
+	to, toErr := positiveID(q.Get("to"))
+	if err != nil || fromErr != nil || toErr != nil {
 		fail(w, http.StatusBadRequest, "请选择两个数据流快照进行比较。")
 		return
 	}
@@ -116,7 +119,12 @@ func (s *server) compareDataFlows(w http.ResponseWriter, r *http.Request, user s
 }
 
 func (s *server) investigateDataFlows(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
-	result, err := s.store.InvestigateDataFlows(r.Context(), workspace.ID, user.ID, dataFlowQuery(r))
+	filter, err := dataFlowQuery(r)
+	if err != nil {
+		dataFlowFailure(w, err)
+		return
+	}
+	result, err := s.store.InvestigateDataFlows(r.Context(), workspace.ID, user.ID, filter)
 	if err != nil {
 		dataFlowFailure(w, err)
 		return

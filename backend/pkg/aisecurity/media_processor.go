@@ -24,13 +24,15 @@ import (
 )
 
 type CommandMediaOptions struct{ Tesseract, Whisper, WhisperModel, WhisperModelSHA256, Languages string }
-type mediaOutputLimit struct{ bytes.Buffer }
+type mediaOutputLimit struct{ buf bytes.Buffer }
+
+func (b *mediaOutputLimit) Bytes() []byte { return b.buf.Bytes() }
 
 func (b *mediaOutputLimit) Write(raw []byte) (int, error) {
-	if b.Len()+len(raw) > 2<<20 {
+	if b.buf.Len()+len(raw) > 2<<20 {
 		return 0, errors.New("inspection output budget")
 	}
-	return b.Buffer.Write(raw)
+	return b.buf.Write(raw)
 }
 
 func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
@@ -70,24 +72,13 @@ func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
 			return r, e
 		}
 		defer os.RemoveAll(dir)
-		ext := ".png"
-		if a.MIMEType == "image/jpeg" {
-			ext = ".jpg"
-		}
-		if a.MIMEType == "audio/wav" {
-			ext = ".wav"
-		}
-		path := filepath.Join(dir, "input"+ext)
-		if e = os.WriteFile(path, a.Data, 0600); e != nil {
-			return r, e
-		}
 		var command *exec.Cmd
 		var stdout mediaOutputLimit
 		if strings.HasPrefix(a.MIMEType, "image/") {
 			if o.Tesseract == "" {
 				return r, errors.New("OCR unavailable")
 			}
-			command = exec.CommandContext(ctx, o.Tesseract, path, "stdout", "-l", o.Languages, "--psm", "6", "tsv")
+			command = exec.CommandContext(ctx, o.Tesseract, "stdin", "stdout", "-l", o.Languages, "--psm", "6", "tsv")
 		} else if a.MIMEType == "audio/wav" {
 			if o.Whisper == "" {
 				return r, errors.New("ASR unavailable")
@@ -95,14 +86,27 @@ func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
 			if e := verifyWhisperModel(o); e != nil {
 				return r, e
 			}
-			command = exec.CommandContext(ctx, o.Whisper, "-m", o.WhisperModel, "-f", path, "-ojf", "-of", filepath.Join(dir, "transcript"), "-np", "-nt", "-ng", "-t", "2", "-l", "auto")
+			// whisper-cli appends ".json" to its output prefix. This path
+			// points at the inherited pipe, never a regular transcript file.
+			if e := os.Symlink("/dev/fd/3", filepath.Join(dir, "transcript.json")); e != nil {
+				return r, errors.New("memory-only speech transport unavailable")
+			}
+			command = exec.CommandContext(ctx, o.Whisper, "-m", o.WhisperModel, "-f", "-", "-ojf", "-of", filepath.Join(dir, "transcript"), "-np", "-nt", "-ng", "-t", "2", "-l", "auto")
 		} else {
 			return r, errors.New("unsupported media inspection")
 		}
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "OMP_THREAD_LIMIT=2", "LC_ALL=C"}
+		command.Stdin = bytes.NewReader(a.Data)
+		command.Dir = dir
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "OMP_THREAD_LIMIT=2", "LC_ALL=C"}
 		command.Stdout = &stdout
 		command.Stderr = io.Discard
-		if e = command.Run(); e != nil {
+		if a.MIMEType == "audio/wav" {
+			command.Stdout = io.Discard
+			e = readSpeechPipe(ctx, command, &stdout)
+		} else {
+			e = command.Run()
+		}
+		if e != nil {
 			return r, errors.New("media recognition failed or timed out")
 		}
 		if strings.HasPrefix(a.MIMEType, "image/") {
@@ -142,15 +146,6 @@ func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
 				r.Confidence = minimum
 			}
 		} else {
-			file, e := os.Open(filepath.Join(dir, "transcript.json"))
-			if e != nil {
-				return r, errors.New("speech result unavailable")
-			}
-			raw, e := io.ReadAll(io.LimitReader(file, (2<<20)+1))
-			_ = file.Close()
-			if e != nil || len(raw) > 2<<20 {
-				return r, errors.New("speech result incomplete")
-			}
 			var result struct {
 				Transcription []struct {
 					Text   string `json:"text"`
@@ -160,7 +155,7 @@ func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
 					} `json:"tokens"`
 				} `json:"transcription"`
 			}
-			if json.Unmarshal(raw, &result) != nil {
+			if json.Unmarshal(stdout.Bytes(), &result) != nil {
 				return r, errors.New("speech result invalid")
 			}
 			var text []string
@@ -190,6 +185,39 @@ func NewCommandMediaProcessor(o CommandMediaOptions) (MediaProcessor, error) {
 		return r, nil
 	}, nil
 }
+
+// Read concurrently with recognition so the bounded pipe cannot fill. Closing
+// the reader on an oversized result releases a blocked writer before Wait.
+func readSpeechPipe(ctx context.Context, command *exec.Cmd, result *mediaOutputLimit) error {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	command.ExtraFiles = []*os.File{writer}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err = reader.SetReadDeadline(deadline); err != nil {
+			writer.Close()
+			return err
+		}
+	}
+	err = command.Start()
+	writer.Close()
+	if err != nil {
+		return err
+	}
+	_, readErr := io.Copy(result, reader)
+	reader.Close()
+	if readErr != nil {
+		_ = command.Process.Kill()
+	}
+	waitErr := command.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	return waitErr
+}
+
 func verifyWhisperModel(o CommandMediaOptions) error {
 	f, e := os.Open(o.WhisperModel)
 	if e != nil {
@@ -231,7 +259,7 @@ func NewHTTPMediaProcessorWithCA(endpoint, token string, allowLoopback bool, caP
 			return nil, errors.New("scanner CA invalid")
 		}
 	}
-	client := &http.Client{Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: nil, DisableCompression: true, ResponseHeaderTimeout: 45 * time.Second, MaxResponseHeaderBytes: 16384, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}}
+	client := &http.Client{Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{DialContext: dialCustomerNetwork, Proxy: nil, DisableCompression: true, ResponseHeaderTimeout: 45 * time.Second, MaxResponseHeaderBytes: 16384, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}}
 	return func(ctx context.Context, a MediaAsset) (MediaReport, error) {
 		var out MediaReport
 		raw, _ := json.Marshal(a)

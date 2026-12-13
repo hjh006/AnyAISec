@@ -98,7 +98,7 @@ func TestAssessEventsUsesExactProjectionAndSelectedTLSProtocol(t *testing.T) {
 			})
 			profile.Protocol = protocol
 			got, err := manager.AssessEvents(t.Context(), profile, facts)
-			if err != nil || !reflect.DeepEqual(got, answer) || calls.Load() != 1 {
+			if err != nil || !reflect.DeepEqual(got, answer.ResultOnly()) || calls.Load() != 1 {
 				t.Fatalf("valid %s event reference rejected: %v", protocol, err)
 			}
 		})

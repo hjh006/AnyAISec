@@ -35,6 +35,7 @@ var bifrostModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$`)
 // deployment. Multiple approved models may share this fixed destination/key.
 // Arbitrary Bifrost resources, caching, routing and request headers are not accepted.
 type BifrostProfile struct {
+	ExternalTextClasses     []string `json:"externalTextClasses,omitempty"`
 	PrivateEndpointApproved bool     `json:"privateEndpointApproved,omitempty"`
 	Provider                string   `json:"provider"`
 	Region                  string   `json:"region"`
@@ -55,6 +56,9 @@ func ValidateBifrostProfile(p BifrostProfile, synthetic bool) error {
 	if !validID(p.Provider) || !validID(p.Region) || !synthetic && !strings.HasPrefix(p.EndpointRef, "env:SCARLET_GATEWAY_") {
 		return errors.New("fixed provider identity, region and endpoint reference required")
 	}
+	if !list(p.ExternalTextClasses, 2, func(v string) bool { return v == "public" || v == "redacted" }) {
+		return errors.New("invalid external text classes")
+	}
 	u, err := url.Parse(p.BaseURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || p.Port < 1024 || p.Port > 65535 || !regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`).MatchString(p.APIKeyEnv) || len(p.Models) < 1 || len(p.Models) > 128 {
 		return errors.New("invalid fixed Bifrost profile")
@@ -65,9 +69,7 @@ func ValidateBifrostProfile(p BifrostProfile, synthetic bool) error {
 			return errors.New("production provider requires HTTPS")
 		}
 	}
-	modelID := bifrostModelID
 	if p.Provider == "aws-bedrock" {
-		modelID = bedrockFoundationID
 		if !bedrockRegion.MatchString(p.Region) || strings.HasPrefix(p.Region, "cn-") {
 			return errors.New("Bedrock requires a declared AWS region")
 		}
@@ -80,7 +82,7 @@ func ValidateBifrostProfile(p BifrostProfile, synthetic bool) error {
 	}
 	seen := map[string]bool{}
 	for _, model := range p.Models {
-		if len(model) > 160 || !modelID.MatchString(model) || seen[model] {
+		if len(model) > 160 || !validBifrostModel(p.Provider, p.Region, model) || seen[model] {
 			return errors.New("invalid or duplicate fixed model")
 		}
 		seen[model] = true

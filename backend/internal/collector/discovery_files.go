@@ -25,7 +25,10 @@ const MaxExtractedBytes = 256 << 10
 const MaxFileUnits = 200
 
 type FileScanOptions struct {
-	FingerprintKey   string `json:"-"`
+	Cache            *FileScanCache `json:"-"`
+	Revision         int64          `json:"-"`
+	Offset           int            `json:"-"`
+	FingerprintKey   string         `json:"-"`
 	FingerprintKeyID string
 	FingerprintScope string
 	DigestKey        []byte `json:"-"`
@@ -85,6 +88,9 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	result := DiscoveryResult{Tables: []DiscoveryTable{}, Files: []FileEvidence{}, Coverage: DiscoveryCoverage{Metadata: "file_metadata", Content: "bounded_local_file_content", Permissions: "unknown", Lineage: "unknown", TableLimit: 100, RowLimit: 200, Warnings: []string{"authorized_directory_only", "no_raw_values_uploaded", "bounded_files_not_full_repository"}}}
+	if options.Offset < 0 || options.Offset > 9900 {
+		return result, errors.New("文件批次无效")
+	}
 	if len(options.DigestKey) < 32 {
 		return result, errors.New("本地文件扫描需要来源专用摘要密钥")
 	}
@@ -113,7 +119,7 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 	if len(c.Scopes) == 0 {
 		return result, errors.New("请选择相对授权目录")
 	}
-	rules := c.Rules
+	rules := slices.Clone(c.Rules)
 	if len(rules) == 0 {
 		rules = BuiltinDiscoveryRules()
 	}
@@ -123,6 +129,12 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 		}
 		rules[i] = prepareDiscoveryRule(rules[i])
 	}
+	c.Rules = rules
+	detectors := fileDetectorDigest(options, c)
+	if options.Offset > 0 {
+		result.Coverage.Warnings = append(result.Coverage.Warnings, "file_batch_resumed")
+	}
+	skipped := 0
 	paths := map[string]bool{}
 	visited := 0
 	stop := errors.New("bounded stop")
@@ -142,6 +154,7 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 		e = fs.WalkDir(root.FS(), scope, func(name string, d fs.DirEntry, err error) error {
 			visited++
 			if visited > 10000 {
+				result.Coverage.Warnings = append(result.Coverage.Warnings, "file_walk_limit")
 				return stop
 			}
 			if ctx.Err() != nil {
@@ -166,13 +179,18 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 			if !slices.Contains([]string{".txt", ".csv", ".json", ".jsonl", ".docx", ".pptx", ".xlsx", ".pdf", ".png", ".jpg", ".jpeg"}, ext) {
 				return nil
 			}
-			if len(result.Files) >= 100 {
-				return stop
-			}
 			st, err := root.Lstat(name)
 			if err != nil || !st.Mode().IsRegular() {
 				result.Coverage.Warnings = append(result.Coverage.Warnings, "non_regular_file_skipped")
 				return nil
+			}
+			if skipped < options.Offset {
+				skipped++
+				return nil
+			}
+			if len(result.Files) >= 100 {
+				result.Coverage.Warnings = append(result.Coverage.Warnings, "file_batch_continues")
+				return stop
 			}
 			ref := keyedDigest("file-path-v1", []byte(name))
 			// Do not transmit filenames or relative paths: they can themselves hold values.
@@ -186,14 +204,20 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 					file.Coverage.Status = "unknown"
 					file.Coverage.Warnings = append(file.Coverage.Warnings, "file_read_error")
 				} else {
-					raw, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+					raw, err := readStableFile(f, st)
 					f.Close()
-					if err != nil || len(raw) > MaxFileBytes {
+					if err != nil {
 						file.Coverage.Status = "unknown"
 						file.Coverage.Warnings = append(file.Coverage.Warnings, "file_read_error")
 					} else {
 
 						file.ContentDigest = keyedDigest("file-content-v1", raw)
+						key, reused := options.Cache.reuse(detectors, &file)
+						if reused {
+							result.Files = append(result.Files, file)
+							result.ReusedFiles++
+							return nil
+						}
 						units, warnings := extractFileUnits(ctx, raw, ext, options)
 						file.Coverage.Warnings = append(file.Coverage.Warnings, warnings...)
 						if len(warnings) > 0 {
@@ -203,6 +227,7 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 							file.Coverage.Status = "unknown"
 						}
 						scanFileUnits(&file, units, rules, options)
+						options.Cache.remember(key, file)
 					}
 				}
 			}
@@ -217,9 +242,32 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 			return result, errors.New("文件扫描未完成")
 		}
 	}
+	if ctx.Err() != nil {
+		return DiscoveryResult{}, ctx.Err()
+	}
+	if options.Offset > 0 && len(result.Files) == 0 {
+		// The directory shrank since the last receipt. Restart once instead
+		// of publishing an empty page that incorrectly hides the remaining files.
+		options.Offset = 0
+		return DiscoverLocalFiles(ctx, c, rootPath, options)
+	}
 	slices.Sort(result.Coverage.Warnings)
 	result.Coverage.Warnings = slices.Compact(result.Coverage.Warnings)
 	return result, nil
+}
+
+func readStableFile(f *os.File, expected os.FileInfo) ([]byte, error) {
+	unchanged := func() bool {
+		actual, e := f.Stat()
+		return e == nil && actual.Mode().IsRegular() && os.SameFile(expected, actual) && expected.Size() == actual.Size() && expected.ModTime().Equal(actual.ModTime())
+	}
+	if unchanged() {
+		raw, e := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+		if e == nil && len(raw) <= MaxFileBytes && int64(len(raw)) == expected.Size() && unchanged() {
+			return raw, nil
+		}
+	}
+	return nil, errors.New("文件在读取期间发生变化或不可读")
 }
 
 func fileRuleMatches(rule DiscoveryRule, value string) bool {
@@ -227,9 +275,11 @@ func fileRuleMatches(rule DiscoveryRule, value string) bool {
 		return true
 	}
 	if strings.HasPrefix(rule.Key, "builtin.") && rule.Target == "content" && rule.Kind == "regexp" {
-		expression := strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$")
-		re, e := regexp.Compile(expression)
-		if e != nil {
+		re := rule.substring
+		if re == nil {
+			re, _ = regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$"))
+		}
+		if re == nil {
 			return false
 		}
 		for _, idx := range re.FindAllStringIndex(value, 100) {
@@ -320,12 +370,14 @@ func scanFileUnits(file *FileEvidence, units []fileUnit, rules []DiscoveryRule, 
 	file.Coverage.Warnings = slices.Compact(file.Coverage.Warnings)
 }
 
+var fileCoverageWarnings = []string{"authorized_directory_only", "no_raw_values_uploaded", "bounded_files_not_full_repository", "file_read_error", "symlink_skipped", "non_regular_file_skipped", "file_count_limit", "fingerprints_disabled", "file_batch_resumed", "file_batch_continues", "file_walk_limit"}
+
 func validateFileDiscoveryResult(c DiscoveryConfig, r DiscoveryResult) error {
 	if len(r.Tables) > 0 || len(r.Files) > 100 || len(r.Coverage.Warnings) > 100 {
 		return errors.New("文件扫描范围无效")
 	}
 	for _, warning := range r.Coverage.Warnings {
-		if !slices.Contains([]string{"authorized_directory_only", "no_raw_values_uploaded", "bounded_files_not_full_repository", "file_read_error", "symlink_skipped", "non_regular_file_skipped", "file_count_limit", "fingerprints_disabled"}, warning) {
+		if !slices.Contains(fileCoverageWarnings, warning) {
 			return errors.New("文件总覆盖提示无效")
 		}
 	}
@@ -388,6 +440,21 @@ func validateFileDiscoveryResult(c DiscoveryConfig, r DiscoveryResult) error {
 	}
 	return nil
 }
+
+// ProjectFileWarnings preserves the file/extractor limitations a reader can act on.
+func ProjectFileWarnings(warnings []string) []string {
+	out := []string{}
+	for _, w := range warnings {
+		if !validFileWarnings([]string{w}) {
+			w = "source_reported_limits"
+		}
+		if !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 func validFileWarnings(warnings []string) bool {
 	if len(warnings) > 32 {
 		return false

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
+	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
+
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -23,40 +26,41 @@ const (
 )
 
 type observationEvent struct {
-	ClientIP           string                             `json:"clientIp,omitempty"`
-	Transport          string                             `json:"transport,omitempty"`
-	TransportHop       string                             `json:"transportHop,omitempty"`
-	Context            *runtimesecurity.RuntimeContext    `json:"context,omitempty"`
-	ValueFingerprints  []runtimesecurity.ValueFingerprint `json:"valueFingerprints,omitempty"`
-	Method             string                             `json:"method"`
-	Route              string                             `json:"route"`
-	Status             int                                `json:"status"`
-	ObservedAt         time.Time                          `json:"observedAt"`
-	EventID            string                             `json:"eventId"`
-	DataFields         []runtimesecurity.DataField        `json:"dataFields,omitempty"`
-	CaptureWarnings    []string                           `json:"captureWarnings,omitempty"`
-	SecuritySignals    []runtimesecurity.SecuritySignal   `json:"securitySignals,omitempty"`
-	InspectedLocations []string                           `json:"inspectedLocations,omitempty"`
+	Transport          string                           `json:"transport,omitempty"`
+	TransportHop       string                           `json:"transportHop,omitempty"`
+	Method             string                           `json:"method"`
+	Route              string                           `json:"route"`
+	Status             int                              `json:"status"`
+	ObservedAt         time.Time                        `json:"observedAt"`
+	EventID            string                           `json:"eventId"`
+	DataFields         []runtimesecurity.DataField      `json:"dataFields,omitempty"`
+	CaptureWarnings    []string                         `json:"captureWarnings,omitempty"`
+	SecuritySignals    []runtimesecurity.SecuritySignal `json:"securitySignals,omitempty"`
+	InspectedLocations []string                         `json:"inspectedLocations,omitempty"`
 }
 
 type observer struct {
-	queue    chan observationEvent
-	overflow atomic.Uint64
-	client   *http.Client
-	endpoint string
-	token    string
+	listener   agentpoll.Listener
+	queue      chan observationEvent
+	draining   chan struct{}
+	overflow   atomic.Uint64
+	client     *http.Client
+	endpoint   string
+	token      string
+	privacyKey []byte
 }
 
-func newObserver(endpoint, token string) *observer {
+func newObserver(endpoint, token string, privacyKey []byte) *observer {
 	return &observer{
-		queue: make(chan observationEvent, queueCapacity),
+		queue: make(chan observationEvent, queueCapacity), draining: make(chan struct{}),
 		client: &http.Client{
 			Transport:     directTransport(),
 			Timeout:       1200 * time.Millisecond,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		endpoint: endpoint,
-		token:    token,
+		endpoint:   endpoint,
+		token:      token,
+		privacyKey: privacyKey,
 	}
 }
 
@@ -65,6 +69,7 @@ func (o *observer) enqueue(event observationEvent) {
 	case o.queue <- event:
 	default:
 		o.overflow.Add(1)
+		o.listener.DeliveryFailed()
 	}
 }
 
@@ -79,27 +84,41 @@ func (o *observer) run(ctx context.Context) {
 			failed = 0
 		}
 	}
-	defer report()
+	defer func() {
+		failed += uint64(len(o.queue))
+		report()
+	}()
 	for ctx.Err() == nil {
+		var event observationEvent
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			report()
-		case event := <-o.queue:
-			batch = append(batch[:0], event)
-		drain:
-			for len(batch) < cap(batch) {
-				select {
-				case event := <-o.queue:
-					batch = append(batch, event)
-				default:
-					break drain
-				}
+			continue
+		case <-o.draining:
+			select {
+			case event = <-o.queue:
+			default:
+				return
 			}
-			if err := o.deliver(ctx, batch); err != nil {
-				failed += uint64(len(batch))
+		case event = <-o.queue:
+		}
+		batch = append(batch[:0], event)
+	drain:
+		for len(batch) < cap(batch) {
+			select {
+			case event := <-o.queue:
+				batch = append(batch, event)
+			default:
+				break drain
 			}
+		}
+		if err := o.deliver(ctx, batch); err != nil {
+			failed += uint64(len(batch))
+			o.listener.DeliveryFailed()
+		} else {
+			o.listener.Delivered()
 		}
 	}
 }
@@ -117,11 +136,16 @@ func (o *observer) deliver(ctx context.Context, events []observationEvent) error
 		return errors.New("cannot encode runtime observations")
 	}
 
+	body, err = runtimesecurity.ProjectGateway(body, o.privacyKey)
+	if err != nil {
+		return errors.New("cannot project runtime observations")
+	}
 	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 	defer cancel()
+	var delay time.Duration
 	for attempt := range 3 {
 		if attempt > 0 {
-			timer := time.NewTimer(time.Duration(attempt) * 250 * time.Millisecond)
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -129,6 +153,7 @@ func (o *observer) deliver(ctx context.Context, events []observationEvent) error
 			case <-timer.C:
 			}
 		}
+		delay = time.Duration(attempt+1) * 250 * time.Millisecond
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(body))
 		if err != nil {
 			return errors.New("cannot create runtime delivery")
@@ -142,12 +167,19 @@ func (o *observer) deliver(ctx context.Context, events []observationEvent) error
 			}
 			continue
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		confirmed := receipt.ConfirmsRuntimeBatch(response, len(events))
 		_ = response.Body.Close()
+		next, allowed := receipt.RetryDelay(response, delay, batchTimeout)
+		if !allowed {
+			return errors.New("runtime receiver requested a longer retry interval")
+		}
+		delay = next
 		status := response.StatusCode
 		switch {
-		case status >= 200 && status < 300:
+		case confirmed:
 			return nil
+		case status >= 200 && status < 300:
+			continue
 		case status == 408 || status == 425 || status == 429 || status >= 500 && status < 600:
 			continue
 		default:

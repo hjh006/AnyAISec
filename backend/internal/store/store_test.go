@@ -43,6 +43,9 @@ func TestPostgreSQLStore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := repo.Ready(ctx); err != nil {
+		t.Fatalf("database did not become ready after migrations: %v", err)
+	}
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	owner, outsider := "owner-"+suffix, "outsider-"+suffix
@@ -125,45 +128,45 @@ func TestPostgreSQLStore(t *testing.T) {
 			t.Fatalf("duplicate manual asset returned %v", err)
 		}
 
-		assets := []store.CollectedAsset{
-			{SourceRef: "public.a", Name: "First label"},
-			{SourceRef: "public.b", Name: "Second asset"},
-			{SourceRef: "public.a", Name: "Ignored duplicate label"},
-		}
-		if _, err := repo.ImportAssets(ctx, workspace.ID, other.ID, "postgresql", "CRM", "foreign", "digest", assets); !errors.Is(err, store.ErrNotFound) {
+		source := store.CatalogFixtureRef("source", "fixture")
+		a := store.CatalogFixtureRef("asset", "a")
+		b := store.CatalogFixtureRef("asset", "b")
+		c := store.CatalogFixtureRef("asset", "c")
+		assets := []store.CollectedAsset{{SourceRef: a, Name: a}, {SourceRef: b, Name: b}, {SourceRef: a, Name: a}}
+		if _, err := repo.ImportAssets(ctx, workspace.ID, other.ID, "postgresql", source, "foreign", "digest", assets); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("cross-workspace import returned %v", err)
 		}
-		run, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-1", "digest", assets)
+		run, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-1", "digest", assets)
 		if err != nil || run.Created != 2 || run.Existing != 1 {
 			t.Fatalf("unexpected import %+v: %v", run, err)
 		}
-		replayed, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-1", "digest", assets)
+		replayed, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-1", "digest", assets)
 		if err != nil || !replayed.Replayed || replayed.ID != run.ID || replayed.Created != run.Created {
 			t.Fatalf("expected existing run, got %+v: %v", replayed, err)
 		}
-		if _, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-1", "different", assets); !errors.Is(err, store.ErrConflict) {
+		if _, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-1", "different", assets); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("conflicting replay returned %v", err)
 		}
 
-		if _, err := pool.Exec(ctx, "UPDATE plume.assets SET name = 'Human label' WHERE workspace_id = $1 AND source_ref = 'public.a'", workspace.ID); err != nil {
+		if _, err := pool.Exec(ctx, "UPDATE plume.assets SET name = 'Human label' WHERE workspace_id = $1 AND source_ref = $2", workspace.ID, a); err != nil {
 			t.Fatal(err)
 		}
-		if next, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-2", "digest", assets); err != nil || next.Created != 0 || next.Existing != 3 {
+		if next, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-2", "digest", assets); err != nil || next.Created != 0 || next.Existing != 3 {
 			t.Fatalf("unexpected reimport %+v: %v", next, err)
 		}
 		page, err := repo.ListAssets(ctx, workspace.ID, manual.ID, 1)
-		if err != nil || len(page) != 1 || page[0].Name != "Human label" || page[0].SourceRef != "public.a" {
+		if err != nil || len(page) != 1 || page[0].Name != "Human label" || page[0].SourceRef != a {
 			t.Fatalf("unexpected page %+v: %v", page, err)
 		}
 		if count, err := repo.AssetCount(ctx, workspace.ID); err != nil || count != 3 {
 			t.Fatalf("unexpected asset count %d: %v", count, err)
 		}
 
-		bad := []store.CollectedAsset{{SourceRef: "public.c", Name: "invalid\x00name"}}
-		if _, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-3", "failed-digest", bad); err == nil {
+		bad := []store.CollectedAsset{{SourceRef: c, Name: "invalid\x00name"}}
+		if _, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-3", "failed-digest", bad); err == nil {
 			t.Fatal("expected database to reject the invalid asset")
 		}
-		good := []store.CollectedAsset{{SourceRef: "public.c", Name: "Third asset"}}
+		good := []store.CollectedAsset{{SourceRef: c, Name: c}}
 		type result struct {
 			run store.ImportRun
 			err error
@@ -171,7 +174,7 @@ func TestPostgreSQLStore(t *testing.T) {
 		results := make(chan result, 2)
 		for range 2 {
 			go func() {
-				run, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", "CRM", "batch-3", "retry-digest", good)
+				run, err := repo.ImportAssets(ctx, workspace.ID, user.ID, "postgresql", source, "batch-3", "retry-digest", good)
 				results <- result{run: run, err: err}
 			}()
 		}

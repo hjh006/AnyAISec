@@ -108,10 +108,9 @@ func catalogAssessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID, assetID
 	err := tx.QueryRow(ctx, `SELECT ce.id,ce.kind,ce.source,ce.source_ref,ce.source_id,ce.run_id,ce.source_revision,
  ce.system,ce.database_name,ce.schema_name,ce.table_name,ce.field_name,ce.metadata,ce.confirmed_metadata,ce.conflicts,
  ce.revision,ce.observed_at,COALESCE(ds.provider,''),COALESCE(dr.coverage,'{}'),
- COALESCE(`+catalogCurrent+` AND dr.source_id=ds.id AND dr.source_revision=ds.revision
- AND ce.system=ds.system AND ce.database_name=ds.database_name AND ce.source=ds.source
+ COALESCE(`+catalogCurrent+` AND ce.system=ds.system AND ce.database_name=ds.database_name AND ce.source=ds.source
  AND a.source_provider='discovery:'||ds.provider AND a.source=ce.source AND a.source_ref=ce.source_ref
- AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=ds.workspace_id AND m.user_id=ds.created_by AND m.role='owner'),false)
+,false)
  FROM plume.catalog_entries ce JOIN plume.assets a ON a.id=ce.asset_id AND a.workspace_id=ce.workspace_id
  LEFT JOIN plume.discovery_sources ds ON ds.id=ce.source_id AND ds.workspace_id=ce.workspace_id
  LEFT JOIN plume.discovery_runs dr ON dr.id=ce.run_id AND dr.workspace_id=ce.workspace_id
@@ -167,10 +166,14 @@ func catalogAssessmentFacts(ctx context.Context, tx pgx.Tx, workspaceID, assetID
 	}
 	permissionValue := ""
 	if slices.Contains([]string{"observed", "current_account_visible_grants"}, permissionStatus) {
-		permissions, _ := entry.Metadata["permissions"].([]any)
+		count, ok := entry.Metadata["permissionCount"].(float64)
+		if !ok {
+			permissions, _ := entry.Metadata["permissions"].([]any)
+			count = float64(len(permissions))
+		}
 		permissionValue = assessmentFactJSON(map[string]any{
-			"status": permissionStatus, "permissions": permissions[:min(len(permissions), 50)],
-			"omitted": max(len(permissions)-50, 0), "scope": scope,
+			"status": permissionStatus, "permissionCount": count,
+			"scope": scope,
 		})
 	}
 	facts = append(facts, observedAssessmentFact("source_permissions", permissionValue, source, record, &entry.ObservedAt))

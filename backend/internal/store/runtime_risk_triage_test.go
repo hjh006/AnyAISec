@@ -74,6 +74,9 @@ func TestRuntimeRiskTriageAndActionAudit(t *testing.T) {
 		workspace.ID, operatorID)
 	want(err, nil)
 
+	ownerLabel := fmt.Sprintf("成员 #%d", owner.ID)
+	operatorLabel := fmt.Sprintf("成员 #%d", operatorID)
+	reviewerLabel := fmt.Sprintf("成员 #%d", reviewer.ID)
 	digest := func(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
 	const service = "Risk fixture"
 	publish := func(name string, includeObserved bool) {
@@ -124,7 +127,15 @@ func TestRuntimeRiskTriageAndActionAudit(t *testing.T) {
 	want(err, store.ErrInvalid)
 	first, err := repo.UpdateRuntimeRisk(ctx, workspace.ID, owner.ID, finding.ID, input)
 	want(err, nil)
-	if first.Revision != 1 || first.UpdatedBy != ownerName || first.UpdatedAt.IsZero() {
+	if !strings.HasPrefix(first.OwnerTeam, "team-") || first.OwnerTeam == input.OwnerTeam || first.Reason != "已记录风险研判。" {
+		t.Fatal("risk triage exposed its original assignment or free-form rationale")
+	}
+	var retainedTeam, retainedReason string
+	want(pool.QueryRow(ctx, "SELECT owner_team,reason FROM plume.runtime_risk_triage WHERE finding_id=$1 AND revision=1", finding.ID).Scan(&retainedTeam, &retainedReason), nil)
+	if retainedTeam != first.OwnerTeam || retainedReason != first.Reason {
+		t.Fatal("new risk revision persisted an unprojected field")
+	}
+	if first.Revision != 1 || first.UpdatedBy != ownerLabel || first.UpdatedAt.IsZero() {
 		t.Fatalf("unexpected initial revision: %+v", first)
 	}
 	findings, err = repo.ListRuntimeFindings(ctx, workspace.ID)
@@ -151,7 +162,7 @@ func TestRuntimeRiskTriageAndActionAudit(t *testing.T) {
 	}
 	want(a.err, nil)
 	want(b.err, store.ErrConflict)
-	if a.result.Revision != 2 || a.result.UpdatedBy != operatorName || a.result.Severity != "medium" {
+	if a.result.Revision != 2 || a.result.UpdatedBy != operatorLabel || a.result.Severity != "medium" {
 		t.Fatalf("unexpected winning operator revision: %+v", a.result)
 	}
 	detail, err := repo.CheckDetail(ctx, workspace.ID, owner.ID, finding.CheckID)
@@ -184,7 +195,7 @@ func TestRuntimeRiskTriageAndActionAudit(t *testing.T) {
 	findings, err = repo.ListRuntimeFindings(ctx, workspace.ID)
 	want(err, nil)
 	if findings[0].CheckStatus != "verified" || findings[0].Risk == nil || findings[0].Risk.Revision != 2 ||
-		findings[0].Risk.UpdatedBy != operatorName || findings[0].Risk.DueDate != "" {
+		findings[0].Risk.UpdatedBy != operatorLabel || findings[0].Risk.DueDate != "" {
 		t.Fatalf("verified finding changed risk metadata: %+v", findings[0])
 	}
 
@@ -199,15 +210,34 @@ func TestRuntimeRiskTriageAndActionAudit(t *testing.T) {
 			}
 			riskActors[entry.Actor]++
 		}
-		if entry.Action == "check.verified" && entry.TargetID == finding.CheckID && entry.Actor == reviewerName {
+		if entry.Action == "check.verified" && entry.TargetID == finding.CheckID && entry.Actor == reviewerLabel {
 			independentVerification = true
 		}
 	}
 	data, err := json.Marshal(audit)
 	want(err, nil)
-	if len(riskActors) != 2 || riskActors[ownerName] != 1 || riskActors[operatorName] != 1 ||
+	if len(riskActors) != 2 || riskActors[ownerLabel] != 1 || riskActors[operatorLabel] != 1 ||
 		!independentVerification || strings.Contains(string(data), privateReason) || strings.Contains(string(data), token) {
 		t.Fatal("audit included unauthorized or private metadata, or omitted its actual actor")
+	}
+	// A previously stored revision is projected on both public read paths.
+	_, err = pool.Exec(ctx, `INSERT INTO plume.runtime_risk_triage(workspace_id,finding_id,revision,actor_id,severity,owner_team,reason)
+		VALUES ($1,$2,3,$3,'medium',$4,$5)`, workspace.ID, finding.ID, owner.ID, input.OwnerTeam, privateReason)
+	want(err, nil)
+	for _, recent := range []bool{false, true} {
+		items, err := repo.RuntimeFindingResults(ctx, workspace.ID, recent)
+		want(err, nil)
+		if len(items) != 1 || items[0].ID != finding.ID || items[0].CheckID != finding.CheckID || items[0].Rule != "unregistered_success" ||
+			items[0].Risk == nil || items[0].Risk.OwnerTeam != first.OwnerTeam || items[0].Risk.UpdatedBy != ownerLabel || items[0].Risk.Revision != 3 {
+			t.Fatal("public risk identity, team grouping, or historical decision lost")
+		}
+		body, err := json.Marshal(items)
+		want(err, nil)
+		for _, private := range []string{privateReason, input.OwnerTeam, ownerName, operatorName, "Risk observer", service, "/observed"} {
+			if strings.Contains(string(body), private) {
+				t.Fatal("private historic metadata in public risk result")
+			}
+		}
 	}
 	outside, err := repo.ActionAudit(ctx, other.ID, 24)
 	want(err, nil)

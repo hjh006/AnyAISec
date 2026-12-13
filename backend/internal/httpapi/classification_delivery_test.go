@@ -83,6 +83,7 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 		}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
+			r.Header.Set("X-Scarlet-Node-Protocol", "results-v2")
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -105,12 +106,30 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 	if !strings.HasPrefix(issued.Token, classificationDeliveryTokenPrefix) || issued.Target.Revision != 1 {
 		t.Fatal("target token missing")
 	}
+	for _, path := range []string{classificationDeliveryClaimPath, classificationDeliveryReceiptPath} {
+		req := httptest.NewRequest("POST", path, nil)
+		req.Header.Set("Authorization", "Bearer "+issued.Token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusUpgradeRequired {
+			t.Fatalf("agent without result protocol got %d", w.Code)
+		}
+	}
 	listed := call("GET", base+"/delivery-targets", nil, read, "", true, 200).Body.String()
 	if strings.Contains(listed, issued.Token) || strings.Contains(listed, "tokenDigest") {
 		t.Fatal("delivery credential exposed")
 	}
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-first-00001"}, "", "", false, 401)
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-first-00001"}, "", issued.Token, false, 204)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-first")}, "", "", false, 401)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-first")}, "", issued.Token, false, 204)
+	previousAgent := httptest.NewRequest("POST", classificationDeliveryClaimPath, strings.NewReader(`{"leaseId":"`+sessionHash("v1-agent")+`"}`))
+	previousAgent.Header.Set("Authorization", "Bearer "+issued.Token)
+	previousAgent.Header.Set("X-Scarlet-Node-Protocol", "results-v1")
+	previousAgent.Header.Set("Content-Type", "application/json")
+	empty := httptest.NewRecorder()
+	handler.ServeHTTP(empty, previousAgent)
+	if empty.Code != http.StatusNoContent {
+		t.Fatalf("results-v1 agent received HTTP %d", empty.Code)
+	}
 	asset, e := repo.CreateAsset(ctx, ws.ID, "Synthetic business dataset", "Fixture ERP", "Data")
 	must(e)
 	_, e = repo.UpdateAssetClassification(ctx, ws.ID, owner.ID, asset.ID, store.AssetClassificationInput{Revision: 0, Category: "business", BusinessLevel: "internal", StatutoryCategory: "general", Basis: "Synthetic fixture manually reviewed", StandardID: "gbt-43697-2024", LevelCode: "general", RuleID: "impact-assessment"})
@@ -131,24 +150,34 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 	if job.ID != again.ID || job.Status != "queued" {
 		t.Fatal("publication enqueue not idempotent")
 	}
+	var clean bool
+	must(pool.QueryRow(ctx, `SELECT payload->>'schemaVersion'='scarlet-evidence-delivery-v2'
+		AND strpos(payload::text,$2)=0 AND strpos(payload::text,$3)=0 AND strpos(payload::text,$4)=0
+		FROM plume.classification_deliveries WHERE id=$1`, job.ID, slug, "Synthetic business dataset", "Synthetic fixture manually reviewed").Scan(&clean))
+	if !clean {
+		t.Fatal("new publication outbox retained local labels or actor names")
+	}
 	var claim store.ClassificationDeliveryClaim
-	must(json.Unmarshal(call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-first-00001"}, "", issued.Token, false, 200).Body.Bytes(), &claim))
+	must(json.Unmarshal(call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-first")}, "", issued.Token, false, 200).Body.Bytes(), &claim))
 	canonical, hash, e := store.CanonicalClassificationDelivery(claim.Payload)
 	must(e)
-	if hash != claim.PayloadDigest || len(canonical) == 0 || claim.Endpoint != targetInput.Endpoint {
+	if hash != claim.PayloadDigest || !store.MatchesClassificationDeliveryResult(canonical, claim.ClassificationDelivery) || claim.Endpoint != targetInput.Endpoint {
 		t.Fatal("claim payload or destination not fixed")
 	}
-	receipt := store.ClassificationDeliveryReceipt{DeliveryID: claim.ID, LeaseID: claim.LeaseID, PayloadDigest: hash, Status: "accepted", RemoteRef: "receiver-fixture-1"}
+	receipt := store.ClassificationDeliveryReceipt{DeliveryID: claim.ID, LeaseID: claim.LeaseID, PayloadDigest: hash, Status: "accepted", RemoteRef: "hmac-sha256:" + sessionHash("receiver-fixture-1")}
 	altered := receipt
 	altered.PayloadDigest = strings.Repeat("0", 64)
 	call("POST", classificationDeliveryReceiptPath, altered, "", issued.Token, false, 409)
+	altered = receipt
+	altered.RemoteRef = "synthetic.person@example.invalid"
+	call("POST", classificationDeliveryReceiptPath, altered, "", issued.Token, false, 400)
 	var accepted store.ClassificationDelivery
 	must(json.Unmarshal(call("POST", classificationDeliveryReceiptPath, receipt, "", issued.Token, false, 200).Body.Bytes(), &accepted))
-	if accepted.Status != "accepted" || accepted.DeliveredAt == nil {
+	if accepted.Status != "accepted" || accepted.DeliveredAt == nil || accepted.RemoteRef != receipt.RemoteRef {
 		t.Fatal("receipt missing")
 	}
 	call("POST", classificationDeliveryReceiptPath, receipt, "", issued.Token, false, 200)
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-none-000002"}, "", issued.Token, false, 204)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-none")}, "", issued.Token, false, 204)
 	var duplicates store.ClassificationDelivery
 	must(json.Unmarshal(call("POST", path, map[string]int64{"targetId": issued.Target.ID}, own, "", true, 201).Body.Bytes(), &duplicates))
 	if duplicates.ID != job.ID || duplicates.Status != "accepted" {
@@ -164,6 +193,12 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 	if len(list) != 2 || list[0].ResourceKind != "security_event" || list[0].ResourceID != event.ID {
 		t.Fatal("explicit high event subscription not enqueued")
 	}
+	must(pool.QueryRow(ctx, `SELECT payload->>'schemaVersion'='scarlet-evidence-delivery-v2'
+		AND strpos(payload::text,'synthetic-export')=0 AND strpos(payload::text,'event-high-1')=0
+		FROM plume.classification_deliveries WHERE id=$1`, list[0].ID).Scan(&clean))
+	if !clean {
+		t.Fatal("new event outbox retained unprojected source fields")
+	}
 	_, _, e = repo.ReceiveSecurityEvent(ctx, eventDigest, store.SecurityEventInput{EventID: "event-high-1", ObservedAt: event.ObservedAt, Category: "data_leak", Rule: "synthetic-export", Severity: "high", Service: "Fixture", Count: 3, WindowSeconds: 60})
 	must(e)
 	list, e = repo.ClassificationDeliveries(ctx, ws.ID, owner.ID, 0, issued.Target.ID)
@@ -172,7 +207,7 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 		t.Fatal("source replay duplicated notification")
 	}
 	var eventClaim store.ClassificationDeliveryClaim
-	must(json.Unmarshal(call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-event-00001"}, "", issued.Token, false, 200).Body.Bytes(), &eventClaim))
+	must(json.Unmarshal(call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-event")}, "", issued.Token, false, 200).Body.Bytes(), &eventClaim))
 	failed := store.ClassificationDeliveryReceipt{DeliveryID: eventClaim.ID, LeaseID: eventClaim.LeaseID, PayloadDigest: eventClaim.PayloadDigest, Status: "failed", ErrorCode: "acknowledgement"}
 	call("POST", classificationDeliveryReceiptPath, failed, "", issued.Token, false, 200)
 	eventPath := "/api/v1/workspaces/" + slug + "/operations/events/" + fmt.Sprint(event.ID) + "/deliveries"
@@ -181,14 +216,14 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 	if retry.ID != eventClaim.ID || retry.Status != "queued" {
 		t.Fatal("manual retry changed idempotency identity")
 	}
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-event-00002"}, "", issued.Token, false, 200)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-event2")}, "", issued.Token, false, 200)
 	var rotated struct {
 		Target store.ClassificationDeliveryTarget
 		Token  string
 	}
 	must(json.Unmarshal(call("POST", base+"/delivery-targets/"+fmt.Sprint(issued.Target.ID)+"/rotate", map[string]int64{"revision": 1}, own, "", true, 200).Body.Bytes(), &rotated))
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-old-000001"}, "", issued.Token, false, 401)
-	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": "lease-new-000001"}, "", rotated.Token, false, 204)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-old")}, "", issued.Token, false, 401)
+	call("POST", classificationDeliveryClaimPath, map[string]string{"leaseId": sessionHash("fixture-new")}, "", rotated.Token, false, 204)
 	targetInput.Revision = rotated.Target.Revision
 	targetInput.Name = "Renamed receiver"
 	targetInput.Endpoint = "http://127.0.0.1:59712/hook"
@@ -199,4 +234,12 @@ func TestClassificationDeliveryHTTPAndAutomaticEventOutbox(t *testing.T) {
 		t.Fatal("target edit rewrote prior delivery destination")
 	}
 	call("GET", base+"/deliveries", nil, other, "", true, 404)
+	// Rows written by older agents may still contain local receiver text.
+	const legacyRef = "legacy.fixture@example.invalid"
+	_, e = pool.Exec(ctx, "UPDATE plume.classification_deliveries SET remote_ref=$1 WHERE id=$2", legacyRef, job.ID)
+	must(e)
+	if got := call("GET", base+"/deliveries", nil, own, "", true, 200).Body.String(); strings.Contains(got, legacyRef) {
+		t.Fatal("historical receiver text exposed by the list endpoint")
+	}
+
 }

@@ -66,7 +66,7 @@ func TestGatewayTaskLeaseStaticRebindIndependentCASAndRetirement(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(p.CredentialPlan) != 1 || p.CredentialPlan[0].Source.ID != task.CredentialID || p.CredentialPlan[0].Target.Name != target.Name || p.CredentialPlan[0].TargetIdentity != nil {
+	if len(p.CredentialPlan) != 1 || p.CredentialPlan[0].Source.ID != task.CredentialID || p.CredentialPlan[0].Target.ID != target.ID || p.CredentialPlan[0].Target.Name != fmt.Sprintf("credential-%d", target.ID) || p.CredentialPlan[0].Target.Prefix != "" || p.CredentialPlan[0].TargetIdentity != nil {
 		t.Fatal("frozen review plan missing", p)
 	}
 	again, e := f.repo.ProposeGatewayTaskCredentialBinding(ctx, f.ws.ID, f.user.ID, task.ID, proposalIn)
@@ -154,6 +154,16 @@ func TestGatewayTaskLeaseNaturalExpiryRenewalAndHistoricalCompletion(t *testing.
 	replay, e := f.repo.RenewGatewayTaskCredential(ctx, f.ws.Slug, next.TokenHash, task.ID, renew)
 	if e != nil || !replay.Replayed || replay.Change.ID != result.Change.ID {
 		t.Fatal("renewal replay", e)
+	}
+	echoed := renew
+	echoed.OperationID = result.Change.OperationID
+	replay, e = f.repo.RenewGatewayTaskCredential(ctx, f.ws.Slug, next.TokenHash, task.ID, echoed)
+	if e != nil || !replay.Replayed || replay.Change.ID != result.Change.ID {
+		t.Fatal("issued change reference could not replay the same renewal", e)
+	}
+	echoed.ExpectedLeaseChainDigest = strings.Repeat("e", 64)
+	if _, e = f.repo.RenewGatewayTaskCredential(ctx, f.ws.Slug, next.TokenHash, task.ID, echoed); !errors.Is(e, ErrConflict) {
+		t.Fatal("issued receipt accepted a different CAS", e)
 	}
 	if _, e = f.repo.AuthorizeGateway(ctx, in); !errors.Is(e, ErrForbidden) {
 		t.Fatal("old expired admission replay", e)
@@ -712,7 +722,7 @@ func TestGatewayTaskLeaseControlledTrustedWorkloadMigrationAndNoDowngrade(t *tes
 				t.Fatal(e)
 			}
 			plan := p.CredentialPlan[0]
-			if plan.TargetIdentity == nil || plan.TargetIdentity.Subject != binding.Subject || p.ExpiresAt.After(target.ExpiresAt) || source == "workload" && (plan.SourceIdentity == nil || plan.SourceIdentity.Subject == plan.TargetIdentity.Subject) {
+			if plan.TargetIdentity == nil || plan.TargetIdentity.Subject == binding.Subject || !strings.HasPrefix(plan.TargetIdentity.Subject, "~") || plan.TargetIdentity.BindingID != binding.ID || plan.TargetIdentity.Revision != binding.Revision || p.ExpiresAt.After(target.ExpiresAt) || source == "workload" && (plan.SourceIdentity == nil || plan.SourceIdentity.Subject == plan.TargetIdentity.Subject) {
 				t.Fatal("review omitted migration identity or short expiry", p)
 			}
 			reviewer := gatewayTestMember(t, f, "reviewer")

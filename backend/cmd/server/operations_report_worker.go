@@ -19,7 +19,7 @@ func runOperationsReportWorker(ctx context.Context, st *store.Store) {
 			_, e := st.RunDueOperationsReportSchedules(cycle, 10)
 			cancel()
 			if e != nil && ctx.Err() == nil {
-				log.Printf("operations report schedule failed: %v", e)
+				log.Print("operations report schedule failed")
 			}
 		}
 	}

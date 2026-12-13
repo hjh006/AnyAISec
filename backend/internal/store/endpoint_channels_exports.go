@@ -60,7 +60,7 @@ func (s *Store) CreateEndpointEvidenceExport(ctx context.Context, ws, actor, pol
 				return err
 			}
 			e.AssetID = assetID
-			snapshot.Events = append(snapshot.Events, e)
+			snapshot.Events = append(snapshot.Events, operationsEventView(e))
 		}
 		if err = rows.Err(); err != nil {
 			rows.Close()
@@ -79,7 +79,7 @@ func (s *Store) CreateEndpointEvidenceExport(ctx context.Context, ws, actor, pol
 		result.PolicyID = policyID
 		result.Snapshot = snapshot
 		result.SnapshotDigest = classificationml.Digest(snapshot)
-		return tx.QueryRow(ctx, `INSERT INTO plume.endpoint_channel_exports(workspace_id,policy_id,actor_id,actor,snapshot,snapshot_digest) VALUES($1,$2,$3,(SELECT username FROM plume.users WHERE id=$3),$4,$5) RETURNING id,created_at,actor`, ws, policyID, actor, snapshot, result.SnapshotDigest).Scan(&result.ID, &result.CreatedAt, &result.Actor)
+		return tx.QueryRow(ctx, `INSERT INTO plume.endpoint_channel_exports(workspace_id,policy_id,actor_id,actor,snapshot,snapshot_digest) VALUES($1,$2,$3,'成员 #'||$3::bigint::text,$4,$5) RETURNING id,created_at,actor`, ws, policyID, actor, snapshot, result.SnapshotDigest).Scan(&result.ID, &result.CreatedAt, &result.Actor)
 	})
 	return result, storeError(err)
 }
@@ -89,7 +89,22 @@ func (s *Store) EndpointEvidenceExport(ctx context.Context, ws, actor, id int64)
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT id,policy_id,created_at,actor,snapshot_digest,snapshot FROM plume.endpoint_channel_exports WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&result.ID, &result.PolicyID, &result.CreatedAt, &result.Actor, &result.SnapshotDigest, &result.Snapshot)
+		return tx.QueryRow(ctx, `SELECT x.id,x.policy_id,x.created_at,'成员 #'||x.actor_id::text,x.snapshot_digest,x.snapshot,p.actor_id,
+			CASE WHEN x.snapshot->'policy'->>'approver' IS NOT NULL THEN COALESCE('成员 #'||p.approved_by::text,'') ELSE '' END
+			FROM plume.endpoint_channel_exports x JOIN plume.endpoint_channel_policies p ON (p.workspace_id,p.id)=(x.workspace_id,x.policy_id)
+			WHERE x.workspace_id=$1 AND x.id=$2`, ws, id).Scan(&result.ID, &result.PolicyID, &result.CreatedAt, &result.Actor, &result.SnapshotDigest, &result.Snapshot, &result.Snapshot.Policy.CreatorID, &result.Snapshot.Policy.Approver)
 	})
+	if err == nil {
+		endpointPolicyResult(&result.Snapshot.Policy)
+		d := &result.Snapshot.Device
+		d.SourceName = operationsSourceLabel(d.SourceID)
+		d.EndpointHeartbeatInput = endpointHeartbeatResult(d.EndpointHeartbeatInput)
+		for i, e := range result.Snapshot.Events {
+			result.Snapshot.Events[i] = operationsEventView(e)
+		}
+		if projected := classificationml.Digest(result.Snapshot); projected != result.SnapshotDigest {
+			result.ProjectedSnapshotDigest = projected
+		}
+	}
 	return result, storeError(err)
 }

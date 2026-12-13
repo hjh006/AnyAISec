@@ -153,7 +153,7 @@ func TestPostgreSQLChecks(t *testing.T) {
 		}
 		final := detail(t, viewer, check.ID)
 		if approvals != 1 || conflicts != 1 || final.Status != "verified" ||
-			final.Events[0].Actor != usernames[3] || final.Events[0].Action != "verified" || len(final.Evidence) != 4 {
+			final.Events[0].Actor != "成员 #"+strconv.FormatInt(reviewer, 10) || final.Events[0].Action != "verified" || len(final.Evidence) != 4 {
 			t.Fatalf("unexpected audited result: %+v", final)
 		}
 	})
@@ -193,7 +193,7 @@ func TestPostgreSQLChecks(t *testing.T) {
 				want(t, err, nil)
 				fetched, err := repo.Activity(ctx, ws.ID, created.ID)
 				want(t, err, nil)
-				if fetched.ActivityInput != activityInput || fetched.AssetName != asset.Name {
+				if fetched.ActivityInput != created.ActivityInput || fetched.Purpose == activityInput.Purpose || fetched.Recipient == activityInput.Recipient || fetched.AssetName != asset.Name {
 					t.Fatalf("activity fields were not retained: %+v", fetched)
 				}
 				_, err = repo.Activity(ctx, foreign.ID, created.ID)

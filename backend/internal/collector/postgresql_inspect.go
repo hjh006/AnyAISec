@@ -24,7 +24,7 @@ type PostgreSQLTable struct {
 	PublicSchemaUsage   bool                       `json:"publicSchemaUsage"`
 	PublicSelect        bool                       `json:"publicSelect"`
 	PublicSelectColumns []string                   `json:"publicSelectColumns"`
-	Comment             string                     `json:"comment,omitempty"`
+	Comment             string                     `json:"-"` // Source-only text for local discovery rules.
 	MetadataStatus      string                     `json:"metadataStatus,omitempty"`
 	EstimatedRows       *int64                     `json:"estimatedRows,omitempty"`
 	RowSecurity         *PostgreSQLRowSecurity     `json:"rowSecurity,omitempty"`
@@ -40,7 +40,7 @@ type PostgreSQLColumn struct {
 	Ordinal     int    `json:"ordinal"`
 	Nullable    bool   `json:"nullable"`
 	Sensitivity string `json:"sensitivity,omitempty"`
-	Comment     string `json:"comment,omitempty"`
+	Comment     string `json:"-"` // Persist only the derived sensitivity.
 	BaseType    string `json:"baseType,omitempty"`
 	CanSelect   bool   `json:"canSelect"`
 }
@@ -61,7 +61,7 @@ SELECT c.oid, pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident
        EXISTS (
            SELECT FROM pg_catalog.aclexplode(COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) AS a
            WHERE a.grantee = 0 AND a.privilege_type = 'USAGE'
-       ), pg_catalog.left(COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), ''),512),
+       ), CASE WHEN $3 THEN pg_catalog.left(COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), ''),512) ELSE '' END,
        CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END,
        c.relrowsecurity, c.relforcerowsecurity, pg_catalog.row_security_active(c.oid),
        pg_catalog.char_length(COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'),'')) > 512
@@ -73,16 +73,28 @@ WHERE n.nspname::text = ANY ($1::text[])
 ORDER BY n.nspname, c.relname
 LIMIT $2`
 
+// For managed connections the query emits one fixed classifier keyword.
+// Customer-local discovery needs the bounded text for its own rule engine.
 const postgresInspectColumnQuery = `
 SELECT a.attrelid, a.attname, pg_catalog.format_type(a.atttypid, CASE WHEN t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace
                                               THEN a.atttypmod ELSE -1 END), a.attnum::integer,
        NOT (a.attnotnull OR t.typnotnull),
-       pg_catalog.left(COALESCE(pg_catalog.col_description(a.attrelid,a.attnum),''),512),
+       CASE WHEN $3 THEN notes.bounded
+            WHEN notes.bounded ~* 'email|e[ _-]mail|邮箱|电子邮件' THEN 'email'
+            WHEN notes.bounded ~* 'phone|mobile|tel[ _-]?number|手机号|电话号码' THEN 'phone'
+            WHEN notes.bounded ~* 'id[ _-]?card|national[ _-]?id|identity[ _-]?number|passport[ _-]?number|身份证|护照号码' THEN 'national_id'
+            WHEN notes.bounded ~* 'bank[ _-]?account|(bank|credit|debit|payment)[ _-]?card[ _-]?number|iban|银行账号|银行卡号' THEN 'bank_account'
+            WHEN notes.bounded ~* 'password|passwd|pwd|api[ _-]?key|client[ _-]?secret|private[ _-]?key|(access|refresh|session)[ _-]?token|credential|密码|密钥|访问令牌' THEN 'credential'
+            WHEN notes.bounded ~* '(full|first|last|given|family|real|contact|customer|recipient)[ _-]?name|姓名' THEN 'full_name'
+            WHEN notes.bounded ~* 'ip(v[46])?[ _-]?address|ip地址' THEN 'ip_address'
+            WHEN notes.bounded ~* 'address|住址|联系地址|收货地址' THEN 'address'
+            ELSE '' END,
        CASE WHEN t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN t.typname::text
             WHEN base.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN base.typname::text ELSE '' END,
        pg_catalog.has_column_privilege(a.attrelid,a.attnum,'SELECT'),
        pg_catalog.char_length(COALESCE(pg_catalog.col_description(a.attrelid,a.attnum),'')) > 512
 FROM pg_catalog.pg_attribute AS a
+CROSS JOIN LATERAL (SELECT pg_catalog.left(COALESCE(pg_catalog.col_description(a.attrelid,a.attnum),''),512) AS bounded) AS notes
 JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
 LEFT JOIN pg_catalog.pg_type AS base ON base.oid = t.typbasetype
 WHERE a.attrelid = ANY ($1::oid[]) AND a.attnum > 0 AND NOT a.attisdropped
@@ -126,22 +138,28 @@ LIMIT $2`
 // InspectPostgreSQL reads metadata and bounded identification aggregates in one
 // read-only snapshot. Business row values never leave the source database.
 func InspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowInsecureLoopback bool) ([]PostgreSQLTable, error) {
-	return inspectPostgreSQL(ctx, dsn, schemas, allowInsecureLoopback, false)
+	return inspectPostgreSQL(ctx, dsn, schemas, allowInsecureLoopback, false, true)
 }
 
 // InspectPostgreSQLDockerSample uses the local Docker sample transport policy.
 func InspectPostgreSQLDockerSample(ctx context.Context, dsn string, schemas []string) ([]PostgreSQLTable, error) {
-	return inspectPostgreSQL(ctx, dsn, schemas, false, true)
+	return inspectPostgreSQL(ctx, dsn, schemas, false, true, true)
 }
 
-func inspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowInsecureLoopback, dockerSample bool) ([]PostgreSQLTable, error) {
+// InspectManagedPostgreSQL keeps free text in the source database. Only local
+// discovery agents may read comments to run customer-defined rules.
+func InspectManagedPostgreSQL(ctx context.Context, dsn string, schemas []string, dockerSample bool) ([]PostgreSQLTable, error) {
+	return inspectPostgreSQL(ctx, dsn, schemas, false, dockerSample, false)
+}
+
+func inspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowInsecureLoopback, dockerSample, includeComments bool) ([]PostgreSQLTable, error) {
 	tables := make([]PostgreSQLTable, 0)
 	err := withPostgreSQLCatalog(ctx, dsn, schemas, allowInsecureLoopback, dockerSample, func(ctx context.Context, tx pgx.Tx, schemas []string) error {
-		ids, positions, err := postgresInspectTables(ctx, tx, schemas, &tables)
+		ids, positions, err := postgresInspectTables(ctx, tx, schemas, &tables, includeComments)
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		if err := postgresInspectColumns(ctx, tx, ids, positions, tables); err != nil {
+		if err := postgresInspectColumns(ctx, tx, ids, positions, tables, includeComments); err != nil {
 			return err
 		}
 		if err := postgresInspectGrants(ctx, tx, ids, positions, tables); err != nil {
@@ -160,8 +178,8 @@ func inspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowI
 	return tables, nil
 }
 
-func postgresInspectTables(ctx context.Context, tx pgx.Tx, schemas []string, tables *[]PostgreSQLTable) ([]uint32, map[uint32]int, error) {
-	rows, err := tx.Query(ctx, postgresInspectTableQuery, schemas, maxAssets+1)
+func postgresInspectTables(ctx context.Context, tx pgx.Tx, schemas []string, tables *[]PostgreSQLTable, includeComments bool) ([]uint32, map[uint32]int, error) {
+	rows, err := tx.Query(ctx, postgresInspectTableQuery, schemas, maxAssets+1, includeComments)
 	if err != nil {
 		return nil, nil, errReadPostgreSQLCatalog
 	}
@@ -197,8 +215,8 @@ func postgresInspectTables(ctx context.Context, tx pgx.Tx, schemas []string, tab
 	return ids, positions, nil
 }
 
-func postgresInspectColumns(ctx context.Context, tx pgx.Tx, ids []uint32, positions map[uint32]int, tables []PostgreSQLTable) error {
-	rows, err := tx.Query(ctx, postgresInspectColumnQuery, ids, maxPostgreSQLColumns+1)
+func postgresInspectColumns(ctx context.Context, tx pgx.Tx, ids []uint32, positions map[uint32]int, tables []PostgreSQLTable, includeComments bool) error {
+	rows, err := tx.Query(ctx, postgresInspectColumnQuery, ids, maxPostgreSQLColumns+1, includeComments)
 	if err != nil {
 		return errReadPostgreSQLCatalog
 	}
@@ -216,6 +234,9 @@ func postgresInspectColumns(ctx context.Context, tx pgx.Tx, ids []uint32, positi
 			return errReadPostgreSQLCatalog
 		}
 		column.Sensitivity = PostgreSQLMetadataSensitivity(column.Name, column.Type, column.Comment)
+		if !includeComments {
+			column.Comment = ""
+		}
 		table := &tables[positions[id]]
 		if commentTruncated {
 			table.MetadataStatus = "partial"

@@ -83,7 +83,7 @@ func (s *Store) ScenarioTaskData(ctx context.Context, ws, actor, assetID, activi
  CASE WHEN NOT s.enabled THEN 'paused'
  WHEN NOT EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner') THEN 'revoked'
  WHEN r.id IS NULL THEN 'never_run' WHEN r.status<>'success' THEN 'failed'
- WHEN r.source_revision<>s.revision OR r.mode<>'collect' OR r.observed_at<now()-make_interval(mins=>greatest(s.interval_minutes*3,60)) THEN 'stale' ELSE 'current' END,r.observed_at
+ WHEN s.rules_pending OR r.source_revision<>s.revision OR r.mode<>'collect' OR r.observed_at<now()-make_interval(mins=>greatest(s.interval_minutes*3,60)) THEN 'stale' ELSE 'current' END,r.observed_at
  FROM plume.discovery_sources s LEFT JOIN plume.discovery_runs r ON r.id=s.latest_run_id AND r.workspace_id=s.workspace_id WHERE s.workspace_id=$1
  UNION ALL
  SELECT 'automation:'||j.id,COALESCE(j.source,'关联检查'),j.provider,

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -10,12 +11,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var evidenceTicketRefPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func ValidEvidenceTicketRef(ref string) bool { return evidenceTicketRefPattern.MatchString(ref) }
 func (s *Store) AddEvidence(ctx context.Context, workspaceID, actorID, checkID int64, input EvidenceInput) error {
 	if strings.EqualFold(strings.TrimSpace(input.SourceSystem), aiRuntimeEvidenceSource) {
 		return ErrInvalid
 	}
 	if err := validateEvidence(&input); err != nil {
 		return err
+	}
+
+	if input.Feishu == nil {
+		input.SourceSystem = "manual"
+		if !ValidEvidenceTicketRef(input.SourceRecord) {
+			input.SourceRecord = "manual"
+		}
+		input.Summary = input.Kind
 	}
 
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -86,6 +98,7 @@ func addEvidenceTx(ctx context.Context, tx pgx.Tx, check Check, actorID int64, i
 	default:
 		return 0, ErrInvalid
 	}
+	input.SourceSystem, input.SourceRecord, input.Summary = checkEvidenceText(input.Kind, input.SourceSystem, input.SourceRecord, input.Summary, input.Feishu)
 	var evidenceID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO plume.check_evidence (
@@ -360,6 +373,6 @@ func (s *Store) ReviewCheck(ctx context.Context, workspaceID, actorID, checkID, 
 		`, checkID, status); err != nil {
 			return err
 		}
-		return recordCheckEvent(ctx, tx, checkID, actorID, decision, note)
+		return recordCheckEvent(ctx, tx, checkID, actorID, decision, decision)
 	})
 }

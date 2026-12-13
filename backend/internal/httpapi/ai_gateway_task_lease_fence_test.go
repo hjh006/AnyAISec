@@ -34,7 +34,7 @@ func TestGatewayTaskLeaseHTTPRejectsLegacyAdmissionAndReplay(t *testing.T) {
 	}
 	control := strings.Repeat("lease-control-token", 3)
 	t.Setenv("SCARLET_GATEWAY_CONTROL_TOKENS", gatewayHTTPJSON(t, map[string]string{f.ws.Slug: control}))
-	fact := gatewaygovernance.TaskCheckInput{TaskContext: gatewaygovernance.TaskContext{TaskID: task.ID, TaskStepID: "lease-http-step-0001", TaskStepDigest: strings.Repeat("d", 64), LeaseProtocolVersion: gatewaygovernance.TaskLeaseProtocolVersion}, WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(credential.Token), ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, Kind: "model", ModelID: "model"}
+	fact := gatewaygovernance.TaskCheckInput{TaskContext: gatewaygovernance.TaskContext{TaskID: task.ID, TaskStepID: "22222222222222222222222222222222", TaskStepDigest: strings.Repeat("d", 64), LeaseProtocolVersion: gatewaygovernance.TaskLeaseProtocolVersion}, WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(credential.Token), ApplicationID: "app", PrincipalID: "principal", CatalogDigest: cfg.CatalogDigest, Kind: "model", ModelID: "model"}
 	legacy := fact
 	legacy.LeaseProtocolVersion = ""
 	identityHTTPRequest(t, f.handler, "POST", machine+"/task/check", gatewayHTTPJSON(t, legacy), nil, control, 403)
@@ -64,14 +64,9 @@ func TestGatewayTaskLeaseHTTPRejectsLegacyAdmissionAndReplay(t *testing.T) {
 	}
 	// A real earlier reservation must not make a legacy replay bypass the gate.
 	identityHTTPRequest(t, f.handler, "POST", machine+"/authorize", gatewayHTTPJSON(t, missing), nil, control, 403)
-	audit := aisecurity.AuditRecord{AttemptID: "lease-http-attempt-0001", EventID: "lease-http-event-0001", RequestID: authInput.RequestID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{TaskID: task.ID, TaskPurpose: task.Purpose, TaskScopeDigest: task.ScopeDigest, LeaseChainDigest: grant.LeaseChainDigest, LeaseProtocolVersion: grant.LeaseProtocolVersion, Kind: "model", Outcome: "allow", CatalogDigest: cfg.CatalogDigest, RequestDigest: authInput.RequestDigest, ApplicationID: "app", PrincipalID: "principal", Categories: []string{}, AllowedDocumentIDs: []string{}}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
-	settlement := store.GatewaySettlement{WorkspaceSlug: f.ws.Slug, ReservationID: admission.ReservationID, RequestDigest: authInput.RequestDigest, Audit: &audit}
-	identityHTTPRequest(t, f.handler, "POST", machine+"/settle", gatewayHTTPJSON(t, settlement), nil, control, 200)
-	rawAudit, err := json.Marshal(audit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	completion := gatewaygovernance.TaskCompleteInput{TaskCheckInput: fact, Audit: rawAudit, Sources: []gatewaygovernance.TaskSource{}}
+	audit := aisecurity.AuditRecord{AttemptID: "lease-http-attempt-0001", EventID: strings.Repeat("c", 32), RequestID: authInput.RequestID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{TaskID: task.ID, TaskPurpose: task.Purpose, TaskScopeDigest: task.ScopeDigest, LeaseChainDigest: grant.LeaseChainDigest, LeaseProtocolVersion: grant.LeaseProtocolVersion, Kind: "model", Outcome: "allow", CatalogDigest: cfg.CatalogDigest, RequestDigest: authInput.RequestDigest, ApplicationID: "app", PrincipalID: "principal", Categories: []string{}, AllowedDocumentIDs: []string{}}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
+	postGatewayResultFixture(t, f, control, resultEnvelopeJSON(t, audit, admission.ReservationID, authInput.RequestDigest), 200)
+	completion := gatewaygovernance.TaskResultCompletion{TaskCheckInput: fact, EventID: audit.EventID}
 	legacyCompletion := completion
 	legacyCompletion.LeaseChainDigest = ""
 	identityHTTPRequest(t, f.handler, "POST", machine+"/task/steps/complete", gatewayHTTPJSON(t, legacyCompletion), nil, control, 403)

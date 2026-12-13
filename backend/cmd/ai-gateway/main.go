@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -34,7 +36,11 @@ func privateFile(path string, limit int64) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
 		return nil, errors.New("deployment files must be private bounded regular files")
 	}
-	return io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, errors.New("private deployment file unreadable or too large")
+	}
+	return raw, nil
 }
 func decode(path string, limit int64, dst any) error {
 	raw, err := privateFile(path, limit)
@@ -54,36 +60,52 @@ func decode(path string, limit int64, dst any) error {
 }
 
 func run() error {
-	listen := flag.String("listen", "127.0.0.1:8905", "Scarlet gateway listener")
-	catalogPath := flag.String("catalog", "", "private trusted catalog JSON")
-	bindingsPath := flag.String("bindings", "", "private runtime target/credential/tool bindings")
-	profilePath := flag.String("bifrost-profile", "", "private fixed Bifrost profile")
-	docPath := flag.String("documents", "", "private local document snapshot")
-	docSourceURL := flag.String("document-source-url", "", "fixed private HTTPS authorized document source")
-	docSourceToken := flag.String("document-source-token-file", "", "private document source token file")
-	auditPath := flag.String("audit", "", "durable private content-free audit JSONL")
-	journalPath := flag.String("journal", "", "durable exclusive nonce journal")
-	binary := flag.String("bifrost-binary", "", "managed Bifrost OSS binary (required outside synthetic mode)")
-	controlURL := flag.String("control-url", "", "fixed HTTPS governance controller URL")
-	controlTokenPath := flag.String("control-token-file", "", "private node-to-controller token file")
-	workspace := flag.String("workspace", "", "controller-bound workspace slug")
+	flags := flag.NewFlagSet("ai-gateway", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	listen := flags.String("listen", "127.0.0.1:8905", "Scarlet gateway listener")
+	catalogPath := flags.String("catalog", "", "private trusted catalog JSON")
+	bindingsPath := flags.String("bindings", "", "private runtime target/credential/tool bindings")
+	profilePath := flags.String("bifrost-profile", "", "private fixed Bifrost profile")
+	autoRevision := flags.Int64("auto-profile-revision", 0, "published revision for automatic model profiles using local environment references")
+	docPath := flags.String("documents", "", "private local document snapshot")
+	docSourceURL := flags.String("document-source-url", "", "fixed private HTTPS authorized document source")
+	docSourceToken := flags.String("document-source-token-file", "", "private document source token file")
+	auditPath := flags.String("audit", "", "durable private content-free audit JSONL")
+	journalPath := flags.String("journal", "", "durable exclusive nonce journal")
+	binary := flags.String("bifrost-binary", "", "managed Bifrost OSS binary (required outside synthetic mode)")
+	controlURL := flags.String("control-url", "", "fixed HTTPS governance controller URL")
+	controlTokenPath := flags.String("control-token-file", "", "private node-to-controller token file")
+	privacyKeyFile := flags.String("privacy-key-file", "", "customer-only workspace HMAC key (64 hex digits)")
+	workspace := flags.String("workspace", "", "controller-bound workspace slug")
 	defaultNode, _ := os.Hostname()
-	nodeID := flag.String("node-id", defaultNode, "stable controller-scoped node identifier")
-	cert := flag.String("tls-cert", "", "public HTTPS certificate")
-	key := flag.String("tls-key", "", "public HTTPS private key")
-	mediaURL := flag.String("media-inspector-url", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_URL"), "fixed private media inspection endpoint")
-	mediaTokenFile := flag.String("media-inspector-token-file", "", "private media inspection token")
-	mediaCA := flag.String("media-inspector-ca-file", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_CA_FILE"), "additional public CA for scanner TLS only")
-	healthListen := flag.String("health-listen", "127.0.0.1:8906", "private loopback health listener")
-	checkReady := flag.Bool("check-ready", false, "check existing gateway readiness without loading credentials or journals")
-	tesseract := flag.String("media-tesseract", "", "absolute Tesseract executable")
-	whisper := flag.String("media-whisper", "", "absolute whisper-cli executable")
-	whisperModel := flag.String("media-whisper-model", "", "private pinned speech model")
-	whisperHash := flag.String("media-whisper-model-sha256", "", "pinned speech model SHA256")
-	mediaLanguages := flag.String("media-languages", "eng", "installed OCR languages")
-	local := flag.Bool("local", false, "synthetic loopback HTTP test mode")
-	flag.Parse()
-	if flag.NArg() != 0 {
+	nodeID := flags.String("node-id", defaultNode, "stable controller-scoped node identifier")
+	cert := flags.String("tls-cert", "", "public HTTPS certificate")
+	key := flags.String("tls-key", "", "public HTTPS private key")
+	mediaURL := flags.String("media-inspector-url", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_URL"), "fixed private media inspection endpoint")
+	mediaTokenFile := flags.String("media-inspector-token-file", "", "private media inspection token")
+	mediaCA := flags.String("media-inspector-ca-file", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_CA_FILE"), "additional public CA for scanner TLS only")
+	healthListen := flags.String("health-listen", "127.0.0.1:8906", "private loopback health listener")
+	checkReady := flags.Bool("check-ready", false, "check existing gateway readiness without loading credentials or journals")
+	tesseract := flags.String("media-tesseract", "", "absolute Tesseract executable")
+	whisper := flags.String("media-whisper", "", "absolute whisper-cli executable")
+	whisperModel := flags.String("media-whisper-model", "", "private pinned speech model")
+	whisperHash := flags.String("media-whisper-model-sha256", "", "pinned speech model SHA256")
+	mediaLanguages := flags.String("media-languages", "eng", "installed OCR languages")
+	local := flags.Bool("local", false, "synthetic loopback HTTP test mode")
+	// Keep private environment defaults out of help and parser diagnostics.
+	for _, name := range []string{"node-id", "media-inspector-url", "media-inspector-ca-file"} {
+		flags.Lookup(name).DefValue = ""
+	}
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(os.Stdout)
+			fmt.Fprintln(os.Stdout, "Usage of ai-gateway:")
+			flags.PrintDefaults()
+			return nil
+		}
+		return errors.New("invalid gateway options; use -help for supported arguments")
+	}
+	if flags.NArg() != 0 {
 		return errors.New("unexpected gateway arguments")
 	}
 	if readinessAddress(*healthListen) != nil {
@@ -95,8 +117,8 @@ func run() error {
 	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$`).MatchString(*nodeID) {
 		return errors.New("valid node-id required")
 	}
-	if *catalogPath == "" || *bindingsPath == "" || *profilePath == "" || *auditPath == "" || *journalPath == "" {
-		return errors.New("catalog, bindings, bifrost-profile, audit and journal required")
+	if *catalogPath == "" || *auditPath == "" || *journalPath == "" || *autoRevision < 0 || (*profilePath == "") == (*autoRevision == 0) || *bindingsPath == "" && *autoRevision == 0 {
+		return errors.New("catalog, audit, journal and either automatic profiles or fixed profile with bindings required")
 	}
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil {
@@ -109,7 +131,23 @@ func run() error {
 	} else if *cert == "" || *key == "" || *binary == "" || *controlURL == "" || *controlTokenPath == "" || *workspace == "" {
 		return errors.New("production requires HTTPS, managed Bifrost and remote governance")
 	}
-	profiles, err := loadProfiles(*profilePath, *local)
+	var profiles []aisecurity.BifrostProfile
+	var automatic map[string]int
+	var automaticDigest string
+	if *autoRevision > 0 {
+		var c aisecurity.Config
+		if err := decode(*catalogPath, 4<<20, &c); err != nil {
+			return err
+		}
+		profiles, automatic, err = aisecurity.AutomaticGatewayProfiles(c, *autoRevision)
+		if err != nil {
+			return err
+		}
+		automaticDigest = aisecurity.ConfigDigest(c)
+		profiles, err = resolveProfiles(profiles, *local)
+	} else {
+		profiles, err = loadProfiles(*profilePath, *local)
+	}
 	if err != nil {
 		return err
 	}
@@ -121,8 +159,10 @@ func run() error {
 		} `json:"targets"`
 		Tools []aisecurity.GatewayTool `json:"tools"`
 	}
-	if err := decode(*bindingsPath, 1<<20, &bindings); err != nil {
-		return err
+	if *bindingsPath != "" {
+		if err := decode(*bindingsPath, 1<<20, &bindings); err != nil {
+			return err
+		}
 	}
 	targets := map[string]aisecurity.Target{}
 	for name, binding := range bindings.Targets {
@@ -136,10 +176,19 @@ func run() error {
 		}
 		targets[name] = aisecurity.Target{URL: binding.URL, Authorization: auth}
 	}
+	for ref, n := range automatic {
+		if _, ok := targets[ref]; ok {
+			return errors.New("automatic profile target cannot be overridden")
+		}
+		targets[ref] = aisecurity.Target{URL: aisecurity.BifrostRuntimeURL(profiles[n])}
+	}
 	catalog := func(context.Context) (aisecurity.Config, error) {
 		var c aisecurity.Config
 		if err := decode(*catalogPath, 4<<20, &c); err != nil {
 			return c, err
+		}
+		if automaticDigest != "" && aisecurity.ConfigDigest(c) != automaticDigest {
+			return c, errors.New("automatic profile catalog changed; reload the published revision")
 		}
 		return c, aisecurity.ValidateBifrostCatalogProfiles(profiles, c, targets)
 	}
@@ -153,7 +202,7 @@ func run() error {
 	defer journal.Close()
 	appendAudit, closeAudit, err := aisecurity.AppendAudit(*auditPath)
 	if err != nil {
-		return err
+		return errors.New("private result audit file unavailable")
 	}
 	defer closeAudit()
 	var documents func(context.Context) (map[string]aisecurity.LocalDocument, error)
@@ -178,6 +227,9 @@ func run() error {
 		return errors.New("document source endpoint required")
 	}
 	if *docPath != "" {
+		if !*local || *controlURL != "" {
+			return errors.New("full document snapshots require isolated synthetic mode; configure a document source")
+		}
 		documents = func(context.Context) (map[string]aisecurity.LocalDocument, error) {
 			var rows []aisecurity.LocalDocument
 			if err := decode(*docPath, 8<<20, &rows); err != nil {
@@ -199,10 +251,46 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		controller, err = aisecurity.NewGatewayController(aisecurity.GatewayControllerOptions{URL: *controlURL, Token: strings.TrimSpace(string(raw)), WorkspaceSlug: *workspace, Profiles: profiles, Catalog: catalog, AllowLoopback: *local})
+		var privacyKey []byte
+		if *privacyKeyFile != "" {
+			encoded, e := privateFile(*privacyKeyFile, 256)
+			if e != nil {
+				return errors.New("workspace privacy key unavailable")
+			}
+			privacyKey, e = hex.DecodeString(strings.TrimSpace(string(encoded)))
+			if e != nil || len(privacyKey) != 32 {
+				return errors.New("invalid workspace privacy key")
+			}
+		}
+		controller, err = aisecurity.NewGatewayController(aisecurity.GatewayControllerOptions{LocalAudit: appendAudit, ResultJournal: *journalPath, PrivacyKey: privacyKey, URL: *controlURL, Token: strings.TrimSpace(string(raw)), WorkspaceSlug: *workspace, Profiles: profiles, Catalog: catalog, AllowLoopback: *local})
 		if err != nil {
 			return err
 		}
+		defer controller.Close()
+		recoverCtx, stopRecovery := context.WithCancel(context.Background())
+		recoveryDone := make(chan struct{})
+		go func() {
+			defer close(recoveryDone)
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				batch, cancel := context.WithTimeout(recoverCtx, 12*time.Second)
+				confirmed, err := controller.RecoverPendingResults(batch)
+				cancel()
+				if err != nil && recoverCtx.Err() == nil {
+					fmt.Fprintln(os.Stderr, "gateway result recovery incomplete")
+				}
+				if confirmed > 0 {
+					fmt.Fprintf(os.Stderr, "gateway confirmed %d pending results\n", confirmed)
+				}
+				select {
+				case <-recoverCtx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		defer func() { stopRecovery(); <-recoveryDone }()
 	}
 	var media aisecurity.MediaProcessor
 	if *mediaURL != "" {
@@ -237,13 +325,10 @@ func run() error {
 		}
 	}
 	options := aisecurity.RuntimeOptions{ResolveDocuments: resolveDocuments, MediaProcessor: media, Catalog: catalog, Credentials: bindings.Credentials, Targets: targets, Documents: documents, Journal: journal, AllowLoopback: true, Audit: func(ctx context.Context, a aisecurity.AuditRecord) error {
-		if err := appendAudit(a); err != nil {
-			return err
-		}
 		if controller != nil {
 			return controller.Audit(ctx, a)
 		}
-		return nil
+		return appendAudit(a)
 	}}
 	gatewayOptions := aisecurity.GatewayOptions{Runtime: options, Tools: bindings.Tools, BifrostProfiles: profiles}
 	if controller != nil {
@@ -251,8 +336,8 @@ func run() error {
 		gatewayOptions.Runtime.TaskControl = controller.TaskControl
 		gatewayOptions.BeforeExecute = controller.BeforeExecute
 		gatewayOptions.DiscoverTools = controller.DiscoverTools
+		gatewayOptions.DiscoverModels = controller.DiscoverModels
 		gatewayOptions.FallbackModels = controller.FallbackModels
-		gatewayOptions.Runtime.Cache = controller
 		controller.SetCapabilities(media != nil, documents != nil || resolveDocuments != nil)
 	}
 	handler, err := aisecurity.NewGateway(gatewayOptions)
@@ -266,7 +351,7 @@ func run() error {
 		if *binary != "" {
 			dir, err := os.MkdirTemp("", "scarlet-bifrost-")
 			if err != nil {
-				return err
+				return errors.New("private Bifrost configuration directory unavailable")
 			}
 			defer os.RemoveAll(dir)
 			config, err := aisecurity.BifrostConfig(profile, *local)
@@ -274,7 +359,7 @@ func run() error {
 				return err
 			}
 			if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); err != nil {
-				return err
+				return errors.New("could not write private Bifrost configuration")
 			}
 			child := exec.Command(*binary, "-host", "127.0.0.1", "-port", fmt.Sprint(profile.Port), "-app-dir", dir)
 			child.Env = []string{profile.APIKeyEnv + "=" + os.Getenv(profile.APIKeyEnv)}
@@ -284,7 +369,8 @@ func run() error {
 				}
 			}
 			child.Env = append(child.Env, "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=", "NO_PROXY=*")
-			child.Stdout, child.Stderr = os.Stdout, os.Stderr
+			// Third-party process diagnostics can include provider responses.
+			child.Stdout, child.Stderr = io.Discard, io.Discard
 			if err := child.Start(); err != nil {
 				return errors.New("fixed Bifrost process could not start")
 			}
@@ -319,7 +405,13 @@ func run() error {
 	if err != nil {
 		return errors.New("private health listener unavailable")
 	}
-	healthServer := &http.Server{Handler: readinessHandler(dependencies), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
+	var controllerReadiness *dependencyReadiness
+	if controller != nil {
+		controllerReadiness = &dependencyReadiness{}
+	}
+	// net/http transport and panic diagnostics can include untrusted text and client addresses.
+	privateLog := log.New(io.Discard, "", 0)
+	healthServer := &http.Server{Handler: readinessHandler(dependencies, controllerReadiness), ErrorLog: privateLog, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
 	defer healthServer.Close()
 	monitorCtx, cancelMonitor := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
@@ -328,7 +420,7 @@ func run() error {
 		monitorDependencies(monitorCtx, dependencies, checkDependencies, 30*time.Second)
 	}()
 	defer func() { cancelMonitor(); <-monitorDone }()
-	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	server := &http.Server{Addr: *listen, Handler: handler, ErrorLog: privateLog, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	serverExit := make(chan error, 2)
 	go func() { serverExit <- healthServer.Serve(healthListener) }()
 	go func() {
@@ -362,7 +454,7 @@ func run() error {
 				} else {
 					failures = 0
 				}
-				_ = controller.Heartbeat(heartbeatCtx, *nodeID, status, failures)
+				controllerReadiness.record(controller.Heartbeat(heartbeatCtx, *nodeID, status, failures))
 				select {
 				case <-heartbeatCtx.Done():
 					return
@@ -383,7 +475,11 @@ func run() error {
 	case <-childExit:
 		err = errors.New("fixed Bifrost process stopped; gateway stopped closed")
 	case err = <-serverExit:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			err = errors.New("gateway listener or TLS configuration unavailable")
+		}
 	}
+	_ = healthServer.Close()
 	bounded, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = server.Shutdown(bounded)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/endpointguard"
+	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
 )
 
@@ -23,11 +24,17 @@ func TestEndpointMetadataAuditAndOutbox(t *testing.T) {
 		if strings.Contains(string(raw), "private@example.test") || strings.Contains(string(raw), "private-path") {
 			t.Error("raw endpoint source entered projection")
 		}
+		var result store.SecurityEventInput
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Error("invalid event")
+		} else if _, err := store.ProjectExternalEvent(result, nil, "", time.Now()); err != nil {
+			t.Error("unprojected event on wire")
+		}
 		count.Add(1)
 		w.WriteHeader(201)
 	}))
 	defer s.Close()
-	c := &endpointClient{origin: s.URL, key: []byte(strings.Repeat("k", 32)), scope: "test", device: strings.Repeat("a", 64), http: s.Client()}
+	c := &endpointClient{origin: s.URL, token: "spr_" + strings.Repeat("A", 43), key: []byte(strings.Repeat("k", 32)), scope: "test", device: strings.Repeat("a", 64), http: s.Client()}
 	root, e := os.OpenRoot(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -42,8 +49,20 @@ func TestEndpointMetadataAuditAndOutbox(t *testing.T) {
 	c.origin = "http://127.0.0.1:1"
 	c.http.Timeout = 100 * time.Millisecond
 	event := c.event("offline", fact)
+	event.Rule = "endpoint:content_changed"
+	event.Service = "private-path"
 	if deliver(context.Background(), c, root, event) == nil {
 		t.Fatal("offline audit pretended success")
+	}
+	name := c.ref("outbox", event.EventID) + ".json"
+	disk, err := root.ReadFile(name)
+	if err != nil || strings.Contains(string(disk), event.Service) || strings.Contains(string(disk), event.Rule) {
+		t.Fatal("outbox did not retain the projected result")
+	}
+	// Recreate an old queue entry as written before client-side projection.
+	legacy, err := json.Marshal(event)
+	if err != nil || root.WriteFile(name, legacy, 0600) != nil {
+		t.Fatal("could not prepare synthetic legacy outbox")
 	}
 	// An explicit replay sends the exact stored timestamp and event ID; it
 	// does not invoke any USB/clipboard/printer action.

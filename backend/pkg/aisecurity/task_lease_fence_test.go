@@ -319,72 +319,9 @@ func TestTaskLeaseChangeAfterCacheHitSuppressesStoredOutput(t *testing.T) {
 	}
 }
 
-func TestTaskLeaseCacheControllerCarriesTrustedCallContext(t *testing.T) {
-	tasks := newTestTaskController()
-	c := fixture()
-	c.Documents[0].Categories = nil
-	c.Models[0].ResponseFormat = "openai_chat"
-	r := leaseModelRequest("lease-cache-transport-0001")
-	var gets, puts atomic.Int32
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, in *http.Request) {
-		var scope gatewaygovernance.CacheScope
-		switch in.URL.Path {
-		case "/api/v1/internal/ai-gateway/cache/get":
-			gets.Add(1)
-			if err := json.NewDecoder(in.Body).Decode(&scope); err != nil {
-				t.Error(err)
-			}
-		case "/api/v1/internal/ai-gateway/cache/put":
-			puts.Add(1)
-			var put gatewaygovernance.CachePut
-			if err := json.NewDecoder(in.Body).Decode(&put); err != nil {
-				t.Error(err)
-			}
-			scope = put.CacheScope
-		default:
-			t.Error("unexpected control operation", in.URL.Path)
-			w.WriteHeader(404)
-			return
-		}
-		if scope.TaskID != r.TaskID || scope.TaskStepID != r.RequestID || scope.TaskStepDigest != RequestDigest(r) || scope.LeaseChainDigest != tasks.grant.LeaseChainDigest || scope.LeaseProtocolVersion != gatewaygovernance.TaskLeaseProtocolVersion {
-			t.Error("cache transport lost trusted current step/epoch", scope.TaskContext)
-			w.WriteHeader(403)
-			return
-		}
-		if strings.HasSuffix(in.URL.Path, "/get") {
-			_, _ = io.WriteString(w, `{"hit":false}`)
-		} else {
-			w.WriteHeader(204)
-		}
-	}))
-	defer control.Close()
-	client, err := NewGatewayController(GatewayControllerOptions{URL: control.URL, Token: strings.Repeat("x", 32), WorkspaceSlug: "workspace", Catalog: func(context.Context) (Config, error) { return c, nil }, AllowLoopback: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"object":"chat.completion","model":"enterprise","choices":[{"index":0,"message":{"role":"assistant","content":"checked output"},"finish_reason":"stop"}]}`)
-	}))
-	defer up.Close()
-	h, _ := runtimeFixture(t, func(context.Context) (Config, error) { return c, nil }, up.URL, nil, nil)
-	o := h.(*runtimeHandler).options
-	o.TaskControl, o.Cache = tasks.call, client
-	g, err := NewGateway(GatewayOptions{Runtime: o, BeforeExecute: func(ctx context.Context, fact GatewayAuthorization) error {
-		if fact.LeaseChainDigest != tasks.grant.LeaseChainDigest {
-			return errors.New("authorization epoch missing")
-		}
-		chain := ctx.Value(gatewayFallbackKey{}).(*gatewayFallbackChain)
-		chain.PreviousReservationID = strings.Repeat("a", 32)
-		return nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(wire(r))
-	if out := gatewayRequest(g, "/v1/execute", aliceToken, string(raw), ""); out.Code != 200 {
-		t.Fatal(out.Code, out.Body.String())
-	}
-	if gets.Load() != 1 || puts.Load() != 1 {
-		t.Fatal("cache controller transport not exercised", gets.Load(), puts.Load())
+func TestControllerCannotTransportModelCache(t *testing.T) {
+	// A configured control-plane client must never provide the content-bearing cache API.
+	if _, ok := any(&GatewayController{}).(ModelCache); ok {
+		t.Fatal("controller implements a remote model output cache")
 	}
 }

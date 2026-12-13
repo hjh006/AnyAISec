@@ -15,9 +15,9 @@ func (s *server) gatewayTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/{task}/steps", s.workspace(false, s.getGatewayTaskSteps))
 	mux.HandleFunc("GET "+base+"/{task}", s.workspace(false, s.getGatewayTask))
 	mux.HandleFunc("POST "+base+"/{task}/status", s.workspace(false, s.setGatewayTaskStatus))
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/check", s.checkGatewayTask)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/admit", s.admitGatewayTask)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/complete", s.completeGatewayTask)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/check", privateGatewayNode(s.checkGatewayTask))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/admit", privateGatewayNode(s.admitGatewayTask))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/complete", privateGatewayNode(s.completeGatewayTask))
 }
 
 func gatewayTaskLimit(r *http.Request) (int, error) {
@@ -35,16 +35,22 @@ func gatewayTaskLimit(r *http.Request) (int, error) {
 	return n, nil
 }
 func (s *server) getGatewayTasks(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	query, e := exactQuery(r, "limit", "after")
+	if e != nil {
+		gatewayFailure(w, e)
+		return
+	}
 	limit, e := gatewayTaskLimit(r)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
 	}
-	out, e := s.store.GatewayTasks(r.Context(), ws.ID, u.ID, r.URL.Query().Get("after"), limit)
+	out, e := s.store.GatewayTasks(r.Context(), ws.ID, u.ID, query.Get("after"), limit)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, out)
 }
 func (s *server) createGatewayTask(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
@@ -57,9 +63,15 @@ func (s *server) createGatewayTask(w http.ResponseWriter, r *http.Request, u sto
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 201, out)
 }
 func (s *server) getGatewayTask(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	_, e := exactQuery(r, "limit")
+	if e != nil {
+		gatewayFailure(w, e)
+		return
+	}
 	limit, e := gatewayTaskLimit(r)
 	if e != nil {
 		gatewayFailure(w, e)
@@ -70,19 +82,26 @@ func (s *server) getGatewayTask(w http.ResponseWriter, r *http.Request, u store.
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, out)
 }
 func (s *server) getGatewayTaskSteps(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	limit, err := gatewayTaskLimit(r)
-	if err != nil || len(r.URL.Query()["before"]) > 1 {
-		gatewayFailure(w, store.ErrInvalid)
-		return
-	}
-	out, err := s.store.GatewayTaskSteps(r.Context(), ws.ID, u.ID, r.PathValue("task"), r.URL.Query().Get("before"), limit)
+	query, err := exactQuery(r, "limit", "before")
 	if err != nil {
 		gatewayFailure(w, err)
 		return
 	}
+	limit, err := gatewayTaskLimit(r)
+	if err != nil {
+		gatewayFailure(w, store.ErrInvalid)
+		return
+	}
+	out, err := s.store.GatewayTaskSteps(r.Context(), ws.ID, u.ID, r.PathValue("task"), query.Get("before"), limit)
+	if err != nil {
+		gatewayFailure(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, out)
 }
 
@@ -96,11 +115,15 @@ func (s *server) setGatewayTaskStatus(w http.ResponseWriter, r *http.Request, u 
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, out)
 }
 func (s *server) checkGatewayTask(w http.ResponseWriter, r *http.Request) {
 	var in gatewaygovernance.TaskCheckInput
-	if !readJSONLimit(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+		return
+	}
+	if !acceptNodeTaskInput(w, in) {
 		return
 	}
 	out, e := s.store.CheckGatewayTask(r.Context(), in)
@@ -112,7 +135,10 @@ func (s *server) checkGatewayTask(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) admitGatewayTask(w http.ResponseWriter, r *http.Request) {
 	var in gatewaygovernance.TaskCheckInput
-	if !readJSONLimit(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+		return
+	}
+	if !acceptNodeTaskInput(w, in) {
 		return
 	}
 	out, e := s.store.AdmitGatewayTask(r.Context(), in)
@@ -123,11 +149,14 @@ func (s *server) admitGatewayTask(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, out)
 }
 func (s *server) completeGatewayTask(w http.ResponseWriter, r *http.Request) {
-	var in gatewaygovernance.TaskCompleteInput
-	if !readJSONLimit(w, r, &in, 131072) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	var in gatewaygovernance.TaskResultCompletion
+	if !readCustomerJSON(w, r, &in, 131072) || !gatewayMachine(w, r, in.WorkspaceSlug) {
 		return
 	}
-	out, e := s.store.CompleteGatewayTask(r.Context(), in)
+	if !acceptNodeTaskInput(w, in.TaskCheckInput) {
+		return
+	}
+	out, e := s.store.CompleteGatewayResultTask(r.Context(), in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return

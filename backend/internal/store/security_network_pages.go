@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const securityNetworkBindingColumns = `id,revision,configuration,updated_at`
-const securityNetworkChangeColumns = `id,binding_id,binding_revision,proposal,status,created_by,created_at,reviewed_by,review_note,reviewed_at`
+const securityNetworkBindingColumns = `id,revision,configuration,updated_at,(SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1)`
+const securityNetworkChangeColumns = `id,binding_id,binding_revision,proposal,status,created_by,created_at,reviewed_by,reviewed_at,(SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1)`
 
 const SecurityNetworkBindingPageCoverage = "按关联ID倒序读取当前登记及修订，各页采用读取时事实，不构成跨页快照；登记关联不表示线路、设备或实际数据路径已观测。"
 const SecurityNetworkChangePageCoverage = "按变更ID倒序读取冻结提案与当前复核状态；复核状态变化可能改变后续筛选结果，接受提案不表示线路或防火墙已经执行变更。"
@@ -72,9 +72,11 @@ type SecurityPlatformPreview struct {
 func scanSecurityNetworkBinding(row pgx.Row) (out SecurityNetworkBinding, err error) {
 	var id int64
 	var raw json.RawMessage
-	err = row.Scan(&id, &out.Revision, &raw, &out.UpdatedAt)
+	var key flowResultKey
+	err = row.Scan(&id, &out.Revision, &raw, &out.UpdatedAt, &key)
 	if err == nil {
 		err = json.Unmarshal(raw, &out.SecurityNetworkBindingInput)
+		out.SecurityNetworkBindingInput = key.networkInput(out.SecurityNetworkBindingInput)
 		out.ID, out.ExpectedRevision, out.EvidenceType = id, 0, "declared"
 	}
 	return out, storeError(err)
@@ -110,24 +112,39 @@ func (s *Store) SecurityNetworkBindings(ctx context.Context, ws, actor int64, qu
 		if e := securityPlatformMember(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		// position treats '%' and '_' as literal search text, not SQL wildcards.
-		rows, e := tx.Query(ctx, `SELECT `+securityNetworkBindingColumns+` FROM plume.security_network_bindings WHERE workspace_id=$1 AND ($2::bigint=0 OR id<$2) AND ($3::text='' OR position(lower($3) in lower(concat_ws(' ',configuration->>'site',configuration->>'circuit',configuration->>'vrf',configuration->>'applicationRef',configuration->>'region',configuration->>'receiver',configuration->>'purpose',configuration->>'evidenceRef')))>0) ORDER BY id DESC LIMIT $4`, ws, before, query, limit+1)
-		if e != nil {
-			return e
+		// Filter only the displayed references. A substring search against the
+		// old configuration would reveal legacy text through result counts.
+		query = strings.ToLower(query)
+		fetch := limit + 1
+		if query != "" {
+			fetch = 200
 		}
-		defer rows.Close()
-		for rows.Next() {
-			if len(out.Items) == limit {
-				out.HasMore = true
-				break
-			}
-			item, e := scanSecurityNetworkBinding(rows)
+		for {
+			rows, e := tx.Query(ctx, `SELECT `+securityNetworkBindingColumns+` FROM plume.security_network_bindings WHERE workspace_id=$1 AND ($2::bigint=0 OR id<$2) ORDER BY id DESC LIMIT $3`, ws, before, fetch)
 			if e != nil {
 				return e
 			}
-			out.Items = append(out.Items, item)
+			batch, e := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SecurityNetworkBinding, error) {
+				return scanSecurityNetworkBinding(row)
+			})
+			if e != nil {
+				return e
+			}
+			for _, item := range batch {
+				if !item.matchesResult(query) {
+					continue
+				}
+				if len(out.Items) == limit {
+					out.HasMore = true
+					return nil
+				}
+				out.Items = append(out.Items, item)
+			}
+			if len(batch) < fetch {
+				return nil
+			}
+			before = batch[len(batch)-1].ID
 		}
-		return rows.Err()
 	})
 	if err == nil && out.HasMore {
 		out.NextCursor = aiOperationsNext(out.Items[len(out.Items)-1].ID, scope)

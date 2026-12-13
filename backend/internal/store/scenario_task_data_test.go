@@ -89,7 +89,7 @@ func TestScenarioTaskDataClassificationMaterialsAndAssessmentPrefill(t *testing.
 	if selected.Revision < 2 || selected.RevisionID == nil {
 		t.Fatal("missing current versioned template")
 	}
-	assessment, e := f.repo.CreateAssessment(ctx, f.ws.ID, f.user.ID, AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: *selected.RevisionID, Title: "Scope assessment", DueAt: time.Now().Add(24 * time.Hour)})
+	assessment, e := f.repo.CreateAssessment(ctx, f.ws.ID, f.user.ID, AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: *selected.RevisionID, DueAt: time.Now().Add(24 * time.Hour)})
 	want(e, nil)
 	contextAnswer := ""
 	for _, answer := range assessment.Answers {
@@ -100,11 +100,11 @@ func TestScenarioTaskDataClassificationMaterialsAndAssessmentPrefill(t *testing.
 			t.Fatal("partial classification filled compound required scope")
 		}
 	}
-	if !strings.Contains(contextAnswer, "education") && !strings.Contains(contextAnswer, "JY/T") {
+	if contextAnswer != "source_ref" {
 		t.Fatalf("classification context was not automatically adopted: %s", contextAnswer)
 	}
-	if !strings.Contains(contextAnswer, taxonomy.Name) || len(assessment.Gaps) == 0 {
-		t.Fatal("context lost taxonomy or falsely completed assessment")
+	if strings.Contains(contextAnswer, taxonomy.Name) || len(assessment.Gaps) == 0 {
+		t.Fatal("source reference retained a taxonomy name or falsely completed assessment")
 	}
 	continued, e := f.repo.ScenarioTaskData(ctx, f.ws.ID, f.user.ID, asset.ID, activity.ID, "personal", "pia")
 	want(e, nil)
@@ -155,7 +155,7 @@ func TestScenarioTaskDataCurrentDiscoveryAndFailedSource(t *testing.T) {
 	source, run := f.discovery(t, "mysql")
 	_ = source
 	run("collect", "success", []collector.DiscoveryTable{assessmentSourceTable("customers", "email")})
-	entries, e := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", "customers")
+	entries, e := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", CatalogFixtureRef("table", "mysql", "inventory", "inventory", "customers"))
 	if e != nil || len(entries) != 1 {
 		t.Fatal(e)
 	}

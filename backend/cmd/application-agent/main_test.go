@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
 )
 
 const validSnapshot = `{"items":[{"assetId":41,"facts":{"application_name":"Support assistant","application_vendor":"fixture-vendor","application_model":"fixture-model","application_region":"CN","application_retention":"30 days configured","application_training_use":"disabled","application_service_audience":"internal","application_knowledge_bases":"approved support documents","application_tools":"read-only ticket lookup","application_data_categories":"customer support metadata"}}]}`
@@ -28,6 +31,17 @@ func fixtureAgent(t *testing.T, source http.HandlerFunc) (config, *http.Client, 
 	t.Helper()
 	received := make(chan receivedObservation, 10)
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == agentpoll.PreflightPath {
+			var check agentpoll.PreflightRequest
+			if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer platform-fixture-token" || json.NewDecoder(r.Body).Decode(&check) != nil || check.Scope != (agentpoll.Scope{Channel: "application"}) || len(check.Nonce) != 32 {
+				t.Error("unexpected application preflight")
+				w.WriteHeader(401)
+				return
+			}
+			w.Header().Set(agentpoll.PreflightHeader, "v1."+check.Nonce)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != observationPath || r.Header.Get("Authorization") != "Bearer platform-fixture-token" {
 			t.Error("wrong platform method, path or source credential")
 			w.WriteHeader(401)
@@ -44,7 +58,7 @@ func fixtureAgent(t *testing.T, source http.HandlerFunc) (config, *http.Client, 
 		}
 		received <- receivedObservation{value, body}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"accepted":true}`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "batchId": value.BatchID, "status": value.Status, "replayed": false})
 	}))
 	sourceServer := httptest.NewServer(source)
 	c := config{platform: mustURL(t, platform.URL), sourceAPI: mustURL(t, sourceServer.URL+"/configuration"), platformToken: "platform-fixture-token", apiToken: "source-fixture-token"}
@@ -87,6 +101,15 @@ func TestApplicationAgentApprovedPullSeparatesCredentials(t *testing.T) {
 	observed := nextObservation(t, received)
 	if observed.Status != "success" || len(observed.Items) != 1 || observed.Items[0].AssetID != 41 || len(observed.Items[0].Facts) != 10 || len(observed.BatchID) != 32 || observed.ObservedAt.Before(before) || observed.ObservedAt.After(time.Now()) {
 		t.Fatal("wrong scoped observation")
+	}
+	facts := observed.Items[0].Facts
+	if facts["application_name"] != "configured" || facts["application_region"] != "CN" || facts["application_retention"] != "30 days" || facts["application_training_use"] != "disabled" {
+		t.Fatal("source metadata did not become configuration results")
+	}
+	for _, raw := range []string{"Support assistant", "fixture-vendor", "fixture-model", "approved support documents", "read-only ticket lookup", "customer support metadata"} {
+		if strings.Contains(output.String(), raw) || bytes.Contains(observed.body, []byte(raw)) {
+			t.Fatal("source fact text entered an observation or log")
+		}
 	}
 	for _, secret := range []string{c.platformToken, c.apiToken, c.platform.String(), c.sourceAPI.String()} {
 		if strings.Contains(output.String(), secret) || bytes.Contains(observed.body, []byte(secret)) {
@@ -143,7 +166,21 @@ func TestApplicationSnapshotRejectsUnknownAmbiguousOrUnboundedInput(t *testing.T
 	}
 }
 func TestApplicationFactsRejectCredentials(t *testing.T) {
-	for _, value := range []string{"Bearer synthetic-source-secret", "Basic dXNlcjpwYXNzd29yZA==", "api_key=synthetic-raw-secret", `"client_secret":"synthetic-value"`, "-----BEGIN PRIVATE KEY-----", "sk-proj-" + strings.Repeat("s", 24), "AKIA1234567890ABCDEF", "ghp_" + strings.Repeat("s", 24), "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.signaturefixturevalue", "https://user:synthetic-password@example.invalid/api", "https://example.invalid/api?token=synthetic-secret"} {
+	encode := base64.RawURLEncoding.EncodeToString
+	jwt := encode([]byte(`{"alg":"HS256"}`)) + "." + encode([]byte(`{"sub":"fixture"}`)) + "." + encode([]byte("synthetic-signature"))
+	for _, value := range []string{
+		"Bearer synthetic-source-secret",
+		"Basic " + base64.StdEncoding.EncodeToString([]byte("user:password")),
+		"api_key=" + strings.Repeat("x", 24),
+		`"client_secret":"synthetic-value"`,
+		"-----BEGIN PRIVATE KEY-----",
+		"sk-proj-" + strings.Repeat("s", 24),
+		"AKIA1234567890ABCDEF",
+		"ghp_" + strings.Repeat("s", 24),
+		jwt,
+		"https://user:synthetic-password@example.invalid/api",
+		"https://example.invalid/api?token=synthetic-secret",
+	} {
 		if safeFact(value) {
 			t.Errorf("credential-shaped fact accepted(length%d)", len(value))
 		}
@@ -204,7 +241,7 @@ func TestApplicationRedirectsNeverForwardCredentials(t *testing.T) {
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, trap.URL+"/platform-redirect", 307) }))
 	defer platform.Close()
 	c.platform = mustURL(t, platform.URL)
-	if err := deliver(context.Background(), c, client, []byte(`{"status":"error"}`)); !errors.Is(err, errDelivery) || followed.Load() != 0 {
+	if err := deliver(context.Background(), c, client, []byte(`{"status":"error"}`), "unused", "error"); !errors.Is(err, errDelivery) || followed.Load() != 0 {
 		t.Fatal("platform redirect followed")
 	}
 }
@@ -252,7 +289,9 @@ func TestApplicationDeliveryRetriesSameBatchAndStopsOnPermanentRejection(t *test
 		if requests.Add(1) == 1 {
 			w.WriteHeader(503)
 		} else {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(200)
+			_, _ = io.WriteString(w, `{"id":1,"batchId":"same-fixture-batch","status":"success","replayed":true}`)
 		}
 	}))
 	defer platform.Close()
@@ -260,7 +299,7 @@ func TestApplicationDeliveryRetriesSameBatchAndStopsOnPermanentRejection(t *test
 	client := newHTTPClient()
 	defer client.CloseIdleConnections()
 	body := []byte(`{"batchId":"same-fixture-batch","observedAt":"2026-11-12T00:00:00Z","status":"success","items":[]}`)
-	if err := deliver(context.Background(), c, client, body); err != nil {
+	if err := deliver(context.Background(), c, client, body, "same-fixture-batch", "success"); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 2 || !bytes.Equal(<-bodies, <-bodies) {
@@ -274,7 +313,7 @@ func TestApplicationDeliveryRetriesSameBatchAndStopsOnPermanentRejection(t *test
 	}))
 	defer denied.Close()
 	c.platform = mustURL(t, denied.URL)
-	if err := deliver(context.Background(), c, client, body); !errors.Is(err, errDelivery) || requests.Load() != 1 {
+	if err := deliver(context.Background(), c, client, body, "same-fixture-batch", "success"); !errors.Is(err, errDelivery) || requests.Load() != 1 {
 		t.Fatal("permanent rejection retried")
 	}
 }
@@ -295,9 +334,13 @@ func TestApplicationConfigurationLimitsEndpointsAndCredentials(t *testing.T) {
 	if _, err := approvedURL("https://platform.example.invalid/path", true, false); err == nil {
 		t.Fatal("platform path not fixed")
 	}
-	values := map[string]string{"SCARLET_URL": "https://platform.example.invalid", "SCARLET_APPLICATION_API_URL": "https://app.example.invalid/configuration", "SCARLET_APPLICATION_TOKEN": "fixture-source-token"}
+	values := map[string]string{"SCARLET_URL": "https://platform.example.invalid", "SCARLET_APPLICATION_API_URL": "https://app.example.invalid/configuration", "SCARLET_APPLICATION_TOKEN": strings.Repeat("A", 43)}
 	if _, err := readConfig(func(k string) string { return values[k] }, false); err != nil {
 		t.Fatal("optional API token required")
+	}
+	values["SCARLET_APPLICATION_API_TOKEN"] = values["SCARLET_APPLICATION_TOKEN"]
+	if _, err := readConfig(func(k string) string { return values[k] }, false); err == nil {
+		t.Fatal("platform bearer accepted as source credential")
 	}
 	values["SCARLET_APPLICATION_API_TOKEN"] = "secret\r\ninjected-header"
 	if _, err := readConfig(func(k string) string { return values[k] }, false); err == nil || strings.Contains(err.Error(), "secret") {
@@ -307,5 +350,51 @@ func TestApplicationConfigurationLimitsEndpointsAndCredentials(t *testing.T) {
 	defer client.CloseIdleConnections()
 	if client.Timeout != 10*time.Second || client.Transport.(*http.Transport).Proxy != nil || client.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("transport bounds or TLS verification disabled")
+	}
+}
+
+func TestDeliveryRequiresAcknowledgementForThisBatch(t *testing.T) {
+	const batch = "1db5cdb134b47a262379e330e3366111"
+	for _, tc := range []struct {
+		name, mediaType, receipt string
+		status                   int
+	}{
+		{"html", "text/html", "<html>fixture</html>", 200},
+		{"no content", "", "", 204},
+		{"wrong batch", "application/json", `{"id":1,"batchId":"other","status":"success","replayed":false}`, 200},
+		{"wrong status", "application/json", `{"id":1,"batchId":"` + batch + `","status":"error","replayed":false}`, 200},
+		{"missing replay", "application/json", `{"id":1,"batchId":"` + batch + `","status":"success"}`, 200},
+		{"duplicate id", "application/json", `{"id":0,"id":1,"batchId":"` + batch + `","status":"success","replayed":false}`, 200},
+		{"trailing", "application/json", `{"id":1,"batchId":"` + batch + `","status":"success","replayed":false}{}`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.mediaType)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.receipt)
+			}))
+			defer server.Close()
+			c := config{platform: mustURL(t, server.URL)}
+			if err := deliver(t.Context(), c, server.Client(), []byte("{}"), batch, "success"); !errors.Is(err, errDelivery) {
+				t.Fatal("unconfirmed delivery accepted")
+			}
+		})
+	}
+}
+
+func TestRevokedApplicationFeedDoesNotContactSource(t *testing.T) {
+	var calls atomic.Int32
+	c, client, _ := fixtureAgent(t, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(200) })
+	rejected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != agentpoll.PreflightPath {
+			t.Error("sent observation after revocation")
+		}
+		w.WriteHeader(401)
+	}))
+	defer rejected.Close()
+	c.platform = mustURL(t, rejected.URL)
+	var output bytes.Buffer
+	if e := runOnce(t.Context(), c, client, &output); e == nil || calls.Load() != 0 || strings.Contains(output.String(), c.platformToken) {
+		t.Fatal("did not fail closed before reading source")
 	}
 }

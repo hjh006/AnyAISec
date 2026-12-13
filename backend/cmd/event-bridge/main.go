@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,16 +13,19 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
-	"strings"
+	"syscall"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
+	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 func main() {
 	origin := flag.String("url", "", "fixed Scarlet Plume HTTPS origin")
-	format := flag.String("format", "normalized", "normalized, wazuh, wazuh_context, pgaudit, host_status, host_telemetry, host_fleet or ai_artifact_scan")
+	format := flag.String("format", "normalized", "normalized, wazuh, wazuh_context, pgaudit, host_status, host_telemetry, host_fleet, ai_artifact_scan or ai_artifact_integrity")
 	file := flag.String("file", "", "read a single input file instead of stdin")
 	assetID := flag.Int64("asset-id", 0, "existing workspace asset for host protection or AI artifact scan")
 	artifactKind := flag.String("artifact-kind", "", "independently selected AI artifact kind: model_weights or dataset")
@@ -29,11 +33,43 @@ func main() {
 	scannerID := flag.String("scanner-id", "", "independently approved scanner ID")
 	projectOnly := flag.Bool("project-only", false, "emit projected AI artifact findings as JSON lines without sending them")
 	local := flag.Bool("local", false, "allow local Docker app or loopback HTTP")
+	interval := flag.Duration("interval", 15*time.Minute, "approved artifact report feed interval")
+	ready := flag.Bool("check-ready", false, "核对事件来源授权及可选资产，不读取客户扫描报告")
+	maxArtifactMiB := flag.Int64("max-artifact-mib", 8192, "客户侧完整性核验的单文件 MiB 上限")
+	check := flag.Bool("check-config", false, "离线检查制品扫描报告自动采集参数")
+	once := flag.Bool("once", false, "read one approved artifact report snapshot")
+	checkpointDir := flag.String("checkpoint-dir", "", "持续投递进度目录，默认使用私有输入目录，- 为仅内存")
+	follow := flag.Bool("follow", false, "持续读取已有的私有规范化结果 JSONL，仅限明确指定的本地文件")
+	listener := flag.String("listener-state", "", "Report listening or blocked from a running event spool, without uploading an event")
 	flag.Parse()
+	if *checkpointDir != "" && !*follow {
+		stop("-checkpoint-dir 仅适用于持续投递")
+	}
 	if flag.NArg() != 0 {
 		stop("use -file to specify the input file")
 	}
+	if *ready && (*check || *once) || *check && *once {
+		stop("请分别执行离线检查、授权检查或单次采集")
+	}
 	inputFormat := canonicalFormat(*format)
+	if *follow && (inputFormat != "normalized" || *listener != "" || *ready || *check || *once || *file == "" || *projectOnly || *assetID != 0) {
+		stop("持续模式需要指定规范化结果文件，不能混用其他来源或检查选项")
+	}
+	if *listener != "" && ((*listener != "listening" && *listener != "blocked") || *check || *ready || *once || *file != "" || *assetID != 0 || *projectOnly || inputFormat != "normalized") {
+		stop("invalid event spool heartbeat options")
+	}
+	if inputFormat == "ai_artifact_integrity" {
+		if *file != "" || *projectOnly || *scannerID != "" || *artifactSHA256 != "" || os.Getenv("SCARLET_ARTIFACT_SCAN_API_URL") != "" || os.Getenv("SCARLET_ARTIFACT_SCAN_API_TOKEN") != "" {
+			stop("本地完整性核验需独立的文件路径和登记摘要，不能混用报告接口或离线投影参数")
+		}
+		if err := runIntegrity(*origin, *artifactKind, *assetID, *maxArtifactMiB, *interval, *local, *check, *ready, *once); err != nil && !errors.Is(err, context.Canceled) {
+			stop(err.Error())
+		}
+		return
+	}
+	if *maxArtifactMiB != 8192 {
+		stop("-max-artifact-mib 仅用于 ai_artifact_integrity")
+	}
 	artifactScan := inputFormat == artifactScanFormat
 	pin := artifactScanPin{Kind: *artifactKind, SHA256: *artifactSHA256, ScannerID: *scannerID}
 	if artifactScan && !pin.valid() {
@@ -54,9 +90,74 @@ func main() {
 			stop("provide a fixed HTTPS origin, or a local origin with -local")
 		}
 		token = os.Getenv("SCARLET_OPERATIONS_TOKEN")
-		if token == "" || len(token) > 1024 || strings.ContainsAny(token, " \r\n\t") {
+		if !runtimesecurity.ValidSourceToken(token) {
 			stop("set SCARLET_OPERATIONS_TOKEN in the integration environment")
 		}
+	}
+	if *listener != "" {
+		var l agentpoll.Listener
+		if *listener == "blocked" {
+			l.DeliveryFailed()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if err := l.Beat(ctx, agentpoll.Client(), *origin, token, "security_events"); err != nil {
+			stop("event spool heartbeat unavailable")
+		}
+		return
+	}
+	if inputFormat == "normalized" && (*follow || *ready) {
+		if *ready && (*file != "" || *listener != "") {
+			stop("授权检查不使用本地文件或心跳")
+		}
+		u.Path = "/api/v1/operations/security-events"
+		period := time.Minute
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "interval" {
+				period = *interval
+			}
+		})
+		if err = watchEvents(u.String(), token, *file, *checkpointDir, period, *ready); err != nil && !errors.Is(err, context.Canceled) {
+			stop(err.Error())
+		}
+		return
+	}
+	if artifactScan && !*projectOnly && *file == "" {
+		feedURL, credential := os.Getenv("SCARLET_ARTIFACT_SCAN_API_URL"), os.Getenv("SCARLET_ARTIFACT_SCAN_API_TOKEN")
+		if feedURL != "" || credential != "" {
+			feed, err := agentpoll.NewFeed(feedURL, credential, *origin, token, *local)
+			if err != nil {
+				stop(err.Error())
+			}
+			if err = agentpoll.ValidateInterval(*interval); err != nil {
+				stop(err.Error())
+			}
+			if *check {
+				fmt.Println(agentpoll.Checked)
+				return
+			}
+			u.Path = "/api/v1/operations/security-events"
+			client := agentpoll.Client()
+			defer client.CloseIdleConnections()
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			pull := artifactPull{feed: feed, client: client, pin: pin, assetID: *assetID, endpoint: u.String(), token: token, interval: *interval}
+			if *ready {
+				if err = pull.preflight(ctx); err != nil {
+					stop(err.Error())
+				}
+				fmt.Println(agentpoll.Ready)
+				return
+			}
+			err = agentpoll.Run(ctx, *interval, *once, pull.collect, func(err error) { fmt.Fprintln(os.Stderr, "artifact report pull failed:", err) })
+			if err != nil && !errors.Is(err, context.Canceled) {
+				stop(err.Error())
+			}
+			return
+		}
+	}
+	if *check || *ready || *once {
+		stop("请配置已授权的制品报告接口后再使用 -check-config、-check-ready 或 -once")
 	}
 	var reader io.Reader = os.Stdin
 	var opened *os.File
@@ -78,22 +179,14 @@ func main() {
 	}
 	var bodies [][]byte
 	if artifactScan {
-		var events []store.SecurityEventInput
-		events, err = projectArtifactScan(raw, pin, *assetID, time.Now())
-		if err == nil {
-			for _, event := range events {
-				var body []byte
-				body, err = json.Marshal(event)
-				if err != nil {
-					break
-				}
-				bodies = append(bodies, body)
-			}
-		}
+		bodies, _, err = projectFindings(raw, pin, *assetID)
 	} else if inputFormat == "host_fleet" {
 		u.Path = "/api/v1/operations/host-protection/node-snapshots"
 		var body []byte
 		body, err = projectHostFleet(raw)
+		if err == nil {
+			body, err = externalHostReport(body)
+		}
 		bodies = append(bodies, body)
 	} else {
 		var event store.SecurityEventInput
@@ -101,6 +194,10 @@ func main() {
 		if errors.Is(err, errHostNoAlert) || errors.Is(err, errHostTelemetryNoSignal) {
 			fmt.Println("host protection input contains no reportable security event")
 			return
+		}
+		if err == nil {
+			key, scope := eventPrivacyKey()
+			event, err = store.ProjectExternalEvent(event, key, scope, time.Now())
 		}
 		if err == nil {
 			if *assetID > 0 {
@@ -142,8 +239,12 @@ func main() {
 }
 
 func deliverSecurityEvent(client *http.Client, endpoint, token string, body []byte) error {
+	return deliverSecurityEventContext(context.Background(), client, endpoint, token, body)
+}
+
+func deliverSecurityEventContext(parent context.Context, client *http.Client, endpoint, token string, body []byte) error {
 	for attempt := 0; attempt < 3; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 		r, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			cancel()
@@ -151,25 +252,43 @@ func deliverSecurityEvent(client *http.Client, endpoint, token string, body []by
 		}
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
+		hostFleet := r.URL.Path == "/api/v1/operations/host-protection/node-snapshots"
+		if hostFleet {
+			r.Header.Set("X-Scarlet-Receipt", "bound-v1")
+		}
 		response, err := client.Do(r)
 		status := 0
+		confirmed, retryLater := false, time.Duration(0)
 		if err == nil {
 			status = response.StatusCode
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			if status == http.StatusOK {
+				confirmed = confirmsDelivery(response, body, hostFleet)
+			}
+			retryLater = agentpoll.RetryAfter(response)
 			_ = response.Body.Close()
 		}
 		cancel()
-		if status >= 200 && status < 300 {
+		if confirmed {
 			return nil
 		}
-		if status >= 400 && status < 500 && status != 429 {
+		if status >= 200 && status < 300 {
+			return errors.New("unconfirmed integration receipt; keep the projected event for replay")
+		}
+		if retryLater > 0 {
+			return agentpoll.WaitError{Err: errors.New("integration source is busy; retry the projected event later"), After: retryLater}
+		}
+		if status >= 300 && status < 500 && status != 429 && status != 408 {
 			return errors.New("integration source or metadata was rejected")
 		}
 		if attempt < 2 {
-			time.Sleep(time.Duration(200*(1<<attempt)) * time.Millisecond)
+			select {
+			case <-parent.Done():
+				return parent.Err()
+			case <-time.After(time.Duration(200*(1<<attempt)) * time.Millisecond):
+			}
 		}
 	}
-	return errors.New("event delivery failed; retain the original source alert for idempotent replay")
+	return errors.New("event delivery unconfirmed; retry the same projected event")
 }
 func stop(message string) { fmt.Fprintln(os.Stderr, message); os.Exit(1) }
 
@@ -257,4 +376,33 @@ func projectEvent(format string, raw []byte) (store.SecurityEventInput, error) {
 		severity = "medium"
 	}
 	return store.SecurityEventInput{EventID: alert.ID, ObservedAt: observed.UTC(), Outcome: "observed", Category: "custom", Rule: "wazuh:" + rule, Severity: severity, Count: 1, WindowSeconds: 1}, nil
+}
+
+func eventPrivacyKey() ([]byte, string) {
+	configured, scope := os.Getenv("SCARLET_EVENT_CONTEXT_KEY_HEX"), os.Getenv("SCARLET_EVENT_CONTEXT_SCOPE")
+	if configured == "" && scope == "" {
+		return store.EventCredentialKey(os.Getenv("SCARLET_OPERATIONS_TOKEN")), "source"
+	}
+	key, err := hex.DecodeString(configured)
+	if err != nil {
+		return nil, ""
+	}
+	return key, scope
+}
+
+func externalHostReport(body []byte) ([]byte, error) {
+	var report store.HostProtectionSnapshot
+	if err := json.Unmarshal(body, &report); err != nil {
+		return nil, err
+	}
+	key, scope := eventPrivacyKey()
+	for i := range report.Exposures {
+		e := &report.Exposures[i]
+		var err error
+		e.Advisory, e.UpatchID, err = store.ProjectHostReferences(e.Advisory, e.UpatchID, key, scope)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(report)
 }

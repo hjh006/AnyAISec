@@ -14,14 +14,15 @@ type OperationsScope struct {
 	Schemas  []string `json:"schemas,omitempty"`
 }
 type OperationsSource struct {
-	ID        int64           `json:"id"`
-	Name      string          `json:"name"`
-	Kind      string          `json:"kind"`
-	OwnerTeam string          `json:"ownerTeam"`
-	Scope     OperationsScope `json:"scope"`
-	CreatedAt time.Time       `json:"createdAt"`
-	LastSeen  *time.Time      `json:"lastSeen,omitempty"`
-	RevokedAt *time.Time      `json:"revokedAt,omitempty"`
+	ID              int64           `json:"id"`
+	Name            string          `json:"name"`
+	Kind            string          `json:"kind"`
+	OwnerTeam       string          `json:"ownerTeam"`
+	Scope           OperationsScope `json:"scope"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	LastSeen        *time.Time      `json:"lastSeen,omitempty"`
+	RevokedAt       *time.Time      `json:"revokedAt,omitempty"`
+	RequireActivity *bool           `json:"requireActivity,omitempty"`
 }
 type OperationsSourceInput struct {
 	Name      string `json:"name"`

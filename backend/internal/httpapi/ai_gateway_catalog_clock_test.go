@@ -82,7 +82,7 @@ func TestGatewayLaggingNodeCannotReleaseExpiredCatalogCacheOrStream(t *testing.T
 				t.Fatal(e)
 			}
 			defer journal.Close()
-			g, e := aisecurity.NewGateway(aisecurity.GatewayOptions{Runtime: aisecurity.RuntimeOptions{Catalog: func(context.Context) (aisecurity.Config, error) { return c, nil }, Now: func() time.Time { return nodeNow }, Authenticate: controller.Authenticate, TaskControl: controller.TaskControl, Targets: map[string]aisecurity.Target{"model": {URL: upstream.URL}}, Audit: controller.Audit, Cache: controller, Journal: journal, AllowLoopback: true}, BeforeExecute: controller.BeforeExecute})
+			g, e := aisecurity.NewGateway(aisecurity.GatewayOptions{Runtime: aisecurity.RuntimeOptions{Catalog: func(context.Context) (aisecurity.Config, error) { return c, nil }, Now: func() time.Time { return nodeNow }, Authenticate: controller.Authenticate, TaskControl: controller.TaskControl, Targets: map[string]aisecurity.Target{"model": {URL: upstream.URL}}, Audit: controller.Audit, Journal: journal, AllowLoopback: true}, BeforeExecute: controller.BeforeExecute})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -98,8 +98,8 @@ func TestGatewayLaggingNodeCannotReleaseExpiredCatalogCacheOrStream(t *testing.T
 			}
 			for i := 0; i < 2; i++ {
 				out := call(i, false)
-				if out.Code != 200 || calls.Load() != 1 || i == 1 && out.Header().Get("X-Scarlet-Cache") != "hit" {
-					t.Fatal("real current cache did not execute/hit", out.Code, calls.Load(), out.Body.String())
+				if out.Code != 200 || calls.Load() != int32(i+1) || out.Header().Get("X-Scarlet-Cache") == "hit" {
+					t.Fatal("fresh provider execution or privacy boundary failed", out.Code, calls.Load(), out.Body.String())
 				}
 			}
 			var beforeReserved, beforeSpent int64
@@ -111,7 +111,7 @@ func TestGatewayLaggingNodeCannotReleaseExpiredCatalogCacheOrStream(t *testing.T
 			}
 			for i, stream := range []bool{false, true} {
 				out := call(i+2, stream)
-				if out.Code < 400 || calls.Load() != 1 || strings.Contains(out.Body.String(), "synthetic clock checked answer") || strings.Contains(out.Body.String(), "[DONE]") {
+				if out.Code < 400 || calls.Load() != 2 || strings.Contains(out.Body.String(), "synthetic clock checked answer") || strings.Contains(out.Body.String(), "[DONE]") {
 					t.Fatal("lagging node released expired cached/streamed authorization", boundary, out.Code, calls.Load())
 				}
 			}

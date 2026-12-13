@@ -185,11 +185,11 @@ func (s *server) receiveAISecurityRuntimeEvent(w http.ResponseWriter, r *http.Re
 		fail(w, 429, "运行回执接收繁忙，请保留本地审计后重试。")
 		return
 	}
-	var in aisecurity.AuditRecord
-	if !readJSONLimit(w, r, &in, 64*1024) {
+	var in aisecurity.ResultEnvelope
+	if !readResult(w, r, &in) {
 		return
 	}
-	out, err := s.store.ReceiveAISecurityRuntimeEvent(r.Context(), sessionHash(token), in)
+	out, err := s.store.ReceiveSourceResult(r.Context(), sessionHash(token), in)
 	if err != nil {
 		if errors.Is(err, store.ErrAutomationUnauthorized) {
 			w.Header().Set("WWW-Authenticate", "Bearer")

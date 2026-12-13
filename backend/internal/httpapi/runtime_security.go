@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,16 +13,16 @@ import (
 	"strconv"
 	"strings"
 
-	"google.golang.org/protobuf/encoding/protowire"
-
 	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 const (
-	gatewayRuntimePath = "/api/v1/runtime/gateway"
-	otlpRuntimePath    = "/api/v1/runtime/otlp/v1/traces"
-	runtimeTokenPrefix = "spr_"
+	gatewayRuntimePath       = runtimesecurity.GatewayResultsPath
+	legacyGatewayRuntimePath = "/api/v1/runtime/gateway"
+	otlpRuntimePath          = "/api/v1/runtime/otlp/v1/traces"
+	otlpResultsPath          = "/api/v1/runtime/otlp/results"
+	runtimeTokenPrefix       = runtimesecurity.SourceTokenPrefix
 )
 
 func (s *server) runtimeSecurityRoutes(mux *http.ServeMux) {
@@ -33,9 +32,16 @@ func (s *server) runtimeSecurityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+base+"/sources/{source}", s.workspace(true, s.revokeRuntimeSource))
 	mux.HandleFunc("GET "+base+"/routes", s.workspace(false, s.runtimeRoutes))
 	mux.HandleFunc("GET "+base+"/findings", s.workspace(false, s.runtimeFindings))
-	mux.HandleFunc("POST "+gatewayRuntimePath, s.receiveRuntime("gateway", "application/json", 512<<10, runtimesecurity.ParseGateway))
-	mux.HandleFunc("POST "+otlpRuntimePath, s.receiveRuntime("otlp", "application/x-protobuf", runtimesecurity.MaxOTLPBytes, runtimesecurity.ParseOTLP))
+	mux.HandleFunc("POST "+legacyGatewayRuntimePath, func(w http.ResponseWriter, _ *http.Request) {
+		fail(w, http.StatusGone, "请升级客户侧网关采集器，通过 /api/v1/runtime/gateway/results 提交结果。")
+	})
+	mux.HandleFunc("POST "+gatewayRuntimePath, s.receiveRuntime("gateway", "application/json", 512<<10, runtimesecurity.ParseGatewayResults))
+	mux.HandleFunc("POST "+otlpRuntimePath, func(w http.ResponseWriter, r *http.Request) {
+		fail(w, http.StatusGone, "请通过客户侧 OTLP 接收器提交处理结果。")
+	})
+	mux.HandleFunc("POST "+otlpResultsPath, s.receiveRuntime("otlp", "application/json", runtimesecurity.MaxOTLPBytes, runtimesecurity.ParseOTLPResults))
 	s.runtimeMonitorRoutes(mux)
+	s.runtimeBaselineRoutes(mux)
 }
 
 func (s *server) runtimeSources(w http.ResponseWriter, r *http.Request, _ store.User, ws store.Workspace) {
@@ -57,7 +63,7 @@ func (s *server) runtimeRoutes(w http.ResponseWriter, r *http.Request, _ store.U
 }
 
 func (s *server) runtimeFindings(w http.ResponseWriter, r *http.Request, _ store.User, ws store.Workspace) {
-	items, err := s.store.ListRuntimeFindings(r.Context(), ws.ID)
+	items, err := s.store.RuntimeFindingResults(r.Context(), ws.ID, false)
 	if err != nil {
 		storeFailure(w, err)
 		return
@@ -97,7 +103,7 @@ func (s *server) createRuntimeSource(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	token := runtimeTokenPrefix + random
-	source, err := s.store.CreateRuntimeSource(r.Context(), ws.ID, user.ID, strings.TrimSpace(input.Name), strings.TrimSpace(input.Service), input.Kind, sessionHash(token))
+	source, err := s.store.CreateRuntimeSourceResult(r.Context(), ws.ID, user.ID, strings.TrimSpace(input.Name), strings.TrimSpace(input.Service), input.Kind, sessionHash(token))
 	if err != nil {
 		runtimeSourceFailure(w, err)
 		return
@@ -124,39 +130,19 @@ func (s *server) revokeRuntimeSource(w http.ResponseWriter, r *http.Request, use
 
 func runtimeDigest(header string) string {
 	scheme, token, ok := strings.Cut(header, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, runtimeTokenPrefix) {
-		return ""
-	}
-	if len(token) != len(runtimeTokenPrefix)+43 {
-		return ""
-	}
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(token, runtimeTokenPrefix))
-	if err != nil || len(decoded) != 32 {
+	if !ok || !strings.EqualFold(scheme, "Bearer") || !runtimesecurity.ValidSourceToken(token) {
 		return ""
 	}
 	return sessionHash(token)
 }
 
-func runtimeProtocolError(w http.ResponseWriter, otlp bool, status int, message string) {
-	if !otlp {
-		fail(w, status, message)
-		return
-	}
-	// OTLP HTTP errors use the google.rpc.Status wire fields for code and message.
-	codes := map[int]uint64{400: 3, 401: 16, 413: 8, 415: 3, 429: 8, 503: 14}
-	body := protowire.AppendTag(nil, 1, protowire.VarintType)
-	body = protowire.AppendVarint(body, codes[status])
-	body = protowire.AppendTag(body, 2, protowire.BytesType)
-	body = protowire.AppendString(body, message)
-	w.Header().Set("Content-Type", "application/x-protobuf")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
-}
-
 func (s *server) receiveRuntime(kind, mediaType string, limit int64, parse func([]byte) ([]runtimesecurity.Observation, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		otlp := kind == "otlp"
-		bad := func(status int, msg string) { runtimeProtocolError(w, otlp, status, msg) }
+		if !checkCustomerUpload(w, r) {
+			return
+		}
+		bad := func(status int, msg string) { fail(w, status, msg) }
 		token := runtimeDigest(r.Header.Get("Authorization"))
 		unauthorized := func() {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -239,13 +225,12 @@ func (s *server) receiveRuntime(kind, mediaType string, limit int64, parse func(
 			unauthorized()
 		case errors.Is(err, store.ErrInvalid):
 			bad(400, "请检查观测时间和路由模板。")
+		case errors.Is(err, store.ErrConflict):
+			bad(409, "同一批次的事件标识已对应其他观测结果。")
 		case errors.Is(err, store.ErrRuntimeLimit):
 			bad(413, "来源已达到路由或批次容量限制。")
 		case err != nil:
 			bad(503, "暂时无法写入运行时批次。")
-		case otlp:
-			w.Header().Set("Content-Type", mediaType)
-			w.WriteHeader(200)
 		default:
 			respond(w, 200, receipt)
 		}

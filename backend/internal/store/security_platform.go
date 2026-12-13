@@ -86,6 +86,7 @@ type SecurityNetworkChange struct {
 	ReviewedAt          *time.Time             `json:"reviewedAt,omitempty"`
 }
 type SecurityPlatform struct {
+	ResultVersion   int                                `json:"resultVersion,omitempty"`
 	PreviewCoverage map[string]SecurityPlatformPreview `json:"previewCoverage"`
 	GeneratedAt     time.Time                          `json:"generatedAt"`
 	Counts          map[string]int64                   `json:"counts"`
@@ -168,7 +169,8 @@ func readSecurityPlatform(ctx context.Context, tx pgx.Tx, ws int64) (SecurityPla
 		{"assets", `SELECT count(*) FROM plume.assets WHERE workspace_id=$1`},
 		{"classifiedAssets", `SELECT count(*) FROM plume.assets WHERE workspace_id=$1 AND category<>'unknown' AND classification_revision>0`},
 		{"activities", `SELECT count(*) FROM plume.activities WHERE workspace_id=$1`},
-		{"activeSources", `SELECT (SELECT count(*) FROM plume.automation_jobs WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.runtime_security_sources WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.discovery_sources WHERE workspace_id=$1 AND enabled)+(SELECT count(*) FROM plume.operations_sources WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.application_sources WHERE workspace_id=$1 AND revoked_at IS NULL)`},
+		{"activeSources", `SELECT (SELECT count(*) FROM plume.automation_jobs WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.runtime_security_sources WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.discovery_sources WHERE workspace_id=$1 AND enabled)+(SELECT count(*) FROM plume.operations_sources WHERE workspace_id=$1 AND revoked_at IS NULL)+(SELECT count(*) FROM plume.application_sources s JOIN plume.memberships m ON m.workspace_id=s.workspace_id AND m.user_id=s.actor_id
+			WHERE s.workspace_id=$1 AND s.revoked_at IS NULL AND m.role='owner')`},
 		{"openFindings", `SELECT count(*) FROM plume.runtime_findings f JOIN plume.checks c ON c.id=f.check_id AND c.workspace_id=f.workspace_id WHERE f.workspace_id=$1 AND c.status<>'verified'`},
 		{"networkBindings", `SELECT count(*) FROM plume.security_network_bindings WHERE workspace_id=$1`},
 		{"flowObservations", `SELECT count(*) FROM plume.data_flow_observations WHERE workspace_id=$1`},
@@ -179,8 +181,8 @@ func readSecurityPlatform(ctx context.Context, tx pgx.Tx, ws int64) (SecurityPla
 		{"aiModels", `SELECT COALESCE((SELECT CASE WHEN jsonb_typeof(configuration->'models')='array' THEN jsonb_array_length(configuration->'models') ELSE 0 END FROM plume.ai_security_configurations WHERE workspace_id=$1),0)`},
 		{"aiTools", `SELECT COALESCE((SELECT CASE WHEN jsonb_typeof(configuration->'tools')='array' THEN jsonb_array_length(configuration->'tools') ELSE 0 END FROM plume.ai_security_configurations WHERE workspace_id=$1),0)`},
 		{"aiPublishedRevision", `SELECT COALESCE((SELECT published_revision FROM plume.ai_security_configurations WHERE workspace_id=$1),0)`},
-		{"aiRuntimeEvents", `SELECT count(*) FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id WHERE s.workspace_id=$1`},
-		{"aiCurrentRuntimeEvents", `SELECT count(*) FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id WHERE s.workspace_id=$1 AND s.revoked_at IS NULL AND s.catalog_digest=c.published_digest AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner')`},
+		{"aiRuntimeEvents", `SELECT count(*) FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id WHERE s.workspace_id=$1`},
+		{"aiCurrentRuntimeEvents", `SELECT count(*) FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id JOIN plume.ai_security_configurations c ON c.workspace_id=s.workspace_id WHERE s.workspace_id=$1 AND s.revoked_at IS NULL AND s.catalog_digest=c.published_digest AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner')`},
 	}
 	for _, q := range counts {
 		var n int64
@@ -306,6 +308,16 @@ func (s *Store) CaptureSecurityPlatform(ctx context.Context, ws, actor int64) (S
 		hadSnapshots := len(out.Snapshots) > 0
 		out.Snapshots = []SecurityPlatformSnapshot{}
 		out.PreviewCoverage["snapshots"] = SecurityPlatformPreview{Limit: 0, Returned: 0, HasMore: hadSnapshots, Order: "excluded", ListPath: "snapshots", Coverage: "冻结快照正文不嵌套其他快照；已保存快照历史通过独立分页列表读取。"}
+		out.ResultVersion = 1
+		for i, f := range out.Findings {
+			out.Findings[i] = SecurityPostureFinding{AssetID: f.AssetID, Key: f.Key, Code: f.Code, Severity: f.Severity, Title: f.Title, ObservedAt: f.ObservedAt, EvidenceState: f.EvidenceState}
+		}
+		for i, b := range out.NetworkBindings {
+			out.NetworkBindings[i] = SecurityNetworkBinding{SecurityNetworkBindingInput: SecurityNetworkBindingInput{ID: b.ID, AssetIDs: b.AssetIDs, ActivityIDs: b.ActivityIDs}, Revision: b.Revision, UpdatedAt: b.UpdatedAt}
+		}
+		for i, c := range out.NetworkChanges {
+			out.NetworkChanges[i] = SecurityNetworkChange{ID: c.ID, SecurityNetworkChangeInput: SecurityNetworkChangeInput{BindingID: c.BindingID}, BindingRevision: c.BindingRevision, Status: c.Status, CreatedAt: c.CreatedAt, ReviewedAt: c.ReviewedAt, AffectedAssetIDs: c.AffectedAssetIDs, AffectedActivityIDs: c.AffectedActivityIDs}
+		}
 		body, err := json.Marshal(out)
 		if err != nil {
 			return err
@@ -319,8 +331,33 @@ func (s *Store) CaptureSecurityPlatform(ctx context.Context, ws, actor int64) (S
 
 func (s *Store) SecurityPlatformSnapshot(ctx context.Context, ws, actor, id int64) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := s.pool.QueryRow(ctx, `SELECT snapshot FROM plume.security_platform_snapshots WHERE workspace_id=$1 AND id=$3 AND EXISTS(SELECT 1 FROM plume.memberships WHERE workspace_id=$1 AND user_id=$2)`, ws, actor, id).Scan(&raw)
-	return raw, storeError(err)
+	var digest string
+	err := s.pool.QueryRow(ctx, `SELECT snapshot,digest FROM plume.security_platform_snapshots WHERE workspace_id=$1 AND id=$3 AND EXISTS(SELECT 1 FROM plume.memberships WHERE workspace_id=$1 AND user_id=$2)`, ws, actor, id).Scan(&raw, &digest)
+	if err != nil {
+		return nil, storeError(err)
+	}
+	var version struct {
+		ResultVersion int `json:"resultVersion"`
+	}
+	if err := json.Unmarshal(raw, &version); err != nil {
+		return nil, err
+	}
+	if version.ResultVersion == 1 {
+		return raw, nil
+	}
+	// Older snapshots also contain operator descriptions and full network configurations.
+	// Keep the original digest available for provenance without releasing those records.
+	var old struct {
+		Findings []json.RawMessage `json:"findings"`
+	}
+	if err := json.Unmarshal(raw, &old); err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		ResultVersion  int    `json:"resultVersion"`
+		OriginalDigest string `json:"originalDigest"`
+		FindingsCount  int    `json:"findingsCount"`
+	}{1, digest, len(old.Findings)})
 }
 
 func readSecurityNetwork(ctx context.Context, tx pgx.Tx, ws int64, out *SecurityPlatform) error {
@@ -423,6 +460,11 @@ func (s *Store) SaveSecurityNetworkBinding(ctx context.Context, ws, actor int64,
 				return ErrNotFound
 			}
 		}
+		key, err := loadFlowResultKey(ctx, tx, ws)
+		if err != nil {
+			return err
+		}
+		in = key.networkInput(in)
 		out = SecurityNetworkBinding{SecurityNetworkBindingInput: in, EvidenceType: "declared"}
 		config := in
 		config.ID = 0
@@ -481,10 +523,13 @@ func (s *Store) CreateSecurityNetworkChange(ctx context.Context, ws, actor int64
 		if err := json.Unmarshal(raw, &b.SecurityNetworkBindingInput); err != nil {
 			return err
 		}
-		b.EvidenceType = "declared"
-		out = networkChangeProposal(b, in)
+		key, err := loadFlowResultKey(ctx, tx, ws)
+		if err != nil {
+			return err
+		}
+		out = key.networkProposal(b, in)
 		out.CreatedBy = actor
-		raw, err := json.Marshal(out)
+		raw, err = json.Marshal(out)
 		if err != nil {
 			return err
 		}
@@ -497,17 +542,21 @@ func scanSecurityNetworkChange(row pgx.Row) (SecurityNetworkChange, error) {
 	var c SecurityNetworkChange
 	var raw json.RawMessage
 	var id, binding, revision, actor int64
-	var status, note string
+	var status string
+	var key flowResultKey
 	var created time.Time
 	var reviewer *int64
 	var reviewed *time.Time
-	err := row.Scan(&id, &binding, &revision, &raw, &status, &actor, &created, &reviewer, &note, &reviewed)
+	err := row.Scan(&id, &binding, &revision, &raw, &status, &actor, &created, &reviewer, &reviewed, &key)
 	if err != nil {
 		return c, storeError(err)
 	}
 	if err = json.Unmarshal(raw, &c); err != nil {
 		return c, err
 	}
+	c.Binding.ID = binding
+	c.Binding.Revision = revision
+	c = key.networkProposal(c.Binding, c.SecurityNetworkChangeInput)
 	c.ID = id
 	c.BindingID = binding
 	c.BindingRevision = revision
@@ -515,7 +564,9 @@ func scanSecurityNetworkChange(row pgx.Row) (SecurityNetworkChange, error) {
 	c.CreatedBy = actor
 	c.CreatedAt = created
 	c.Reviewer = reviewer
-	c.ReviewNote = note
+	if reviewer != nil {
+		c.ReviewNote = status
+	}
 	c.ReviewedAt = reviewed
 	return c, nil
 }
@@ -534,7 +585,7 @@ func (s *Store) ReviewSecurityNetworkChange(ctx context.Context, ws, actor, id i
 			return ErrForbidden
 		}
 		var err error
-		out, err = scanSecurityNetworkChange(tx.QueryRow(ctx, `SELECT id,binding_id,binding_revision,proposal,status,created_by,created_at,reviewed_by,review_note,reviewed_at FROM plume.security_network_changes WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, id))
+		out, err = scanSecurityNetworkChange(tx.QueryRow(ctx, `SELECT `+securityNetworkChangeColumns+` FROM plume.security_network_changes WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, id))
 		if err != nil {
 			return err
 		}
@@ -553,9 +604,9 @@ func (s *Store) ReviewSecurityNetworkChange(ctx context.Context, ws, actor, id i
 		}
 		out.Status = decision
 		out.Reviewer = &actor
-		out.ReviewNote = note
+		out.ReviewNote = decision
 		var reviewed time.Time
-		err = tx.QueryRow(ctx, `UPDATE plume.security_network_changes SET status=$3,reviewed_by=$4,review_note=$5,reviewed_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING reviewed_at`, ws, id, decision, actor, note).Scan(&reviewed)
+		err = tx.QueryRow(ctx, `UPDATE plume.security_network_changes SET status=$3,reviewed_by=$4,review_note=$5,reviewed_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING reviewed_at`, ws, id, decision, actor, decision).Scan(&reviewed)
 		out.ReviewedAt = &reviewed
 		return err
 	})

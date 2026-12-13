@@ -34,11 +34,11 @@ func main() {
 func run() error {
 	origin := flag.String("url", "", "fixed HTTPS platform origin")
 	local := flag.Bool("local", false, "allow loopback HTTP only")
-	mode := flag.String("mode", "heartbeat", "heartbeat, sync, watch, usb, print, clipboard, replay, session-plan, session-watch, session-replay, session-stop or session-copy")
+	mode := flag.String("mode", "heartbeat", "heartbeat, skill-baseline, sync, watch, usb, print, clipboard, replay, session-plan, session-watch, session-replay, session-stop or session-copy")
 	aiDiscovery := flag.Bool("ai-discovery", false, "one-shot inventory of supported AI process names and local Skill markers")
 	aiDiscoveryHome := flag.String("ai-discovery-home", "", "explicit absolute user home for AI Skill discovery")
-	aiDiscoverySummary := flag.Bool("ai-discovery-summary", false, "print local inventory details after the platform accepts the AI discovery report")
-	aiSkillFingerprints := flag.Bool("ai-discovery-skill-fingerprints", false, "include SHA-256 digests of authorized bounded Skill markers")
+	aiDiscoverySummary := flag.Bool("ai-discovery-summary", false, "print result references after the platform confirms the AI discovery report")
+	aiSkillFingerprints := flag.Bool("ai-discovery-skill-fingerprints", false, "include device-scoped version references for authorized bounded Skill markers")
 	policyID := flag.Int64("policy", 0, "exact approved policy ID")
 	state := flag.String("state-dir", "", "dedicated private journal/outbox directory")
 	op := flag.String("operation-id", "", "unique local operation ID; never reuse for a different action")
@@ -49,9 +49,34 @@ func run() error {
 	printer := flag.String("printer", "", "explicit installed Windows printer")
 	enterpriseTemplatePath := flag.String("config", "", "explicit enterprise JSON template for provision")
 	expectedExecutableHash := flag.String("expected-sha256", "", "independently approved lowercase executable SHA256 required for service installation")
+	var baseline skillBaselineOptions
+	flag.StringVar(&baseline.catalog, "catalog", "", "current trusted published catalog file for offline Skill baseline")
+	flag.StringVar(&baseline.request.CatalogDigest, "catalog-digest", "", "independently obtained digest of that published catalog")
+	flag.StringVar(&baseline.request.ApplicationID, "application", "", "exact managed application ID")
+	flag.StringVar(&baseline.request.SkillID, "skill", "", "registered runtime:skill identifier")
+	flag.StringVar(&baseline.request.Version, "skill-version", "", "exact signed Skill version")
+	flag.StringVar(&baseline.archive, "package", "", "approved immutable Skill ZIP for offline comparison")
+	flag.BoolVar(&baseline.aliasStdin, "skill-alias-stdin", false, "read the private local installation alias as one line from standard input")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected endpoint arguments")
+	}
+	if *mode == "skill-baseline" {
+		allowed := true
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "mode", "catalog", "catalog-digest", "application", "skill", "skill-version", "package", "skill-alias-stdin":
+			default:
+				allowed = false
+			}
+		})
+		if !allowed {
+			return errors.New("Skill baseline is a separate offline operation")
+		}
+		return writeSkillBaseline(baseline, os.Stdin, os.Stdout)
+	}
+	if baseline != (skillBaselineOptions{}) {
+		return errors.New("Skill baseline options require -mode skill-baseline")
 	}
 	if *aiDiscoveryHome != "" && (!*aiDiscovery || !filepath.IsAbs(*aiDiscoveryHome)) {
 		return errors.New("AI discovery home requires -ai-discovery and an absolute path")
@@ -96,21 +121,21 @@ func run() error {
 		if *aiSkillFingerprints {
 			collect = aiendpointdiscovery.CollectWithSkillFingerprints
 		}
-		report := collect(*aiDiscoveryHome)
-		report.DeviceRef, report.ObservedAt = c.device, c.now()
-		if err := report.Validate(); err != nil {
+		report, err := c.discoveryResult(collect(*aiDiscoveryHome))
+		if err != nil {
 			return err
 		}
-		if err := c.request(ctx, "POST", "/api/v1/endpoint/ai-discovery", report, nil); err != nil {
+		if err = c.reportDiscovery(ctx, report); err != nil {
 			return err
 		}
 		if *aiDiscoverySummary {
 			return json.NewEncoder(os.Stdout).Encode(struct {
+				Version     int                             `json:"version"`
 				Tools       []string                        `json:"tools"`
 				Skills      []aiendpointdiscovery.Skill     `json:"skills"`
 				ProcessScan string                          `json:"processScan"`
 				SkillScans  []aiendpointdiscovery.SkillScan `json:"skillScans"`
-			}{report.Tools, report.Skills, report.ProcessScan, report.SkillScans})
+			}{1, report.Tools, report.Skills, report.ProcessScan, report.SkillScans})
 		}
 		return nil
 	}
@@ -249,7 +274,20 @@ func sourceFileFormat(source string) string {
 	return strings.TrimPrefix(strings.ToLower(filepath.Ext(source)), ".")
 }
 
+// Derive the same references the previous controller used, including for
+// native observation rules and queued events from an older agent.
+func (c *endpointClient) projectEvent(event store.SecurityEventInput) (store.SecurityEventInput, error) {
+	if event.DataContext == nil || event.DataContext.Kind != "endpoint" || event.DataContext.DeviceRef != c.device {
+		return store.SecurityEventInput{}, errors.New("invalid source-bound endpoint event")
+	}
+	return store.ProjectExternalEvent(event, store.EventCredentialKey(c.token), "source", c.now())
+}
+
 func deliver(ctx context.Context, c *endpointClient, root *os.Root, event store.SecurityEventInput) error {
+	event, err := c.projectEvent(event)
+	if err != nil {
+		return errors.New("invalid endpoint evidence")
+	}
 	raw, err := json.Marshal(event)
 	if err != nil {
 		return errors.New("evidence encoding failed")
@@ -302,7 +340,11 @@ func replay(ctx context.Context, c *endpointClient, root *os.Root) error {
 			raw, err := io.ReadAll(io.LimitReader(f, 16<<10+1))
 			f.Close()
 			var event store.SecurityEventInput
-			if err != nil || len(raw) > 16<<10 || json.Unmarshal(raw, &event) != nil || event.DataContext == nil || event.DataContext.Validate() != nil || event.DataContext.DeviceRef != c.device || entry.Name() != c.ref("outbox", event.EventID)+".json" {
+			if err != nil || len(raw) > 16<<10 || json.Unmarshal(raw, &event) != nil || entry.Name() != c.ref("outbox", event.EventID)+".json" {
+				return errors.New("invalid source-bound outbox entry")
+			}
+			event, err = c.projectEvent(event)
+			if err != nil {
 				return errors.New("invalid source-bound outbox entry")
 			}
 			if c.request(ctx, "POST", "/api/v1/operations/security-events", event, nil) != nil {

@@ -1,3 +1,5 @@
+//go:build unix
+
 // gateway-audit-export maintains a private, verified JSONL archive. The JSONL
 // file is the recovery journal; its checkpoint advances only after fsync.
 package main
@@ -7,11 +9,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,12 +40,68 @@ type checkpoint struct {
 	Hash          string `json:"hash"`
 }
 type exporter struct {
-	file           *os.File
-	checkpointPath string
-	position       checkpoint
-	client         *http.Client
-	token          string
-	pageSize       int
+	file            *os.File
+	checkpointPath  string
+	position        checkpoint
+	client          *http.Client
+	token           string
+	pageSize        int
+	trustedWithheld map[string]int64
+}
+
+// Decode each saved or remote event independently so a duplicate property cannot
+// conceal extra data in a placeholder while the last value appears harmless.
+func decodeEvent(raw []byte) (gatewaygovernance.AuditEvent, error) {
+	var event gatewaygovernance.AuditEvent
+	if err := strictDecode(raw, &event); err != nil {
+		return event, errors.New("invalid audit event")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return event, errors.New("invalid audit event")
+	}
+	seen := make(map[string]bool)
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || seen[key] {
+			return event, fmt.Errorf("ambiguous audit event at sequence %d", event.Sequence)
+		}
+		switch key {
+		case "workspaceId", "sequence", "previousHash", "hash", "payloadWithheld", "actorId", "action", "target", "occurredAt", "payload":
+		default:
+			return event, fmt.Errorf("unknown audit event property at sequence %d", event.Sequence)
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return event, errors.New("invalid audit event")
+		}
+	}
+	return event, nil
+}
+
+func verifyEvent(event gatewaygovernance.AuditEvent, previous checkpoint, trusted map[string]int64) error {
+	if event.WorkspaceID <= 0 || previous.WorkspaceID != 0 && event.WorkspaceID != previous.WorkspaceID ||
+		event.Sequence != previous.Sequence+1 || event.PreviousHash != previous.Hash {
+		return fmt.Errorf("invalid audit chain at sequence %d", event.Sequence)
+	}
+	sequence, pinned := trusted[event.Hash]
+	if sequence != 0 && sequence != event.Sequence {
+		return fmt.Errorf("trusted audit hash reused at sequence %d", event.Sequence)
+	}
+	if event.PayloadWithheld {
+		if event.ActorID != 0 || event.Action != "" || event.Target != "" || event.OccurredAt != (time.Time{}) ||
+			event.Payload != nil && !bytes.Equal(event.Payload, []byte("null")) {
+			return fmt.Errorf("invalid withheld audit record at sequence %d", event.Sequence)
+		}
+		if !pinned {
+			return fmt.Errorf("withheld audit record at sequence %d requires an independent -trusted-withheld-hash", event.Sequence)
+		}
+	} else if event.Hash != gatewaygovernance.HashEvent(event) {
+		return fmt.Errorf("invalid audit hash at sequence %d", event.Sequence)
+	}
+	return nil
 }
 
 func exportOrigin(value string, local bool) (string, error) {
@@ -131,7 +191,15 @@ func saveCheckpoint(path string, c checkpoint) error {
 	defer d.Close()
 	return d.Sync()
 }
-func openExporter(platform, slug, output, checkpointPath, token string, client *http.Client) (*exporter, error) {
+func openExporter(platform, slug, output, checkpointPath, token string, client *http.Client, pins ...string) (*exporter, error) {
+	trusted := make(map[string]int64, len(pins))
+	for _, pin := range pins {
+		decoded, err := hex.DecodeString(pin)
+		if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != pin {
+			return nil, errors.New("trusted withheld hashes must be exactly 64 lowercase hexadecimal characters")
+		}
+		trusted[pin] = 0
+	}
 	if slug == "" || len(slug) > 128 || strings.ContainsAny(slug, "/\\\r\n\t ") || len(token) < 32 || len(token) > 512 || strings.ContainsAny(token, "\r\n\t ") {
 		return nil, errors.New("workspace or control-token environment variable invalid")
 	}
@@ -189,9 +257,15 @@ func openExporter(platform, slug, output, checkpointPath, token string, client *
 		if readErr != nil {
 			return nil, errors.New("archive record unreadable or exceeds 1 MiB")
 		}
-		var event gatewaygovernance.AuditEvent
-		if strictDecode(line, &event) != nil || event.Sequence != position.Sequence+1 || event.PreviousHash != position.Hash || event.Hash != gatewaygovernance.HashEvent(event) || event.WorkspaceID <= 0 || position.WorkspaceID != 0 && event.WorkspaceID != position.WorkspaceID {
-			return nil, errors.New("archive hash chain is invalid; checkpoint was not advanced")
+		event, err := decodeEvent(line)
+		if err != nil {
+			return nil, err
+		}
+		if err = verifyEvent(event, position, trusted); err != nil {
+			return nil, err
+		}
+		if _, pinned := trusted[event.Hash]; pinned {
+			trusted[event.Hash] = event.Sequence
 		}
 		position.WorkspaceID = event.WorkspaceID
 		position.Sequence = event.Sequence
@@ -228,11 +302,13 @@ func openExporter(platform, slug, output, checkpointPath, token string, client *
 	if syncError != nil {
 		return nil, syncError
 	}
-	if e = saveCheckpoint(checkpointPath, position); e != nil {
-		return nil, e
+	if !exists || existing != position {
+		if e = saveCheckpoint(checkpointPath, position); e != nil {
+			return nil, e
+		}
 	}
 	success = true
-	return &exporter{file: f, checkpointPath: checkpointPath, position: position, client: client, token: token, pageSize: 200}, nil
+	return &exporter{file: f, checkpointPath: checkpointPath, position: position, client: client, token: token, pageSize: 200, trustedWithheld: trusted}, nil
 }
 func (e *exporter) fetch(ctx context.Context) (gatewaygovernance.AuditPage, error) {
 	var page gatewaygovernance.AuditPage
@@ -257,8 +333,20 @@ func (e *exporter) fetch(ctx context.Context) (gatewaygovernance.AuditPage, erro
 	if err != nil {
 		return page, errTemporary
 	}
-	if len(raw) > 40<<20 || strictDecode(raw, &page) != nil {
+	var wire struct {
+		gatewaygovernance.AuditPage
+		Items []json.RawMessage `json:"items"`
+	}
+	if len(raw) > 40<<20 || strictDecode(raw, &wire) != nil || len(wire.Items) > e.pageSize {
 		return page, errors.New("audit export response invalid or too large")
+	}
+	page = wire.AuditPage
+	for _, item := range wire.Items {
+		event, err := decodeEvent(item)
+		if err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, event)
 	}
 	return page, nil
 }
@@ -269,9 +357,16 @@ func (e *exporter) appendPage(page gatewaygovernance.AuditPage) error {
 	}
 	next.WorkspaceID = page.WorkspaceID
 	var output bytes.Buffer
+	pagePins := make(map[string]int64)
 	for _, event := range page.Items {
-		if event.WorkspaceID != next.WorkspaceID || event.Sequence != next.Sequence+1 || event.PreviousHash != next.Hash || event.Hash != gatewaygovernance.HashEvent(event) {
-			return errors.New("remote audit chain is invalid; checkpoint was not advanced")
+		if err := verifyEvent(event, next, e.trustedWithheld); err != nil {
+			return err
+		}
+		if _, pinned := e.trustedWithheld[event.Hash]; pinned {
+			if _, used := pagePins[event.Hash]; used {
+				return fmt.Errorf("trusted audit hash reused at sequence %d", event.Sequence)
+			}
+			pagePins[event.Hash] = event.Sequence
 		}
 		raw, err := json.Marshal(event)
 		if err != nil {
@@ -285,6 +380,9 @@ func (e *exporter) appendPage(page gatewaygovernance.AuditPage) error {
 	if page.NextCursor != next.Sequence || next.Sequence > page.HeadSequence || len(page.Items) < e.pageSize && next.Sequence < page.HeadSequence || next.Sequence == page.HeadSequence && next.Hash != page.HeadHash {
 		return errors.New("remote audit page is incomplete; checkpoint was not advanced")
 	}
+	if next == e.position {
+		return nil
+	}
 	if output.Len() > 0 {
 		if _, err := e.file.Write(output.Bytes()); err != nil {
 			return err
@@ -296,6 +394,7 @@ func (e *exporter) appendPage(page gatewaygovernance.AuditPage) error {
 	if err := saveCheckpoint(e.checkpointPath, next); err != nil {
 		return err
 	}
+	maps.Copy(e.trustedWithheld, pagePins)
 	e.position = next
 	return nil
 }
@@ -325,6 +424,11 @@ func waitExport(ctx context.Context, d time.Duration) bool {
 }
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("gateway-audit-export", flag.ContinueOnError)
+	var pins []string
+	flags.Func("trusted-withheld-hash", "independently verified hash of one withheld event (repeatable)", func(value string) error {
+		pins = append(pins, value)
+		return nil
+	})
 	platform := flags.String("platform", "", "control-plane HTTPS origin")
 	workspace := flags.String("workspace", "", "workspace slug")
 	output := flags.String("output", "", "private JSONL archive path")
@@ -347,7 +451,7 @@ func run(ctx context.Context, args []string) error {
 		*cp = *output + ".checkpoint"
 	}
 	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableCompression: true, ResponseHeaderTimeout: 10 * time.Second, MaxResponseHeaderBytes: 16384}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	writer, err := openExporter(origin, *workspace, *output, *cp, os.Getenv(*tokenEnv), client)
+	writer, err := openExporter(origin, *workspace, *output, *cp, os.Getenv(*tokenEnv), client, pins...)
 	if err != nil {
 		return err
 	}

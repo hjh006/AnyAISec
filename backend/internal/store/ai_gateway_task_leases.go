@@ -181,7 +181,8 @@ func taskLeaseViewTx(ctx context.Context, tx pgx.Tx, ws, actor int64, id string)
 		}
 		out.CanPropose = checkEditor(role) && len(out.Blockers) == 0
 	}
-	return out, nil
+	err = projectTaskLeaseView(ctx, tx, ws, &out, actor == 0)
+	return out, err
 }
 func (s *Store) GatewayTaskLeaseView(ctx context.Context, ws, actor int64, id string) (out TaskLeaseView, err error) {
 	if !gatewayRuntimeID.MatchString(id) {
@@ -241,17 +242,9 @@ func (s *Store) GatewayTaskLeasePreflight(ctx context.Context, slug, hash, id st
 		}
 		// Machine preflight reveals CAS/lease metadata only, never task scope
 		// contents, target names, credential prefixes or the raw workload subject.
-		scrubMachineTaskLeaseView(&out)
 		return nil
 	})
 	return out, storeError(err)
-}
-func scrubMachineTaskLeaseView(out *TaskLeaseView) {
-	for i := range out.Chain {
-		out.Chain[i].Identity = nil
-		c := out.Chain[i].Credential
-		out.Chain[i].Credential = GatewayCredential{ID: c.ID, ApplicationID: c.ApplicationID, Enabled: c.Enabled, ExpiresAt: c.ExpiresAt, WorkloadBindingID: c.WorkloadBindingID, WorkloadBindingRevision: c.WorkloadBindingRevision, RevokedAt: c.RevokedAt, RevocationReason: c.RevocationReason}
-	}
 }
 func leaseExpectedMatches(chain []GatewayTask, digest string, expected []TaskLeaseExpected) bool {
 	if digest != gatewayTaskLeaseDigest(chain) || len(chain) != len(expected) {
@@ -270,12 +263,10 @@ func invalidateCredentialLeaseProposals(ctx context.Context, tx pgx.Tx, ws, id i
 	return err
 }
 
-// CompleteRenewedGatewayTaskStep is a metadata reconciliation endpoint, never
-// an execution or output-delivery permission. Header authentication supplies the
-// fresh key; tenant/application/principal/catalog are derived by the server.
-func (s *Store) CompleteRenewedGatewayTaskStep(ctx context.Context, slug, hash, id string, in gatewaygovernance.TaskCompleteInput) (out gatewaygovernance.TaskGrant, err error) {
+// Authenticate the renewed credential before looking up its historical result.
+func (s *Store) renewedTaskScope(ctx context.Context, slug, hash, id string, in *gatewaygovernance.TaskCheckInput) error {
 	var task GatewayTask
-	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		ws, c, e := machineLeaseCredential(ctx, tx, slug, hash)
 		if e != nil {
 			return e
@@ -290,7 +281,7 @@ func (s *Store) CompleteRenewedGatewayTaskStep(ctx context.Context, slug, hash, 
 		return nil
 	})
 	if err != nil {
-		return out, storeError(err)
+		return storeError(err)
 	}
 	in.WorkspaceSlug = slug
 	in.TokenHash = hash
@@ -298,5 +289,12 @@ func (s *Store) CompleteRenewedGatewayTaskStep(ctx context.Context, slug, hash, 
 	in.PrincipalID = task.PrincipalID
 	in.CatalogDigest = task.CatalogDigest
 	in.TaskID = id
-	return s.CompleteGatewayTask(ctx, in)
+	return nil
+}
+
+func (s *Store) CompleteRenewedGatewayResultTask(ctx context.Context, slug, hash, id string, in gatewaygovernance.TaskResultCompletion) (out gatewaygovernance.TaskGrant, err error) {
+	if err = s.renewedTaskScope(ctx, slug, hash, id, &in.TaskCheckInput); err != nil {
+		return
+	}
+	return s.CompleteGatewayResultTask(ctx, in)
 }

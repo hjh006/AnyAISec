@@ -139,14 +139,19 @@ func TestDataFlowHTTPBoundariesAndFrozenSnapshots(t *testing.T) {
 		t.Fatal("graph export lost its attachment header")
 	}
 	must(json.Unmarshal(export.Body.Bytes(), &exported))
-	if graph.Scope.Service != service || len(graph.Nodes) == 0 || !reflect.DeepEqual(graph.Nodes, exported.Nodes) || !reflect.DeepEqual(graph.Edges, exported.Edges) {
+	if graph.Scope.Service == "" || graph.Scope.Service == service || len(graph.Nodes) == 0 || !reflect.DeepEqual(graph.Nodes, exported.Nodes) || !reflect.DeepEqual(graph.Edges, exported.Edges) {
 		t.Fatal("filtered graph/export scope or source facts differed")
 	}
-	get(base+"?service="+url.QueryEscape(otherService), http.StatusOK)
+	var otherGraph, roundtrip store.DataFlowGraph
+	must(json.Unmarshal(get(base+"?service="+url.QueryEscape(otherService), http.StatusOK).Body.Bytes(), &otherGraph))
+	must(json.Unmarshal(get(base+"?service="+url.QueryEscape(graph.Scope.Service), http.StatusOK).Body.Bytes(), &roundtrip))
+	if !reflect.DeepEqual(graph.Nodes, roundtrip.Nodes) || !reflect.DeepEqual(graph.Edges, roundtrip.Edges) || otherGraph.Scope.Service == graph.Scope.Service {
+		t.Fatal("issued service filter lost its registered scope")
+	}
 	var traced, missingTrace store.DataFlowGraph
 	must(json.Unmarshal(get(base+"?traceRef="+observation.TraceRef, http.StatusOK).Body.Bytes(), &traced))
 	for _, node := range traced.Nodes {
-		if node.Service == otherService {
+		if node.Service == otherGraph.Scope.Service {
 			t.Fatal("trace investigation included another trace's static API relationships")
 		}
 	}
@@ -167,7 +172,7 @@ func TestDataFlowHTTPBoundariesAndFrozenSnapshots(t *testing.T) {
 	var saved, replayed store.DataFlowSnapshot
 	must(json.Unmarshal(call(http.MethodPost, base+"/snapshots", ownerToken, string(filterJSON), "https://example.invalid", http.StatusOK).Body.Bytes(), &saved))
 	must(json.Unmarshal(call(http.MethodPost, base+"/snapshots", ownerToken, string(filterJSON), "https://example.invalid", http.StatusOK).Body.Bytes(), &replayed))
-	if saved.ID != replayed.ID || saved.Scope.Service != service {
+	if saved.ID != replayed.ID || saved.Scope.Service != graph.Scope.Service {
 		t.Fatal("unchanged scoped snapshot was not idempotent")
 	}
 	var list struct {

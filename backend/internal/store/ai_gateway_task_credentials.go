@@ -160,6 +160,10 @@ func (s *Store) GatewayTaskCredentialStatus(ctx context.Context, ws, actor int64
 				}
 			}
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		for _, task := range chain {
 			node := GatewayTaskCredentialNode{OriginalCredentialID: task.CredentialID, LeaseRevision: task.ExecutionLease.Revision, TaskID: task.ID, Depth: task.Depth, TaskRevision: task.Revision, TaskStatus: task.Status, TaskExpiresAt: task.ExpiresAt, ScopeDigest: task.ScopeDigest, CredentialState: "unknown", BindingStatus: "not_applicable", Blockers: []GatewayTaskCredentialIssue{}, RenewalBlockers: []GatewayTaskCredentialIssue{}}
 			issue := func(code, state, message string) {
@@ -236,6 +240,8 @@ func (s *Store) GatewayTaskCredentialStatus(ctx context.Context, ws, actor int64
 					}
 				}
 			}
+			node.ScopeDigest = taskEvidenceRef(key, "task-scope", node.ScopeDigest)
+			node.Credential = gatewayTaskCredentialResult(key, node.Credential)
 			out.AncestorPath = append(out.AncestorPath, node)
 			out.Blockers = append(out.Blockers, node.Blockers...)
 			out.RenewalBlockers = append(out.RenewalBlockers, node.RenewalBlockers...)

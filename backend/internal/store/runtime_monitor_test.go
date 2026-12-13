@@ -122,8 +122,8 @@ func TestRuntimeMonitorAndAudit(t *testing.T) {
 	filter := store.RuntimeAuditFilter{Hours: 24, SourceID: gateway.ID, Method: "GET", Status: 404, Route: "/orders/{orderId}"}
 	audit, err := repo.RuntimeAudit(ctx, workspace.ID, filter)
 	must(err)
-	if len(audit.Items) != 1 || audit.Truncated || audit.Items[0].Route != "/orders/{customer}" ||
-		audit.Items[0].SourceID != gateway.ID || audit.Items[0].Status != 404 || audit.Items[0].Service != service {
+	if len(audit.Items) != 1 || audit.Truncated || audit.Items[0].Route != monitor.TopRoutes[0].Route || !strings.HasPrefix(audit.Items[0].Route, "/~") ||
+		audit.Items[0].SourceID != gateway.ID || audit.Items[0].Status != 404 || audit.Items[0].Service == service {
 		t.Fatalf("unexpected filtered audit: %+v", audit)
 	}
 	audit, err = repo.RuntimeAudit(ctx, workspace.ID, store.RuntimeAuditFilter{Hours: 24})

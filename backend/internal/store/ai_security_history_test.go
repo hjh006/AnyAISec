@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestAISecurityHistoryReachesBeyondPreviewsAndPreservesHistoricalGates(t *te
 		}
 	}
 	item, err := f.repo.AISecurityDecision(ctx, f.ws.ID, f.user.ID, first.Items[0].ID)
-	if err != nil || item.Decision.CatalogVersion != "historical-v1" || item.CreatedAt.IsZero() || item.Mode != "evaluation" {
+	if err != nil || !strings.HasPrefix(item.Decision.CatalogVersion, "~") || item.Decision.CatalogVersion != first.Items[0].Decision.CatalogVersion || item.CreatedAt.IsZero() || item.Mode != "evaluation" {
 		t.Fatal("historical decision rewritten", err)
 	}
 	evals, err := f.repo.AISecurityEvaluationsPage(ctx, f.ws.ID, f.user.ID, AISecurityHistoryQuery{Limit: 1})
@@ -136,12 +137,40 @@ func TestAISecurityHistoryReachesBeyondPreviewsAndPreservesHistoricalGates(t *te
 		t.Fatal(err)
 	}
 	history, err := f.repo.AISecurityEvaluation(ctx, f.ws.ID, f.user.ID, evals.Items[0].ID)
-	if err != nil || history.EngineVersion != "historical-engine" || history.InspectionVersion != "historical-inspector" || !history.GateEligible {
+	if err != nil || !strings.HasPrefix(history.EngineVersion, "~") || !strings.HasPrefix(history.InspectionVersion, "~") || history.EngineVersion != evals.Items[0].EngineVersion || history.InspectionVersion != evals.Items[0].InspectionVersion || !history.GateEligible {
 		t.Fatal("historical evaluation recomputed", err)
 	}
 	reviewer := gatewayTestMember(t, f, "reviewer")
 	if _, err = f.repo.PublishAISecurity(ctx, f.ws.ID, reviewer, 1, history.ID, "Synthetic historical gate must remain ineligible today"); !errors.Is(err, ErrEvidenceRequired) {
 		t.Fatal("history read promoted an obsolete gate", err)
+	}
+}
+
+func TestAISecurityBundleHistoryPreviewAtLimit(t *testing.T) {
+	f := assessmentSourceTestStore(t)
+	ctx := t.Context()
+	decision, err := json.Marshal(aisecurity.Decision{Kind: "model", Outcome: "allow", CatalogVersion: "historical-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(ctx, `INSERT INTO plume.ai_security_decisions(workspace_id,actor_id,configuration_revision,decision) SELECT $1,$2,1,$3 FROM generate_series(1,100)`, f.ws.ID, f.user.ID, decision); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := f.repo.AISecurityBundle(ctx, f.ws.ID, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.Decisions) != 100 || bundle.Evaluations == nil || bundle.Approvals == nil {
+		t.Fatal("bundle preview must preserve bounded rows and empty arrays")
+	}
+	for collection, limit := range map[string]int{"decisions": 100, "evaluations": 30, "approvals": 100} {
+		if want, got := (AISecurityHistoryWindow{Limit: limit}), bundle.HistoryCoverage[collection]; got != want {
+			t.Fatalf("bundle %s history coverage = %+v, want %+v", collection, got, want)
+		}
+	}
+	page, err := f.repo.AISecurityDecisions(ctx, f.ws.ID, f.user.ID, AISecurityHistoryQuery{Limit: 100})
+	if err != nil || !reflect.DeepEqual(bundle.Decisions, page.Items) || bundle.HistoryCoverage["decisions"] != page.AISecurityHistoryWindow {
+		t.Fatal("bundle and history page must expose the same first window", err)
 	}
 }
 
@@ -170,5 +199,48 @@ func TestAISecurityHistoryDoesNotExpandExecutableApprovalLimit(t *testing.T) {
 	err := pgx.BeginTxFunc(t.Context(), f.pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return aiAttachApprovals(t.Context(), tx, f.ws.ID, 1, &cfg) })
 	if !errors.Is(err, ErrRuntimeLimit) {
 		t.Fatal("history pagination changed executable approval cap", err)
+	}
+}
+
+func TestDecisionHistoryPersistsOnlyResultsAndProjectsOlderRecords(t *testing.T) {
+	f := assessmentSourceTestStore(t)
+	ctx := t.Context()
+	cfg := aiTestConfig()
+	if _, err := f.repo.SaveAISecurityConfiguration(ctx, f.ws.ID, f.user.ID, 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "private-decision-fixture"
+	now := time.Now().UTC()
+	request := aisecurity.Request{RequestID: marker + "-request", ApplicationID: marker, PrincipalID: marker, IssuedAt: now, ExpiresAt: now.Add(time.Minute), Kind: "model"}
+	saved, err := f.repo.EvaluateAISecurity(ctx, f.ws.ID, f.user.ID, request)
+	if err != nil || saved.Decision.Outcome != "deny" || saved.Decision.Code != "application_or_principal_unknown" {
+		t.Fatal("evaluation failed before result projection", saved.Decision.Code, err)
+	}
+	var stored []byte
+	if err = f.pool.QueryRow(ctx, `SELECT decision FROM plume.ai_security_decisions WHERE id=$1`, saved.ID).Scan(&stored); err != nil || strings.Contains(string(stored), marker) || strings.Contains(string(stored), aisecurity.RequestDigest(request)) {
+		t.Fatal("new evaluation persisted private fields", err)
+	}
+	read, err := f.repo.AISecurityDecision(ctx, f.ws.ID, f.user.ID, saved.ID)
+	if err != nil || !reflect.DeepEqual(saved.Decision, read.Decision) {
+		t.Fatal("saved decision result changed on read", err)
+	}
+
+	legacy := aisecurity.Decision{Kind: "model", Outcome: "deny", Code: marker, CatalogVersion: marker,
+		RequestDigest: marker, SourceDigests: []string{marker}, MediaDigests: []string{marker}, LeaseChainDigest: marker, TaskScopeDigest: marker,
+		TaskPurpose: marker, TaskID: marker, ApplicationID: marker, PrincipalID: marker, AllowedDocumentIDs: []string{marker}, RequiresApproval: true,
+		Coverage: []string{marker, "context_guard_v2_request_blocked"}, Categories: []string{marker, "email"}, Rules: []string{marker, "document_acl_denied"}}
+	raw, _ := json.Marshal(legacy)
+	var id int64
+	if err = f.pool.QueryRow(ctx, `INSERT INTO plume.ai_security_decisions(workspace_id,actor_id,configuration_revision,decision) VALUES($1,$2,1,$3) RETURNING id`, f.ws.ID, f.user.ID, raw).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.repo.AISecurityDecision(ctx, f.ws.ID, f.user.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(detail)
+	d := detail.Decision
+	if strings.Contains(string(encoded), marker) || !d.RequiresApproval || d.Code != "policy_denied" || len(d.AllowedDocumentIDs) != 1 || len(d.Categories) != 2 || len(d.Rules) != 1 || len(d.Coverage) != 1 || d.PrincipalID == d.ApplicationID || d.ApplicationID != saved.Decision.ApplicationID {
+		t.Fatal("legacy history lost result facts or exposed identifiers")
 	}
 }

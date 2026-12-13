@@ -31,7 +31,7 @@ func TestGatewayTaskCredentialStatusHTTPIsReadOnlyScopedAndExplicitAboutUnknown(
 	identityHTTPRequest(t, f.handler, "GET", path, "", nil, "", 401)
 	w := identityHTTPRequest(t, f.handler, "GET", path, "", f.viewerCookie, "", 200)
 	var result store.GatewayTaskCredentialStatus
-	if e := json.Unmarshal(w.Body.Bytes(), &result); e != nil || !result.RenewalSupported || result.CredentialChainStatus != "unknown" || result.Authorization.PrincipalStatus != "unknown" || len(result.AncestorPath) != 1 || result.AncestorPath[0].CredentialState != "active" || result.AncestorPath[0].ScopeDigest != task.ScopeDigest {
+	if e := json.Unmarshal(w.Body.Bytes(), &result); e != nil || !result.RenewalSupported || result.CredentialChainStatus != "unknown" || result.Authorization.PrincipalStatus != "unknown" || len(result.AncestorPath) != 1 || result.AncestorPath[0].CredentialState != "active" || result.AncestorPath[0].ScopeDigest == task.ScopeDigest || !strings.HasPrefix(result.AncestorPath[0].ScopeDigest, "task-scope-") {
 		t.Fatal("invalid diagnostic semantics", e, result)
 	}
 	if strings.Contains(w.Body.String(), issued.Token) || strings.Contains(w.Body.String(), sessionHash(issued.Token)) || strings.Contains(w.Body.String(), `"tokenHash"`) {
@@ -51,7 +51,7 @@ func TestGatewayTaskCredentialStatusHTTPIsReadOnlyScopedAndExplicitAboutUnknown(
 		t.Fatal("credential inventory did not project explicit revocation fact")
 	}
 	var detail store.GatewayTaskDetail
-	if e := json.Unmarshal(identityHTTPRequest(t, f.handler, "GET", base+"/tasks/"+task.ID, "", f.viewerCookie, "", 200).Body.Bytes(), &detail); e != nil || detail.Task.ScopeDigest != task.ScopeDigest || detail.Task.Revision != task.Revision || detail.Task.StepsUsed != 0 || detail.Task.ReservedMicros != 0 || detail.Task.SpentMicros != 0 {
+	if e := json.Unmarshal(identityHTTPRequest(t, f.handler, "GET", base+"/tasks/"+task.ID, "", f.viewerCookie, "", 200).Body.Bytes(), &detail); e != nil || detail.Task.ScopeDigest != result.AncestorPath[0].ScopeDigest || detail.Task.ScopeDigest == task.ScopeDigest || detail.Task.Revision != task.Revision || detail.Task.StepsUsed != 0 || detail.Task.ReservedMicros != 0 || detail.Task.SpentMicros != 0 {
 		t.Fatal("diagnosis/revocation changed frozen task authority", e)
 	}
 }

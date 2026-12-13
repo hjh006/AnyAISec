@@ -22,6 +22,7 @@ type EndpointHeartbeatInput struct {
 	Capabilities []EndpointCapability `json:"capabilities"`
 }
 type EndpointDevice struct {
+	capabilityBindings map[string]string
 	EndpointHeartbeatInput
 	SourceID   int64     `json:"sourceId"`
 	SourceName string    `json:"sourceName"`
@@ -129,12 +130,13 @@ type EndpointEvidenceSnapshot struct {
 	Boundaries             []string                  `json:"boundaries"`
 }
 type EndpointEvidenceExport struct {
-	ID             int64                    `json:"id"`
-	PolicyID       int64                    `json:"policyId"`
-	CreatedAt      time.Time                `json:"createdAt"`
-	Actor          string                   `json:"actor"`
-	SnapshotDigest string                   `json:"snapshotDigest"`
-	Snapshot       EndpointEvidenceSnapshot `json:"snapshot"`
+	ID                      int64                    `json:"id"`
+	PolicyID                int64                    `json:"policyId"`
+	CreatedAt               time.Time                `json:"createdAt"`
+	Actor                   string                   `json:"actor"`
+	SnapshotDigest          string                   `json:"snapshotDigest"`
+	ProjectedSnapshotDigest string                   `json:"projectedSnapshotDigest,omitempty"`
+	Snapshot                EndpointEvidenceSnapshot `json:"snapshot"`
 }
 
 // EndpointNativeLease records source attestations for one frozen native policy.

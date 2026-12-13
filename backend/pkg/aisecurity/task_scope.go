@@ -119,6 +119,37 @@ type TaskOperation struct {
 	Audit    *AuditRecord
 }
 
+// Independently check the controller's returned scope at the point of use.
+// Discovery intersects its own lists. Completion only records terminal evidence.
+func taskGrantCovers(r Request, g gatewaygovernance.TaskGrant) bool {
+	for _, id := range r.DocumentIDs {
+		if !slices.Contains(g.DocumentIDs, id) {
+			return false
+		}
+	}
+	switch r.Kind {
+	case "discovery", "rag":
+		return true
+	case "model":
+		return slices.Contains(g.ModelIDs, r.ModelID)
+	case "tool":
+		if !slices.Contains(g.ToolIDs, r.ToolID) {
+			return false
+		}
+		found := false
+		for _, scope := range g.ToolScopes {
+			if scope.ToolID == r.ToolID {
+				if found || !slices.Contains(scope.Actions, r.Action) || !slices.Contains(scope.Targets, r.Target) {
+					return false
+				}
+				found = true
+			}
+		}
+		return found
+	}
+	return false
+}
+
 func (h *runtimeHandler) task(ctx context.Context, r Request, d Decision, stage string, audit *AuditRecord) (Request, gatewaygovernance.TaskGrant, error) {
 	if r.TaskID == "" && (stage != "check" || h.options.TaskControl == nil) {
 		return r, gatewaygovernance.TaskGrant{Allowed: true}, nil
@@ -135,6 +166,12 @@ func (h *runtimeHandler) task(ctx context.Context, r Request, d Decision, stage 
 	g, err := h.options.TaskControl(ctx, TaskOperation{Stage: stage, Request: r, Decision: d, Audit: audit})
 	if err != nil {
 		return r, g, err
+	}
+	if stage == "admit" && !g.Admitted {
+		return r, g, errors.New("task_step_not_admitted")
+	}
+	if r.TaskID != "" && stage != "complete" && !taskGrantCovers(r, g) {
+		return r, g, errors.New("task_scope_denied")
 	}
 	if d.TaskScopeDigest != "" && d.TaskScopeDigest != g.ScopeDigest {
 		return r, g, errors.New("task_scope_changed")
@@ -181,7 +218,8 @@ func (h *runtimeHandler) watchTask(in *http.Request, r Request, d Decision) (*ht
 	if r.TaskID == "" {
 		return in, func() {}
 	}
-	ctx, cancel := context.WithCancel(in.Context())
+	// A slow revocation poll must not extend the lifetime of a running call.
+	ctx, cancel := context.WithTimeout(in.Context(), r.taskContext.ExpiresAt.Sub(h.options.Now()))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

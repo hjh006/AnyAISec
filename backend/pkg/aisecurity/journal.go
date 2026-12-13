@@ -1,112 +1,77 @@
 package aisecurity
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"os"
 	"sync"
+	"syscall"
 )
 
-var ErrReplay = errors.New("request nonce already consumed")
+var errPrivateAuditFile = errors.New("private audit file unavailable")
 
-type ReplayJournal struct {
-	mu       sync.Mutex
-	file     *os.File
-	lockPath string
-	seen     map[string]bool
+func privateAuditFile(info os.FileInfo) bool {
+	return info != nil && info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0 && info.Mode().Perm()&0200 != 0
 }
 
-// OpenReplayJournal takes an exclusive process lock. A crash leaves its lock file,
-// requiring an operator to confirm the old process stopped before removing that lock.
-func OpenReplayJournal(path string) (*ReplayJournal, error) {
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_ = lock.Close()
-	fail := func(e error) (*ReplayJournal, error) { _ = os.Remove(path + ".lock"); return nil, e }
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
-	if err != nil {
-		return fail(err)
-	}
-	info, err := f.Stat()
-	if err != nil || info.Mode().Perm()&0077 != 0 || info.Size() > 32<<20 {
-		f.Close()
-		return fail(errors.New("unsafe or oversized replay journal"))
-	}
-	j := &ReplayJournal{file: f, lockPath: path + ".lock", seen: map[string]bool{}}
-	scan := bufio.NewScanner(f)
-	scan.Buffer(make([]byte, 4096), 4096)
-	for scan.Scan() {
-		var record struct {
-			Key    string `json:"key"`
-			Digest string `json:"digest"`
-		}
-		if json.Unmarshal(scan.Bytes(), &record) != nil || !digest.MatchString(record.Key) || !digest.MatchString(record.Digest) || j.seen[record.Key] {
-			f.Close()
-			return fail(errors.New("invalid replay journal"))
-		}
-		j.seen[record.Key] = true
-	}
-	if err = scan.Err(); err != nil {
-		f.Close()
-		return fail(err)
-	}
-	return j, nil
-}
-func (j *ReplayJournal) Reserve(app, principal, requestID, requestDigest string) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	key := hash([]string{app, principal, requestID})
-	if j.seen[key] {
-		return ErrReplay
-	}
-	if len(j.seen) >= 100000 {
-		return errors.New("replay journal capacity reached")
-	}
-	j.seen[key] = true
-	raw, _ := json.Marshal(struct {
-		Key    string `json:"key"`
-		Digest string `json:"digest"`
-	}{key, requestDigest})
-	raw = append(raw, '\n')
-	if _, e := j.file.Write(raw); e != nil {
-		return e
-	}
-	return j.file.Sync()
-}
-func (j *ReplayJournal) Close() error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	err := j.file.Close()
-	_ = os.Remove(j.lockPath)
-	return err
-}
-
-// AppendAudit records the event durably before returning. It never serializes source content.
+// AppendAudit records the projected result durably at the configured private
+// file. A process must reopen the audit after its target is rotated.
 func AppendAudit(path string) (func(AuditRecord) error, func() error, error) {
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if e != nil {
-		return nil, nil, e
+	// O_EXCL prevents a missing-file decision from following a symbolic link
+	// or silently creating its destination. Existing targets must be regular.
+	flags := os.O_APPEND | os.O_WRONLY | syscall.O_NONBLOCK
+	f, err := os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0600)
+	var expected os.FileInfo
+	if errors.Is(err, os.ErrExist) {
+		expected, err = os.Lstat(path)
+		if err != nil || !privateAuditFile(expected) {
+			return nil, nil, errPrivateAuditFile
+		}
+		f, err = os.OpenFile(path, flags, 0)
 	}
-	info, e := f.Stat()
-	if e != nil || info.Mode().Perm()&0077 != 0 {
+	if err != nil {
+		return nil, nil, errPrivateAuditFile
+	}
+	current := func() bool {
+		opened, e := f.Stat()
+		if e != nil || !privateAuditFile(opened) || expected != nil && !os.SameFile(expected, opened) {
+			return false
+		}
+		named, e := os.Lstat(path)
+		return e == nil && privateAuditFile(named) && os.SameFile(opened, named)
+	}
+	if !current() {
 		f.Close()
-		return nil, nil, errors.New("audit file must be private")
+		return nil, nil, errPrivateAuditFile
 	}
+
 	var mu sync.Mutex
 	return func(a AuditRecord) error {
-		mu.Lock()
-		defer mu.Unlock()
-		raw, e := json.Marshal(a)
-		if e != nil {
-			return e
-		}
-		raw = append(raw, '\n')
-		if _, e = f.Write(raw); e != nil {
-			return e
-		}
-		return f.Sync()
-	}, f.Close, nil
+			result, err := ProjectResult(a)
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(ResultEnvelope{Version: 1, Result: result})
+			if err != nil {
+				return err
+			}
+			raw = append(raw, '\n')
+			mu.Lock()
+			defer mu.Unlock()
+			if !current() {
+				return errPrivateAuditFile
+			}
+			n, err := f.Write(raw)
+			if err != nil || n != len(raw) || f.Sync() != nil {
+				return errPrivateAuditFile
+			}
+			return nil
+		}, func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if f.Close() != nil {
+				return errPrivateAuditFile
+			}
+			return nil
+		}, nil
 }

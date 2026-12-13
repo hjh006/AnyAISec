@@ -119,18 +119,22 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 		if _, err := runtimesecurity.NormalizeObservation(runtimesecurity.Observation{Method: cmd.Spec.Method, Route: cmd.Spec.Route, Status: 403, ObservedAt: time.Now()}); err != nil {
 			return errors.New("invalid control route")
 		}
-		trusted := false
+		localPattern := ""
 		for _, route := range c.templates {
-			if runtimesecurity.RouteKey(route.pattern) == runtimesecurity.RouteKey(cmd.Spec.Route) {
-				trusted = true
+			matches := runtimesecurity.RouteKey(route.pattern) == runtimesecurity.RouteKey(cmd.Spec.Route)
+			if runtimesecurity.ValidGatewayRouteResult(cmd.Spec.Route) {
+				matches = runtimesecurity.GatewayRouteResult(c.telemetry.privacyKey, route.pattern) == cmd.Spec.Route
+			}
+			if matches {
+				localPattern = route.pattern
 				break
 			}
 		}
-		if !trusted {
+		if localPattern == "" {
 			return errors.New("control route is outside configured templates")
 		}
 		if cmd.Phase == "apply" && time.Now().Before(cmd.ExpiresAt) {
-			next[cmd.Spec.Method+" "+runtimesecurity.RouteKey(cmd.Spec.Route)] = cmd
+			next[cmd.Spec.Method+" "+runtimesecurity.RouteKey(localPattern)] = cmd
 		}
 	}
 	c.mu.Lock()

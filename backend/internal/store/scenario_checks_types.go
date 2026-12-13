@@ -47,6 +47,20 @@ type ScenarioCheckFinding struct {
 	CheckID           *int64                   `json:"checkId,omitempty"`
 	ActionID          *int64                   `json:"actionId,omitempty"`
 }
+
+// Only calculated facts can enter a scenario evidence snapshot.
+type scenarioEvidenceResult struct {
+	ObservationID int64 `json:"observationId,omitempty"`
+	Revision      int64 `json:"revision,omitempty"`
+	Current       bool  `json:"current"`
+	Complete      bool  `json:"complete"`
+	RulesCurrent  bool  `json:"rulesCurrent"`
+	Confirmed     bool  `json:"confirmed,omitempty"`
+	FieldCount    int   `json:"fieldCount,omitempty"`
+	Requests      int64 `json:"requests,omitempty"`
+	Matched       int64 `json:"matched,omitempty"`
+	Observed      int64 `json:"observed,omitempty"`
+}
 type ScenarioCheckEvidence struct {
 	ID         string          `json:"id"`
 	Source     string          `json:"source"`
@@ -79,29 +93,30 @@ type ScenarioCheckActionLink struct {
 	Result    *ControlResult `json:"result,omitempty"`
 }
 type ScenarioCheckRun struct {
-	Scope              *RuntimeEvidenceScope            `json:"scope,omitempty"`
-	ID                 int64                            `json:"id"`
-	Scenario           string                           `json:"scenario"`
-	Task               string                           `json:"task"`
-	AssetID            int64                            `json:"assetId"`
-	AssetName          string                           `json:"assetName"`
-	ActivityID         int64                            `json:"activityId,omitempty"`
-	AssetRevision      int64                            `json:"assetRevision"`
-	ActivityRevision   int64                            `json:"activityRevision,omitempty"`
-	Status             string                           `json:"status"`
-	Outcome            string                           `json:"outcome"`
-	Mode               string                           `json:"mode"`
-	EngineVersion      string                           `json:"engineVersion"`
-	CreatedAt          time.Time                        `json:"createdAt"`
-	CreatedBy          int64                            `json:"createdBy"`
-	Actor              string                           `json:"actor"`
-	Counts             ScenarioCheckCounts              `json:"counts"`
-	Findings           []ScenarioCheckFinding           `json:"findings,omitempty"`
-	Evidence           []ScenarioCheckEvidence          `json:"evidence,omitempty"`
-	ReportRequirements []ScenarioCheckReportRequirement `json:"reportRequirements,omitempty"`
-	SnapshotDigest     string                           `json:"snapshotDigest"`
-	PreviousRunID      *int64                           `json:"previousRunId,omitempty"`
-	RetestState        string                           `json:"retestState"`
-	Warnings           []string                         `json:"warnings"`
-	Actions            []ScenarioCheckActionLink        `json:"actions,omitempty"`
+	OriginalSnapshotDigest string                           `json:"originalSnapshotDigest,omitempty"`
+	Scope                  *RuntimeEvidenceScope            `json:"scope,omitempty"`
+	ID                     int64                            `json:"id"`
+	Scenario               string                           `json:"scenario"`
+	Task                   string                           `json:"task"`
+	AssetID                int64                            `json:"assetId"`
+	AssetName              string                           `json:"assetName"`
+	ActivityID             int64                            `json:"activityId,omitempty"`
+	AssetRevision          int64                            `json:"assetRevision"`
+	ActivityRevision       int64                            `json:"activityRevision,omitempty"`
+	Status                 string                           `json:"status"`
+	Outcome                string                           `json:"outcome"`
+	Mode                   string                           `json:"mode"`
+	EngineVersion          string                           `json:"engineVersion"`
+	CreatedAt              time.Time                        `json:"createdAt"`
+	CreatedBy              int64                            `json:"createdBy"`
+	Actor                  string                           `json:"actor"`
+	Counts                 ScenarioCheckCounts              `json:"counts"`
+	Findings               []ScenarioCheckFinding           `json:"findings,omitempty"`
+	Evidence               []ScenarioCheckEvidence          `json:"evidence,omitempty"`
+	ReportRequirements     []ScenarioCheckReportRequirement `json:"reportRequirements,omitempty"`
+	SnapshotDigest         string                           `json:"snapshotDigest"`
+	PreviousRunID          *int64                           `json:"previousRunId,omitempty"`
+	RetestState            string                           `json:"retestState"`
+	Warnings               []string                         `json:"warnings"`
+	Actions                []ScenarioCheckActionLink        `json:"actions,omitempty"`
 }

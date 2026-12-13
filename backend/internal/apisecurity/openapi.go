@@ -304,21 +304,40 @@ func findings(operation Operation) []Finding {
 		return field.Location == "response" && field.Category == "credential"
 	})
 	if operation.Auth == "invalid" {
-		result = append(result, Finding{"invalid_security", "鉴权声明引用无效或结构不完整", "medium"})
+		result = append(result, CatalogFinding("invalid_security"))
 	}
 	if responseCandidate && operation.Auth != "required" {
-		result = append(result, Finding{"sensitive_response_auth", "响应声明疑似敏感字段，需核对实际鉴权和返回范围", "high"})
+		result = append(result, CatalogFinding("sensitive_response_auth"))
 	} else if operation.Auth == "anonymous" || operation.Auth == "unspecified" {
-		result = append(result, Finding{"authentication_review", "接口允许匿名或未声明鉴权，需核对开放范围", "medium"})
+		result = append(result, CatalogFinding("authentication_review"))
 	}
 	if credentialResponse {
-		result = append(result, Finding{"credential_response", "响应声明疑似凭据字段，需确认用途与返回范围", "high"})
+		result = append(result, CatalogFinding("credential_response"))
 	}
 	if objectIDPattern.MatchString(operation.Path) {
-		result = append(result, Finding{"object_authorization_review", "路径含对象标识，需验证对象级访问授权", "medium"})
+		result = append(result, CatalogFinding("object_authorization_review"))
 	}
 	if operation.Deprecated {
-		result = append(result, Finding{"deprecated_operation", "规范已标记弃用，需核对下线与实际暴露范围", "low"})
+		result = append(result, CatalogFinding("deprecated_operation"))
 	}
 	return result
+}
+
+// CatalogFinding reconstructs an allowed finding from its code alone.
+func CatalogFinding(code string) Finding {
+	switch code {
+	case "invalid_security":
+		return Finding{code, "鉴权声明引用无效或结构不完整", "medium"}
+	case "sensitive_response_auth":
+		return Finding{code, "响应声明疑似敏感字段，需核对实际鉴权和返回范围", "high"}
+	case "authentication_review":
+		return Finding{code, "接口允许匿名或未声明鉴权，需核对开放范围", "medium"}
+	case "credential_response":
+		return Finding{code, "响应声明疑似凭据字段，需确认用途与返回范围", "high"}
+	case "object_authorization_review":
+		return Finding{code, "路径含对象标识，需验证对象级访问授权", "medium"}
+	case "deprecated_operation":
+		return Finding{code, "规范已标记弃用，需核对下线与实际暴露范围", "low"}
+	}
+	return Finding{"unknown", "待核验的历史发现", "unknown"}
 }

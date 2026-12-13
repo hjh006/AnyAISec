@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -94,9 +95,9 @@ func (s *Store) CheckDetail(ctx context.Context, workspaceID, actorID, checkID i
 func listCheckEvidence(ctx context.Context, tx pgx.Tx, check Check) ([]Evidence, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT e.id, e.kind, e.source_system, e.source_record, e.summary, e.observed_at,
-		       e.created_at, u.username, e.feishu_snapshot_digest, e.feishu_member_present, COALESCE(e.feishu_permission, ''),
-		       COALESCE(r.job_id, pr.job_id), COALESCE(r.run_id, pr.run_id, ''), p.observation
-		FROM plume.check_evidence e JOIN plume.users u ON u.id = e.created_by
+		       e.created_at, e.created_by, e.feishu_snapshot_digest, e.feishu_member_present, COALESCE(e.feishu_permission, ''),
+		       COALESCE(r.job_id, pr.job_id), COALESCE(r.run_id, pr.run_id, ''), COALESCE(r.id,pr.id,0), p.observation
+		FROM plume.check_evidence e
 		LEFT JOIN plume.automation_runs r ON r.evidence_id = e.id
 		LEFT JOIN plume.postgres_check_evidence p ON p.evidence_id = e.id
 		LEFT JOIN plume.automation_runs pr ON pr.id = p.automation_run_id
@@ -108,12 +109,13 @@ func listCheckEvidence(ctx context.Context, tx pgx.Tx, check Check) ([]Evidence,
 	evidence := make([]Evidence, 0)
 	for rows.Next() {
 		var entry Evidence
+		var actorID int64
 		var snapshotDigest *string
 		var present *bool
 		var permission string
 		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.SourceSystem, &entry.SourceRecord, &entry.Summary,
-			&entry.ObservedAt, &entry.CreatedAt, &entry.RecordedBy, &snapshotDigest, &present, &permission,
-			&entry.AutomationJobID, &entry.AutomationRunID, &entry.Postgres); err != nil {
+			&entry.ObservedAt, &entry.CreatedAt, &actorID, &snapshotDigest, &present, &permission,
+			&entry.AutomationJobID, &entry.AutomationRunID, &entry.automationRunKey, &entry.Postgres); err != nil {
 			return nil, err
 		}
 		if snapshotDigest != nil {
@@ -121,6 +123,7 @@ func listCheckEvidence(ctx context.Context, tx pgx.Tx, check Check) ([]Evidence,
 				TargetDigest: check.FeishuTargetDigest, SnapshotDigest: *snapshotDigest, MemberPresent: *present, Permission: permission,
 			}
 		}
+		entry.RecordedBy = fmt.Sprintf("成员 #%d", actorID)
 		evidence = append(evidence, entry)
 	}
 	return evidence, rows.Err()
@@ -128,8 +131,8 @@ func listCheckEvidence(ctx context.Context, tx pgx.Tx, check Check) ([]Evidence,
 
 func listCheckEvents(ctx context.Context, tx pgx.Tx, checkID int64) ([]CheckEvent, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT e.id, e.action, u.username, e.note, e.created_at
-		FROM plume.check_events e JOIN plume.users u ON u.id = e.actor_id
+		SELECT e.id, e.action, e.actor_id, e.note, e.created_at
+		FROM plume.check_events e
 		WHERE e.check_id = $1 ORDER BY e.id DESC`, checkID)
 	if err != nil {
 		return nil, err
@@ -138,9 +141,11 @@ func listCheckEvents(ctx context.Context, tx pgx.Tx, checkID int64) ([]CheckEven
 	events := make([]CheckEvent, 0)
 	for rows.Next() {
 		var event CheckEvent
-		if err := rows.Scan(&event.ID, &event.Action, &event.Actor, &event.Note, &event.CreatedAt); err != nil {
+		var actorID int64
+		if err := rows.Scan(&event.ID, &event.Action, &actorID, &event.Note, &event.CreatedAt); err != nil {
 			return nil, err
 		}
+		event.Actor = fmt.Sprintf("成员 #%d", actorID)
 		events = append(events, event)
 	}
 	return events, rows.Err()

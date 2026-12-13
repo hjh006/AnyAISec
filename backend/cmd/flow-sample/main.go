@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
 	"io"
 	"log"
 	"net/http"
@@ -34,6 +35,7 @@ type queryer interface {
 }
 
 type sampleApp struct {
+	listener                                agentpoll.Listener
 	database                                queryer
 	password, salt, source, endpoint, token string
 	databaseName                            string
@@ -55,9 +57,13 @@ func main() {
 	defer pool.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	app := &sampleApp{database: pool, databaseName: pool.Config().ConnConfig.Database, password: password, salt: salt, source: source, endpoint: "http://app:8080/api/v1/runtime/otlp/v1/traces", token: token, client: &http.Client{Transport: transport, Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	app := &sampleApp{database: pool, databaseName: pool.Config().ConnConfig.Database, password: password, salt: salt, source: source, endpoint: "http://app:8080/api/v1/runtime/otlp/results", token: token, client: &http.Client{Transport: transport, Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if _, err := runtimesecurity.TelemetryPrivacyKey(os.Getenv("SCARLET_OTLP_PRIVACY_KEY"), token); err != nil || !runtimesecurity.ValidSourceToken(token) {
+		fmt.Fprintln(os.Stderr, "invalid telemetry settings")
+		os.Exit(1)
+	}
 	server := &http.Server{Addr: "0.0.0.0:8080", Handler: app, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := app.listener.Serve(context.Background(), server, app.client, app.endpoint, token, "otlp"); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "flow sample listener stopped")
 		os.Exit(1)
 	}
@@ -134,9 +140,11 @@ func (app *sampleApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		databaseFields = append(databaseFields, runtimesecurity.DataField{Name: "contact_value", Location: "database", Category: "email", Count: matched, Observed: int64(len(contacts)), Method: "format"})
 	}
 	if err := app.emit(r.Context(), started, ended, fields, databaseFields); err != nil {
+		app.listener.DeliveryFailed()
 		w.Header().Set("X-Scarlet-Telemetry", "failed")
 		log.Print(err.Error())
 	} else {
+		app.listener.Delivered()
 		w.Header().Set("X-Scarlet-Telemetry", "delivered")
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -166,11 +174,15 @@ func (app *sampleApp) emit(ctx context.Context, started, ended time.Time, fields
 	if err != nil {
 		return err
 	}
+	payload, err = runtimesecurity.ProjectOTLP(payload, []byte(os.Getenv("SCARLET_OTLP_PRIVACY_KEY")))
+	if err != nil {
+		return err
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, app.endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Content-Type", "application/x-protobuf")
+	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+app.token)
 	response, err := app.client.Do(request)
 	if err != nil {

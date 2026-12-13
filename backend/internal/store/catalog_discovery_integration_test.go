@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +15,9 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
@@ -50,8 +55,27 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		_, _ = pool.Exec(c, `DELETE FROM plume.users WHERE username=ANY($1)`, []string{slug, slug + "-reviewer"})
 	})
 	token := fmt.Sprintf("%x", sha256.Sum256([]byte(slug)))
-	source, e := repo.SaveDiscoverySource(ctx, ws.ID, owner.ID, 0, store.DiscoverySourceInput{Source: "shared-catalog", Provider: "mysql", System: "mysql", Database: "inventory", Scopes: []string{}, IntervalMinutes: 15, Enabled: true}, token)
+	config := store.DiscoverySourceInput{Source: "shared-catalog", Provider: "mysql", System: "mysql", Database: "inventory", Scopes: []string{}, IntervalMinutes: 15, Enabled: true}
+	for _, invalid := range []store.DiscoverySourceInput{
+		{Database: "客户13900123456", Provider: "mysql"},
+		{Database: "inventory", Provider: "mysql", Scopes: []string{"private@example.invalid"}},
+		{Database: "inventory", Provider: "openmetadata", Service: "password=fixture"},
+	} {
+		candidate := config
+		candidate.Database, candidate.Provider = invalid.Database, invalid.Provider
+		candidate.Scopes, candidate.Service = invalid.Scopes, invalid.Service
+		if _, err := repo.SaveDiscoverySource(ctx, ws.ID, owner.ID, 0, candidate, token); !errors.Is(err, store.ErrInvalid) {
+			t.Fatal("sensitive discovery configuration was not rejected")
+		}
+	}
+	config.Service = "unused-private-service"
+	source, e := repo.SaveDiscoverySource(ctx, ws.ID, owner.ID, 0, config, token)
 	must(e)
+	var service string
+	must(pool.QueryRow(ctx, "SELECT service FROM plume.discovery_sources WHERE id=$1", source.ID).Scan(&service))
+	if service != "" || source.Service != "" {
+		t.Fatal("unused OpenMetadata service was retained for MySQL")
+	}
 	table := collector.DiscoveryTable{Database: "inventory", Schema: "inventory", Name: "customers", PermissionsStatus: "current_account_visible_grants", Fields: []collector.DiscoveryField{{Name: "email", Type: "varchar", Hits: []collector.DiscoveryHit{{RuleKey: "builtin.email", RuleVersion: 1, Category: "email", Method: "bounded_customer_sample", MatchCount: 1, ScannedCount: 1}}}}, ScannedRows: 1, Warnings: []string{}}
 	counter := 0
 	run := func(tables []collector.DiscoveryTable, status string) {
@@ -67,7 +91,7 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		if status == "error" {
 			input.ErrorCode = "collection_failed"
 		}
-		_, e = repo.SubmitDiscovery(ctx, token, input)
+		_, e = repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, claim.Config, input))
 		must(e)
 	}
 	run([]collector.DiscoveryTable{table}, "success")
@@ -77,6 +101,13 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		t.Fatal("no table")
 	}
 	assetID := entries[0].AssetID
+	var basis, historicalBasis string
+	must(pool.QueryRow(ctx, `SELECT a.classification_basis,h.basis FROM plume.assets a
+		JOIN plume.asset_classification_history h ON h.asset_id=a.id AND h.revision=a.classification_revision
+		WHERE a.id=$1`, assetID).Scan(&basis, &historicalBasis))
+	if basis != "依据源内格式统计自动分类" || historicalBasis != basis {
+		t.Fatal("automatic classification stored the source label or lost its result")
+	}
 	var checkID int64
 	must(pool.QueryRow(ctx, `SELECT check_id FROM plume.catalog_check_bindings WHERE workspace_id=$1 AND asset_id=$2`, ws.ID, assetID).Scan(&checkID))
 	detail, e := repo.CheckDetail(ctx, ws.ID, owner.ID, checkID)
@@ -101,7 +132,7 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		t.Fatalf("old pre-manual source evidence accepted: %v", e)
 	}
 
-	_, e = repo.SubmitDiscovery(ctx, token, store.DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: beforeManual.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: collector.DiscoveryResult{Tables: []collector.DiscoveryTable{table}, Coverage: collector.DiscoveryCoverage{Metadata: "observed", Content: "bounded_sample"}}})
+	_, e = repo.SubmitDiscovery(ctx, token, store.CatalogFixtureResult(t, beforeManual.Config, store.DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: beforeManual.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: collector.DiscoveryResult{Tables: []collector.DiscoveryTable{table}, Coverage: collector.DiscoveryCoverage{Metadata: "observed", Content: "bounded_sample"}}}))
 	must(e)
 	detail, e = repo.CheckDetail(ctx, ws.ID, owner.ID, checkID)
 	must(e)
@@ -139,8 +170,16 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 	sourceToken := fmt.Sprintf("%x", sha256.Sum256([]byte(slug+"-runtime")))
 	runtimeSource, e := repo.CreateRuntimeSource(ctx, ws.ID, owner.ID, "OTLP fixture", "Catalog API", "otlp", sourceToken)
 	must(e)
-	now := time.Now().UTC()
-	_, e = repo.DeliverRuntimeBatch(ctx, "otlp", sourceToken, fmt.Sprintf("%x", sha256.Sum256([]byte("cross-system-fixture"))), []runtimesecurity.Observation{{Method: "GET", Route: "/mysql", Status: 200, ObservedAt: now, DatabaseTargets: []runtimesecurity.DatabaseTarget{{System: "mysql", Source: source.Source, Database: "inventory", Table: "customers", Operation: "SELECT"}}}, {Method: "GET", Route: "/wrong-system", Status: 200, ObservedAt: now, DatabaseTargets: []runtimesecurity.DatabaseTarget{{System: "postgresql", Source: source.Source, Database: "inventory", Schema: "inventory", Table: "customers", Operation: "SELECT"}}}})
+	projected := projectCatalogTrace(t, source.ID, source.Revision, table.Name)
+	wrong := projected
+	wrong.Route = "/wrong-system"
+	wrong.DatabaseTargets = append([]runtimesecurity.DatabaseTarget(nil), projected.DatabaseTargets...)
+	wrong.DatabaseTargets[0].System = "postgresql"
+	stale := projected
+	stale.Route = "/stale-revision"
+	stale.DatabaseTargets = append([]runtimesecurity.DatabaseTarget(nil), projected.DatabaseTargets...)
+	stale.DatabaseTargets[0].CatalogRevision++
+	_, e = repo.DeliverRuntimeBatch(ctx, "otlp", sourceToken, fmt.Sprintf("%x", sha256.Sum256([]byte("cross-system-fixture"))), []runtimesecurity.Observation{projected, wrong, stale})
 	must(e)
 	_ = runtimeSource
 	graph, e := repo.DataFlows(ctx, ws.ID, owner.ID, store.DataFlowFilter{})
@@ -157,7 +196,7 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 	}
 	investigation, e := repo.InvestigateDataFlows(ctx, ws.ID, owner.ID, store.DataFlowFilter{Focus: tableNode})
 	must(e)
-	if len(investigation.Items) != 1 || investigation.Items[0].Route != "/mysql" {
+	if len(investigation.Items) != 1 || investigation.Items[0].Route == projected.Route || investigation.Items[0].SourceID != runtimeSource.ID || len(investigation.Items[0].DatabaseTargets) != 1 || investigation.Items[0].DatabaseTargets[0].System != "mysql" || investigation.Items[0].DatabaseTargets[0].CatalogRevision != source.Revision {
 		t.Fatalf("table focus leaked wrong system: %+v", investigation.Items)
 	}
 
@@ -172,16 +211,17 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 	if legacyClaim == nil || legacyClaim.JobID != legacy.ID {
 		t.Fatal("legacy fixture lease mismatch")
 	}
-	_, e = repo.FinishManagedPostgresJob(ctx, *legacyClaim, store.AutomationDelivery{Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("legacy-alias-facts"))), ObservedAt: time.Now().UTC(), Assets: []store.CollectedAsset{{SourceRef: "inventory.customers", Name: "customers"}}, PostgresTables: []collector.PostgreSQLTable{{Asset: collector.Asset{SourceRef: "inventory.customers", Name: "customers"}, Schema: "inventory", Columns: []collector.PostgreSQLColumn{{Name: "email", Type: "text", Ordinal: 1}}, Grants: []collector.PostgreSQLGrant{}, Warnings: []string{}}}})
+	pgHandle := store.CatalogFixtureRef("table", "postgresql", "inventory", table.Schema, table.Name)
+	_, e = repo.FinishManagedPostgresJob(ctx, *legacyClaim, store.AutomationDelivery{Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("legacy-alias-facts"))), ObservedAt: time.Now().UTC(), Assets: []store.CollectedAsset{{SourceRef: "inventory." + pgHandle, Name: pgHandle}}, PostgresTables: []collector.PostgreSQLTable{{Asset: collector.Asset{SourceRef: "inventory." + pgHandle, Name: pgHandle}, Schema: "inventory", Columns: []collector.PostgreSQLColumn{{Name: "email", Type: "text", Ordinal: 1}}, Grants: []collector.PostgreSQLGrant{}, Warnings: []string{}}}})
 	must(e)
 	nativeToken := fmt.Sprintf("%x", sha256.Sum256([]byte(slug+"-native-pg")))
 	native, e := repo.SaveDiscoverySource(ctx, ws.ID, owner.ID, 0, store.DiscoverySourceInput{Source: "pg-alias", Provider: "postgresql", System: "postgresql", Database: "inventory", Scopes: []string{"inventory"}, IntervalMinutes: 15, Enabled: true}, nativeToken)
 	must(e)
 	nativeClaim, e := repo.ClaimDiscovery(ctx, nativeToken, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	must(e)
-	_, e = repo.SubmitDiscovery(ctx, nativeToken, store.DiscoverySubmission{SourceID: native.ID, Revision: native.Revision, RunRef: nativeClaim.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: collector.DiscoveryResult{Tables: []collector.DiscoveryTable{table}, Coverage: collector.DiscoveryCoverage{Metadata: "observed", Content: "bounded_sample"}}})
+	_, e = repo.SubmitDiscovery(ctx, nativeToken, store.CatalogFixtureResult(t, nativeClaim.Config, store.DiscoverySubmission{SourceID: native.ID, Revision: native.Revision, RunRef: nativeClaim.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: collector.DiscoveryResult{Tables: []collector.DiscoveryTable{table}, Coverage: collector.DiscoveryCoverage{Metadata: "observed", Content: "bounded_sample"}}}))
 	must(e)
-	_, e = repo.DeliverRuntimeBatch(ctx, "otlp", sourceToken, fmt.Sprintf("%x", sha256.Sum256([]byte("ambiguous-pg-alias"))), []runtimesecurity.Observation{{Method: "GET", Route: "/ambiguous-pg", Status: 200, ObservedAt: time.Now().UTC(), DatabaseTargets: []runtimesecurity.DatabaseTarget{{System: "postgresql", Source: "pg-alias", Database: "inventory", Schema: "inventory", Table: "customers", Operation: "SELECT"}}}})
+	_, e = repo.DeliverRuntimeBatch(ctx, "otlp", sourceToken, fmt.Sprintf("%x", sha256.Sum256([]byte("ambiguous-pg-alias"))), []runtimesecurity.Observation{{Method: "GET", Route: "/ambiguous-pg", Status: 200, ObservedAt: time.Now().UTC(), DatabaseTargets: []runtimesecurity.DatabaseTarget{{System: "postgresql", Source: "pg-alias", Database: "inventory", Schema: "inventory", Table: pgHandle, Operation: "SELECT"}}}})
 	must(e)
 	graph, e = repo.DataFlows(ctx, ws.ID, owner.ID, store.DataFlowFilter{})
 	must(e)
@@ -237,4 +277,45 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		}
 	}
 	t.Log("verified canonical cross-system graph/focus, source-backed G02 evidence, fresh manual confirmation, remediation source retest, independent review, report assessment references, verified conflict reopening and immutable provider identity")
+}
+
+// Exercise the customer trace path and the server parser before ingesting the
+// result into the real catalog graph, including a table and a statement marker.
+func projectCatalogTrace(t *testing.T, sourceID, revision int64, table string) runtimesecurity.Observation {
+	t.Helper()
+	attr := func(key, value string) *commonpb.KeyValue {
+		return &commonpb.KeyValue{Key: key, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}}}
+	}
+	traceID := bytes.Repeat([]byte{1}, 16)
+	spanID := bytes.Repeat([]byte{2}, 8)
+	now := uint64(time.Now().UnixNano())
+	server := &tracepb.Span{TraceId: traceID, SpanId: spanID, Kind: tracepb.Span_SPAN_KIND_SERVER, EndTimeUnixNano: now, Attributes: []*commonpb.KeyValue{attr("http.request.method", "GET"), attr("http.route", "/privateTest"), {Key: "http.response.status_code", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 200}}}}}
+	client := &tracepb.Span{TraceId: traceID, ParentSpanId: spanID, SpanId: bytes.Repeat([]byte{3}, 8), Kind: tracepb.Span_SPAN_KIND_CLIENT, EndTimeUnixNano: now, Attributes: []*commonpb.KeyValue{attr("db.system.name", "mysql"), attr("db.namespace", "inventory"), attr("scarlet.data.source", "localOnlySource"), attr("db.collection.name", table), attr("db.operation.name", "SELECT"), attr("db.statement", "localOnlySQL")}}
+	raw, err := proto.Marshal(&tracepb.TracesData{ResourceSpans: []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{server, client}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := runtimesecurity.CatalogTraceScope{SourceID: sourceID, Revision: revision, Provider: "mysql", System: "mysql", Source: "localOnlySource", Database: "inventory"}
+	config, err := json.Marshal([]runtimesecurity.CatalogTraceScope{scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := runtimesecurity.NewCatalogTraceMapping(config, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe, err := runtimesecurity.ProjectOTLPWithCatalog(raw, bytes.Repeat([]byte{4}, 32), mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"localOnlySource", table, "privateTest", "localOnlySQL", "inventory"} {
+		if bytes.Contains(safe, []byte(marker)) {
+			t.Fatal("trace packet contains an original value")
+		}
+	}
+	rows, err := runtimesecurity.ParseOTLPResults(safe)
+	if err != nil || len(rows) != 1 || len(rows[0].DatabaseTargets) != 1 || rows[0].DatabaseTargets[0].CatalogSourceID != sourceID {
+		t.Fatal("missing approved catalog target", err)
+	}
+	return rows[0]
 }

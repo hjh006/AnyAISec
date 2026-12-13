@@ -74,7 +74,7 @@ func TestGatewayRuntimeTerminalReceiptSurvivesInFlightCallerCancellation(t *test
 			defer cancel()
 			var receipts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/settle") && receipts.Add(1) == 1 {
+				if strings.HasSuffix(r.URL.Path, "/results") && receipts.Add(1) == 1 {
 					body, e := io.ReadAll(r.Body)
 					if e != nil {
 						t.Error(e)
@@ -198,7 +198,7 @@ func TestGatewayRuntimeTerminalReceiptSurvivesInFlightCallerCancellation(t *test
 			if media {
 				var required, observed string
 				var count int
-				if e := f.pool.QueryRow(t.Context(), `SELECT authorized->>'requiredMediaInspectionVersion',last_audit->'decision'->>'mediaInspectionVersion',jsonb_array_length(last_audit->'decision'->'mediaDigests') FROM plume.ai_gateway_reservations WHERE workspace_id=$1`, f.ws.ID).Scan(&required, &observed, &count); e != nil || required != aisecurity.MediaInspectionVersion || observed != aisecurity.MediaInspectionVersion || count != 1 || inspections.Load() != 1 {
+				if e := f.pool.QueryRow(t.Context(), `SELECT r.authorized->>'requiredMediaInspectionVersion',e.result->>'mediaVersion',(e.result->>'mediaCount')::int FROM plume.ai_gateway_reservations r JOIN plume.structured_results e ON e.reservation_id=r.id AND e.workspace_id=r.workspace_id WHERE r.workspace_id=$1`, f.ws.ID).Scan(&required, &observed, &count); e != nil || required != aisecurity.MediaInspectionVersion || observed != aisecurity.MediaInspectionVersion || count != 1 || inspections.Load() != 1 {
 					t.Fatal("real media pipeline lost the server version or reinspected held output", e, required, observed, count, inspections.Load())
 				}
 			}

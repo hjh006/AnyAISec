@@ -131,6 +131,9 @@ func Decode(b []byte) (Input, error) {
 	if err := d.Decode(new(any)); err != io.EOF {
 		return in, ErrInvalid
 	}
+	if !in.ResultFields() {
+		return Input{}, ErrInvalid
+	}
 	return in, in.Validate(time.Now())
 }
 
@@ -258,7 +261,7 @@ func (in Input) Validate(now time.Time) error {
 	}
 	switch in.Kind {
 	case "rights_request":
-		if !digest.MatchString(d.SubjectRef) || d.ReceivedAt == nil || !slices.Contains([]string{"access", "copy", "correct", "delete", "restrict", "withdraw_consent"}, d.RequestType) || !slices.Contains([]string{"pending", "verified", "failed"}, d.IdentityStatus) {
+		if (!digest.MatchString(d.SubjectRef) && !caseRef.MatchString(d.SubjectRef)) || d.ReceivedAt == nil || !slices.Contains([]string{"access", "copy", "correct", "delete", "restrict", "withdraw_consent"}, d.RequestType) || !slices.Contains([]string{"pending", "verified", "failed"}, d.IdentityStatus) {
 			return ErrInvalid
 		}
 		if d.Resolution != "" && !slices.Contains([]string{"fulfilled", "partial", "refused"}, d.Resolution) {
@@ -268,7 +271,7 @@ func (in Input) Validate(now time.Time) error {
 			return ErrInvalid
 		}
 	case "consent":
-		if !digest.MatchString(d.SubjectRef) || !text(d.Purpose, 600, true) || !text(d.LawfulBasis, 160, true) || !text(d.NoticeVersion, 160, true) {
+		if (!digest.MatchString(d.SubjectRef) && !caseRef.MatchString(d.SubjectRef)) || !text(d.Purpose, 600, true) || !text(d.LawfulBasis, 160, true) || !text(d.NoticeVersion, 160, true) {
 			return ErrInvalid
 		}
 		if d.GrantedAt != nil && d.WithdrawalAt != nil && d.WithdrawalAt.Before(*d.GrantedAt) {
@@ -290,7 +293,7 @@ func (in Input) Validate(now time.Time) error {
 			return ErrInvalid
 		}
 	case "labeling":
-		if !slices.Contains([]string{"internal", "public", "unknown"}, d.ServiceScope) || !slices.Contains([]string{"text", "image", "audio", "video", "virtual_scene"}, d.Modality) || (d.ArtifactDigest != "" && !digest.MatchString(d.ArtifactDigest)) || !slices.Contains([]string{"manual", "metadata", "unsupported"}, d.VerificationMethod) {
+		if !slices.Contains([]string{"internal", "public", "unknown"}, d.ServiceScope) || !slices.Contains([]string{"text", "image", "audio", "video", "virtual_scene"}, d.Modality) || (d.ArtifactDigest != "" && !digest.MatchString(d.ArtifactDigest) && !caseRef.MatchString(d.ArtifactDigest)) || !slices.Contains([]string{"manual", "metadata", "unsupported"}, d.VerificationMethod) {
 			return ErrInvalid
 		}
 		for _, s := range []string{d.ExplicitStatus, d.ImplicitStatus, d.ExportStatus} {
@@ -309,7 +312,7 @@ type Action struct {
 }
 
 func (a Action) Valid() bool {
-	return a.Revision > 0 && text(a.Note, 600, true) && slices.Contains([]string{"start", "submit", "approve", "request_changes", "cancel", "withdraw"}, a.Action)
+	return a.Revision > 0 && actionNoteAllowed(a.Note) && slices.Contains([]string{"start", "submit", "approve", "request_changes", "cancel", "withdraw"}, a.Action)
 }
 
 func NextStatus(in Input, status, action string, withdrawing bool, now time.Time) (string, error) {
@@ -402,7 +405,7 @@ func CompletionReady(in Input, withdrawing bool, now time.Time) error {
 			return ErrEvidence
 		}
 	case "audit":
-		if d.Auditor == "" || d.AuditorGroup == "" || d.LeadAuditor == "" || d.IndependenceNote == "" || d.ReportRef == "" || d.CompletedAt == nil || !hasReceipt(in, "audit_report", "") {
+		if d.Auditor == "" || d.AuditorGroup == "" || d.LeadAuditor == "" || (d.IndependenceNote == "" || d.IndependenceNote == "conflict_declared") || d.ReportRef == "" || d.CompletedAt == nil || !hasReceipt(in, "audit_report", "") {
 			return ErrEvidence
 		}
 		if d.ProcessorPeople != nil && d.ScaleEvidenceID < 1 {

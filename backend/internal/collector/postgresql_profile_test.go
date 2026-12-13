@@ -97,6 +97,12 @@ ANALYZE %[1]s.a_customers;
 	u.User = url.UserPassword(reader, password)
 	tables, err := InspectPostgreSQL(ctx, u.String(), []string{schema}, true)
 	must(err)
+	managed, err := inspectPostgreSQL(ctx, u.String(), []string{schema}, true, false, false)
+	must(err)
+	if len(managed) != len(tables) || managed[0].Comment != "" || managed[0].Columns[1].Comment != "" ||
+		managed[0].Columns[1].Sensitivity != "email" || managed[0].Columns[3].Sensitivity != "national_id" {
+		t.Fatal("managed inspection must only receive fixed comment classifications")
+	}
 	find := func(name string) PostgreSQLTable {
 		t.Helper()
 		i := slices.IndexFunc(tables, func(table PostgreSQLTable) bool { return table.Name == name })

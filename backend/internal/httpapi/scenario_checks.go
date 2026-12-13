@@ -41,7 +41,7 @@ func (s *server) listScenarioChecks(w http.ResponseWriter, r *http.Request, u st
 		return
 	}
 	filter := store.ScenarioCheckRunFilter{AssetID: assetID, ActivityID: activityID, Scenario: r.URL.Query().Get("scenario"), Task: r.URL.Query().Get("task")}
-	scope, ok := runtimeEvidenceQuery(w, r)
+	scope, ok := runtimeEvidenceQuery(w, r, "assetId", "activityId", "scenario", "task")
 	if !ok {
 		return
 	}

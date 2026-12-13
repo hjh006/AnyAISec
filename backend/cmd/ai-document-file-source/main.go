@@ -483,13 +483,19 @@ func run() error {
 	defer source.root.Close()
 	server := &http.Server{
 		Addr: *listen, Handler: source.handler(), ReadHeaderTimeout: 2 * time.Second,
+		ErrorLog:    log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 16 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	if *local {
-		return server.ListenAndServe()
+		err = server.ListenAndServe()
+	} else {
+		err = server.ListenAndServeTLS(*cert, *key)
 	}
-	return server.ListenAndServeTLS(*cert, *key)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return errors.New("document source listener or TLS configuration unavailable")
+	}
+	return nil
 }
 
 func main() {

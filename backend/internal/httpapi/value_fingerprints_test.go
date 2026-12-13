@@ -93,7 +93,7 @@ func TestValueSearchHTTPOnlyAcceptsTokensAndFindsActualRuntimeEvidence(t *testin
 	response := call(string(encoded), "https://example.invalid", session, 200)
 	var result store.ValueSearchResult
 	must(json.Unmarshal(response.Body.Bytes(), &result))
-	if len(result.Items) != 0 || len(result.RuntimeItems) != 1 || result.RuntimeItems[0].SourceID != source.ID || result.RuntimeItems[0].Locator != "email" {
+	if len(result.Items) != 0 || len(result.RuntimeItems) != 1 || result.RuntimeItems[0].SourceID != source.ID || !strings.HasPrefix(result.RuntimeItems[0].Locator, "~") || !strings.HasPrefix(result.RuntimeItems[0].Route, "/~") || result.RuntimeItems[0].Service == "Fixture service" || result.RuntimeItems[0].Source == "Source-local capture" {
 		t.Fatalf("runtime provenance missing: %+v", result)
 	}
 
@@ -101,10 +101,37 @@ func TestValueSearchHTTPOnlyAcceptsTokensAndFindsActualRuntimeEvidence(t *testin
 	must(e)
 	gcm, e := cipher.NewGCMWithRandomNonce(block)
 	must(e)
-	recorder := cryptoevidence.Recorder{KeyHex: key, KeyID: "fixture-key", Scope: slug}
+	recorder := cryptoevidence.Recorder{TracePrivacyKey: []byte(strings.Repeat("k", 32)), KeyHex: key, KeyID: "fixture-key", Scope: slug}
 	_, cryptoRecord, e := recorder.Transform(strings.Repeat("1", 32), strings.Repeat("2", 16), "encrypt", "AES-256-GCM", []byte(value), func(input []byte) ([]byte, error) { return gcm.Seal(nil, nil, input, nil), nil })
 	must(e)
+	// The old observation above supports the historical value search. A new
+	// customer-side transform must bind to the result from the actual projector.
+	rawObservation, e := json.Marshal([]map[string]any{{"route": "/contacts", "method": "GET", "eventId": strings.Repeat("3", 32), "traceRef": strings.Repeat("1", 32), "spanRef": strings.Repeat("2", 16), "status": 200, "observedAt": time.Now().UTC()}})
+	must(e)
+	wire, e := runtimesecurity.ProjectGateway(rawObservation, recorder.TracePrivacyKey)
+	must(e)
+	gatewayRequest := httptest.NewRequest(http.MethodPost, gatewayRuntimePath, strings.NewReader(string(wire)))
+	gatewayRequest.Header.Set("Authorization", "Bearer "+runtimeSecret)
+	gatewayRequest.Header.Set("Content-Type", "application/json")
+	ack := httptest.NewRecorder()
+	handler.ServeHTTP(ack, gatewayRequest)
+	if ack.Code != 200 {
+		t.Fatalf("gateway result status %d", ack.Code)
+	}
+	retired := httptest.NewRecorder()
+	handler.ServeHTTP(retired, httptest.NewRequest(http.MethodPost, legacyCryptoTransformPath, strings.NewReader("legacy")))
+	if retired.Code != 410 {
+		t.Fatalf("legacy transform collector status %d", retired.Code)
+	}
 	cryptoBody, _ := json.Marshal(store.CryptoTransformInput{Kind: "gateway", Records: []cryptoevidence.Record{cryptoRecord}})
+	mismatch := httptest.NewRequest(http.MethodPost, CryptoTransformPath, strings.NewReader(strings.Replace(string(cryptoBody), cryptoRecord.TraceRef, strings.Repeat("9", 32), 1)))
+	mismatch.Header.Set("Authorization", "Bearer "+runtimeSecret)
+	mismatch.Header.Set("Content-Type", "application/json")
+	missing := httptest.NewRecorder()
+	handler.ServeHTTP(missing, mismatch)
+	if missing.Code != 409 {
+		t.Fatalf("missing related observation returned %d", missing.Code)
+	}
 	post := httptest.NewRequest("POST", CryptoTransformPath, strings.NewReader(string(cryptoBody)))
 	post.Header.Set("Authorization", "Bearer "+runtimeSecret)
 	post.Header.Set("Content-Type", "application/json")

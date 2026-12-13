@@ -116,7 +116,7 @@ func (f assessmentSourceFixture) discovery(t *testing.T, provider string) (*Disc
 		if status == "error" {
 			in.ErrorCode = "collection_failed"
 		}
-		run, err := f.repo.SubmitDiscovery(ctx, token, in)
+		run, err := f.repo.SubmitDiscovery(ctx, token, CatalogFixtureResult(t, claim.Config, in))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,7 @@ func TestCollectedAssessmentFactsDiscoveryPauseAndToken(t *testing.T) {
 	source, run := f.discovery(t, "mysql")
 	tables := []collector.DiscoveryTable{assessmentSourceTable("customers", "email")}
 	run("collect", "success", tables)
-	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", "customers")
+	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", CatalogFixtureRef("table", "mysql", "inventory", "inventory", "customers"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("catalog missing: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestCollectedAssessmentFactsDiscoverySources(t *testing.T) {
 			}
 			other := assessmentSourceTable("unrelated", "phone")
 			firstRun := run("collect", "success", []collector.DiscoveryTable{table, other})
-			entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", "customers")
+			entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", CatalogFixtureRef("table", provider, "inventory", "inventory", "customers"))
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("expected one customers table: %v", err)
 			}
@@ -313,7 +313,7 @@ func TestCollectedAssessmentFactsDiscoverySources(t *testing.T) {
 			if err != nil || assessmentSourceFact(t, manualFacts, "source_observed_types").State != "unknown" {
 				t.Fatal("workspace-wide source facts leaked into unrelated asset")
 			}
-			fields, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "field", "customers")
+			fields, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "field", CatalogFixtureRef("table", provider, "inventory", "inventory", "customers"))
 			if err != nil || len(fields) != 1 {
 				t.Fatalf("missing scoped field: %v", err)
 			}
@@ -361,21 +361,21 @@ func TestCollectedAssessmentFactsCatalogDeclarationsAndUnknowns(t *testing.T) {
 	ctx := t.Context()
 	_, run := f.discovery(t, "mysql")
 	run("collect", "success", []collector.DiscoveryTable{assessmentSourceTable("customers", "email")})
-	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", "customers")
+	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", CatalogFixtureRef("table", "mysql", "inventory", "inventory", "customers"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("catalog missing: %v", err)
 	}
 	entry := entries[0]
-	if err := f.repo.ConfirmCatalogMetadata(ctx, f.ws.ID, f.user.ID, entry.ID, entry.Revision, map[string]string{"ownerTeam": "confirmed-team"}); err != nil {
+	if err := f.repo.ConfirmCatalogMetadata(ctx, f.ws.ID, f.user.ID, entry.ID, entry.Revision, map[string]string{"ownerTeam": CatalogFixtureRef("ref", "cmdb", "approved-cmdb", "ownerTeam", "confirmed-team")}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.repo.ImportCMDB(ctx, f.ws.ID, f.user.ID, CMDBImport{Version: 1, Source: "approved-cmdb", BatchID: "first", Records: []CMDBRecord{{
+	_, err = f.repo.ImportCMDB(ctx, f.ws.ID, f.user.ID, CatalogFixtureCMDB(t, CMDBImport{Version: 1, Source: "approved-cmdb", BatchID: "first", Records: []CMDBRecord{{
 		AssetID: entry.AssetID, SourceRef: "customers", Kind: "table", Name: "customers", System: "mysql",
 		Metadata: map[string]string{"ownerTeam": "incoming-team", "application": "customer-service", "region": "overseas", "retention": "30 days"},
 	}, {
 		SourceRef: "support-application", Kind: "application", Name: "Support application", System: "support",
 		Metadata: map[string]string{"application": "support", "ownerTeam": "support-team"},
-	}}})
+	}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestCollectedAssessmentFactsCatalogDeclarationsAndUnknowns(t *testing.T) {
 	if err := json.Unmarshal([]byte(declaration.Value), &values); err != nil {
 		t.Fatal(err)
 	}
-	if declaration.Source != "catalog_declared" || declaration.ObservedAt != nil || values.Confirmed["ownerTeam"] != "confirmed-team" || values.Observed["application"] != "customer-service" || values.Conflicts["ownerTeam"] == nil {
+	if declaration.Source != "catalog_declared" || declaration.ObservedAt != nil || values.Confirmed["ownerTeam"] != CatalogFixtureRef("ref", "cmdb", "approved-cmdb", "ownerTeam", "confirmed-team") || values.Observed["application"] != CatalogFixtureRef("ref", "cmdb", "approved-cmdb", "application", "customer-service") || values.Conflicts["ownerTeam"] == nil {
 		t.Fatalf("catalog declaration provenance lost: %+v", declaration)
 	}
 	var assessmentFactsResult []AssessmentFact
@@ -424,7 +424,7 @@ func TestCollectedAssessmentFactsPreserveSubmittedSnapshot(t *testing.T) {
 	ctx := t.Context()
 	_, run := f.discovery(t, "mongodb")
 	run("collect", "success", []collector.DiscoveryTable{assessmentSourceTable("customers", "email")})
-	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", "customers")
+	entries, err := f.repo.ListCatalogEntries(ctx, f.ws.ID, "table", CatalogFixtureRef("table", "mongodb", "inventory", "inventory", "customers"))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("catalog missing: %v", err)
 	}
@@ -442,11 +442,11 @@ func TestCollectedAssessmentFactsPreserveSubmittedSnapshot(t *testing.T) {
 			revision = template.ID
 		}
 	}
-	assessment, err := f.repo.CreateAssessment(ctx, f.ws.ID, f.user.ID, AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: revision, Title: "AI source snapshot", DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 5})
+	assessment, err := f.repo.CreateAssessment(ctx, f.ws.ID, f.user.ID, AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: revision, DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
-	submitted, err := f.repo.ReviewAssessment(ctx, f.ws.ID, f.user.ID, assessment.ID, AssessmentReviewInput{Revision: assessment.Revision, Action: "submit", Note: "Submit with explicit missing business facts"})
+	submitted, err := f.repo.ReviewAssessment(ctx, f.ws.ID, f.user.ID, assessment.ID, AssessmentReviewInput{Revision: assessment.Revision, Action: "submit", Note: "missing_evidence"})
 	if err != nil {
 		t.Fatal(err)
 	}

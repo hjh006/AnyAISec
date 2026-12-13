@@ -3,9 +3,25 @@ package store
 import (
 	"context"
 	"errors"
+
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"github.com/jackc/pgx/v5"
 )
+
+// Admission reads only the current minute. Keep an hour of completed windows
+// for delayed settlements; each reservation already records its own outcome.
+func (s *Store) PruneExpiredGatewayRateWindows(ctx context.Context) (int64, error) {
+	result, err := s.pool.Exec(ctx, `
+		WITH expired AS (
+			SELECT workspace_id, application_id, window_start FROM plume.ai_gateway_windows
+			WHERE window_start < date_trunc('minute', statement_timestamp()) - interval '1 hour'
+			ORDER BY window_start LIMIT 1000 FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM plume.ai_gateway_windows w USING expired
+		WHERE (w.workspace_id, w.application_id, w.window_start) =
+		      (expired.workspace_id, expired.application_id, expired.window_start)`)
+	return result.RowsAffected(), err
+}
 
 // Cache delivery has no provider charge, but consumes the same shared request
 // and conservative byte-token rate limits as provider admission.

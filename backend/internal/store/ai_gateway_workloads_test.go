@@ -58,7 +58,7 @@ func TestGatewayWorkloadExchangeMapsTrustedAppAndRevokesAllIssuedTokens(t *testi
 		t.Fatal("viewer configured issuer trust", err)
 	}
 	page, err := f.repo.GatewayWorkloads(ctx, f.ws.ID, viewer, "", 1)
-	if err != nil || len(page.Items) != 1 || page.Items[0].ID != binding.ID {
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != binding.ID || page.Items[0].Issuer == binding.Issuer || page.Items[0].Subject == binding.Subject || string(page.Items[0].JWKS) != `{"keys":[]}` {
 		t.Fatal("read-only binding inventory", err)
 	}
 	jwt := sign("exchange-once-0001")
@@ -109,16 +109,20 @@ func TestGatewayWorkloadExchangeMapsTrustedAppAndRevokesAllIssuedTokens(t *testi
 	if err != nil || !audit.Valid {
 		t.Fatal("workload audit chain invalid", err)
 	}
-	var sawExchange bool
+	seen := map[int64]bool{}
 	for _, e := range audit.Items {
 		if e.Action == "gateway.workload_token_exchanged" {
-			sawExchange = true
-			if strings.Contains(string(e.Payload), jwt) || strings.Contains(string(e.Payload), issued.Token) || strings.Contains(string(e.Payload), "exchange-once-0001") || !strings.Contains(string(e.Payload), binding.Issuer) || !strings.Contains(string(e.Payload), "jtiDigest") {
+			var fact gatewayWorkloadAuditResult
+			if err := json.Unmarshal(e.Payload, &fact); err != nil {
+				t.Fatal(err)
+			}
+			seen[fact.CredentialID] = true
+			if strings.Contains(string(e.Payload), jwt) || strings.Contains(string(e.Payload), issued.Token) || strings.Contains(string(e.Payload), "exchange-once-0001") || strings.Contains(string(e.Payload), binding.Issuer) || strings.Contains(string(e.Payload), "jtiDigest") || fact.BindingID != binding.ID || fact.CredentialID < 1 {
 				t.Fatal("workload evidence leaked a raw assertion/token or lost provenance")
 			}
 		}
 	}
-	if !sawExchange {
+	if len(seen) != 2 || !seen[issued.Credential.ID] || !seen[second.Credential.ID] {
 		t.Fatal("no issuance provenance")
 	}
 }

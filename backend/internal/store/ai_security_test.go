@@ -167,8 +167,10 @@ func TestAISecurityPersistenceCASApprovalAndPublication(t *testing.T) {
 		t.Fatal("modified arguments retained approval")
 	}
 	request.Input = "raw-body-secret-that-must-not-persist"
-	decision, e = f.repo.EvaluateAISecurity(ctx, f.ws.ID, f.user.ID, request)
-	must(e)
+	_, e = f.repo.EvaluateAISecurity(ctx, f.ws.ID, f.user.ID, request)
+	if !errors.Is(e, ErrInvalid) {
+		t.Fatal("raw evaluation accepted")
+	}
 	bundle, e := f.repo.AISecurityBundle(ctx, f.ws.ID, reviewer)
 	must(e)
 	raw, _ := json.Marshal(bundle)

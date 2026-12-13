@@ -68,7 +68,12 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 		return token
 	}
 	own, read, otherCookie := cookie(owner.ID), cookie(reviewer.ID), cookie(foreign.ID)
-	asset, err := repo.CreateAsset(ctx, ws.ID, "Synthetic customer_email dataset", "Fixture CRM", "Governance")
+	const marker = "private-classification-fixture"
+	asset, err := repo.CreateAsset(ctx, ws.ID, marker+"-asset", marker+"-system", "Governance")
+	must(err)
+	_, err = pool.Exec(ctx, `INSERT INTO plume.catalog_entries(workspace_id,asset_id,kind,source,source_ref,field_name,metadata)
+		VALUES($1,$2,'field','fixture','fixture',$3,jsonb_build_object('type',$4::text,'comment',$5::text))`,
+		ws.ID, asset.ID, marker+"_email", marker+"-type", marker+"-comment")
 	must(err)
 	var requests atomic.Int64
 	var chat atomic.Int64
@@ -87,7 +92,7 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 			return
 		}
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 32<<10))
-		if strings.Contains(string(raw), "must-not-leave") || strings.Contains(string(raw), "comments") {
+		if strings.Contains(string(raw), marker) || !strings.Contains(string(raw), "field-1") || !strings.Contains(string(raw), "email") {
 			t.Error("outbound metadata crossed allowlist")
 		}
 		switch r.URL.Path {
@@ -172,12 +177,12 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 		t.Fatal("model-list test did not use registered connection")
 	}
 	preview := call("GET", base+"/ai/input?assetId="+fmt.Sprint(asset.ID)+"&revision=0", nil, own, 200)
-	if strings.Contains(preview.Body.String(), "description") || strings.Contains(preview.Body.String(), "comments") || !strings.Contains(preview.Body.String(), "assetName") {
+	if strings.Contains(preview.Body.String(), "description") || strings.Contains(preview.Body.String(), marker) || !strings.Contains(preview.Body.String(), "field-1") || !strings.Contains(preview.Body.String(), "email") {
 		t.Fatal("preview is not the exact restricted model input")
 	}
 	var aiSuggestion store.ClassificationAISuggestion
 	must(json.Unmarshal(call("POST", base+"/ai/suggestions", suggest, own, 201).Body.Bytes(), &aiSuggestion))
-	if aiSuggestion.ProfileID != profile.ID || aiSuggestion.AssetRevision != 0 || chat.Load() != 1 {
+	if aiSuggestion.ProfileID != profile.ID || aiSuggestion.AssetRevision != 0 || aiSuggestion.Model != fmt.Sprintf("模型配置 #%d v%d", profile.ID, profile.Revision) || chat.Load() != 1 {
 		t.Fatal("AI candidate lost profile or classification revision provenance")
 	}
 	unchanged, err := repo.GetAssetClassification(ctx, ws.ID, owner.ID, asset.ID)
@@ -195,7 +200,12 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 	if aiSuggestion.ProfileID != second.ID || responses.Load() != 1 {
 		t.Fatal("user-selected alternate model or Responses protocol did not execute")
 	}
-	call("GET", base+"/ai/suggestions?assetId="+fmt.Sprint(asset.ID), nil, read, 200)
+	history := call("GET", base+"/ai/suggestions?assetId="+fmt.Sprint(asset.ID), nil, read, 200)
+	for _, private := range []string{marker, "fixture-chat", "fixture-responses", "Synthetic field metadata", slug} {
+		if strings.Contains(history.Body.String(), private) {
+			t.Fatal("history exposed a private fixture value")
+		}
+	}
 	call("GET", base+"/ai/profiles", nil, otherCookie, 404)
 	// Changing a destination cannot silently carry its saved key to a new URL.
 	payload["baseUrl"] = upstream.URL + "/different"

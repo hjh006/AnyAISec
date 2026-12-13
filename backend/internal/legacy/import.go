@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,7 +45,8 @@ const referencedUsers = `
 	UNION SELECT actor_id FROM public.governance_checkevent
 `
 
-// Import copies one snapshot of this database's Django schema into its Go schema.
+// Import transfers management identities, relationships and results within a database.
+// Business text must stay in the Django schema, including during an aborted import.
 func Import(ctx context.Context, pool *pgxpool.Pool, apply bool) (Report, error) {
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	if apply {
@@ -88,7 +90,7 @@ func Import(ctx context.Context, pool *pgxpool.Pool, apply bool) (Report, error)
 			`); err != nil {
 				return sqlFailure("lock the public Django tables; check the database and pause Django writes", err)
 			}
-			if _, err := tx.Exec(ctx, "LOCK TABLE plume.requirements IN SHARE ROW EXCLUSIVE MODE NOWAIT"); err != nil {
+			if _, err := tx.Exec(ctx, "LOCK TABLE plume.requirements IN SHARE MODE NOWAIT"); err != nil {
 				return sqlFailure("lock the Go rule catalog", err)
 			}
 		}
@@ -151,6 +153,30 @@ func preflight(ctx context.Context, tx pgx.Tx) (Counts, error) {
 	if usernames+slugs+requirements != 0 {
 		return Counts{}, fmt.Errorf("Django import conflicts with %d Go usernames, %d workspace slugs and %d rule codes with different content", usernames, slugs, requirements)
 	}
+	if counts.NewRequirements > 0 {
+		return Counts{}, fmt.Errorf("Django import has %d unregistered rule codes; review and register them before import", counts.NewRequirements)
+	}
+	// These two identifiers must round-trip to keep login and workspace URLs
+	// usable. Require safe aliases at the source instead of silently renaming them.
+	rows, err := tx.Query(ctx, "WITH source_users AS ("+referencedUsers+`)
+		SELECT username FROM public.auth_user u JOIN source_users s ON s.user_id=u.id
+		UNION ALL SELECT slug FROM public.governance_workspace`)
+	if err != nil {
+		return Counts{}, sqlFailure("check Django management identifiers", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var label string
+		if err := rows.Scan(&label); err != nil {
+			return Counts{}, sqlFailure("read Django management identifiers", err)
+		}
+		if dataformat.SensitiveLabel(label) {
+			return Counts{}, errors.New("Django username or workspace slug needs a non-sensitive alias before import")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Counts{}, sqlFailure("check Django management identifiers", err)
+	}
 	return counts, nil
 }
 
@@ -174,7 +200,7 @@ func copyRecords(ctx context.Context, tx pgx.Tx, counts Counts) error {
 	}{
 		{"workspaces", counts.Workspaces, `
 			INSERT INTO plume.workspaces (slug, name, django_id)
-			SELECT slug, name, id FROM public.governance_workspace ORDER BY id`},
+			SELECT slug, '历史工作区 #' || id, id FROM public.governance_workspace ORDER BY id`},
 		{"memberships", counts.Memberships, `
 			INSERT INTO plume.memberships (workspace_id, user_id, role)
 			SELECT w.id, u.id, m.role FROM public.governance_membership m
@@ -183,26 +209,27 @@ func copyRecords(ctx context.Context, tx pgx.Tx, counts Counts) error {
 		{"assets", counts.Assets, `
 			INSERT INTO plume.assets (workspace_id, name, system, owner_team, category,
 				business_level, statutory_category, classification_basis, description, created_at, django_id)
-			SELECT w.id, a.name, a.system, a.owner_team, a.category, a.business_level,
-				a.statutory_category, a.classification_basis, a.description, a.created_at, a.id
+			SELECT w.id, '历史资产 #' || a.id, 'Django', '未登记责任组', a.category, a.business_level,
+				a.statutory_category, CASE WHEN btrim(a.classification_basis)='' THEN '' ELSE '已登记分类依据' END,
+				'', a.created_at, a.id
 			FROM public.governance_asset a JOIN plume.workspaces w ON w.django_id = a.workspace_id
 			ORDER BY a.created_at, a.id`},
 		{"activities", counts.Activities, `
 			INSERT INTO plume.activities (workspace_id, asset_id, name, kind, purpose,
 				recipient, region, retention_policy, created_at, django_id)
-			SELECT a.workspace_id, a.id, d.name, d.kind, d.purpose, d.recipient, d.region,
-				d.retention_policy, d.created_at, d.id
+			SELECT a.workspace_id, a.id, '历史活动 #' || d.id, d.kind,
+				CASE btrim(d.purpose) WHEN '' THEN '' WHEN 'unknown' THEN 'unknown' ELSE '已登记' END,
+				CASE btrim(d.recipient) WHEN '' THEN '' WHEN 'unknown' THEN 'unknown' ELSE '已登记' END,
+				CASE btrim(d.region) WHEN '' THEN '' WHEN 'unknown' THEN 'unknown' ELSE '已登记' END,
+				CASE btrim(d.retention_policy) WHEN '' THEN '' WHEN 'unknown' THEN 'unknown' ELSE '已登记' END,
+				d.created_at, d.id
 			FROM public.governance_activity d JOIN plume.assets a ON a.django_id = d.asset_id
 			ORDER BY d.created_at, d.id`},
-		{"requirements", counts.NewRequirements, `
-			INSERT INTO plume.requirements (code, title, citation, source_url, summary)
-			SELECT d.code, d.title, d.citation, d.source_url, d.summary
-			FROM public.governance_requirement d
-			WHERE NOT EXISTS (SELECT FROM plume.requirements p WHERE p.code = d.code)`},
 		{"checks", counts.Checks, `
 			INSERT INTO plume.checks (workspace_id, asset_id, requirement_code, owner_team, note,
 				status, created_by, submitted_by, created_at, updated_at, django_id)
-			SELECT a.workspace_id, a.id, r.code, c.owner_team, c.note, c.status,
+			SELECT a.workspace_id, a.id, r.code, '未登记责任组',
+				CASE WHEN btrim(c.note)<>'' THEN '历史检查' END, c.status,
 				creator.id, submitter.id, c.created_at, c.updated_at, c.id
 			FROM public.governance_check c JOIN plume.assets a ON a.django_id = c.asset_id
 			JOIN public.governance_requirement r ON r.id = c.requirement_id
@@ -212,14 +239,16 @@ func copyRecords(ctx context.Context, tx pgx.Tx, counts Counts) error {
 		{"evidence", counts.Evidence, `
 			INSERT INTO plume.check_evidence (check_id, kind, source_system, source_record, summary,
 				observed_at, created_by, created_at, django_id)
-			SELECT c.id, e.kind, e.source_system, e.source_record, e.summary,
+			SELECT c.id, e.kind, CASE WHEN btrim(e.source_system)<>'' THEN '历史来源' END,
+				CASE WHEN btrim(e.source_record)<>'' THEN 'recorded' END,
+				CASE WHEN btrim(e.summary)<>'' THEN e.kind END,
 				e.observed_at, u.id, e.created_at, e.id
 			FROM public.governance_evidence e JOIN plume.checks c ON c.django_id = e.control_check_id
 			JOIN plume.users u ON u.django_id = e.created_by_id
 			ORDER BY e.created_at, e.id`},
 		{"events", counts.Events, `
 			INSERT INTO plume.check_events (check_id, action, actor_id, note, created_at, django_id)
-			SELECT c.id, e.action, u.id, e.note, e.created_at, e.id
+			SELECT c.id, e.action, u.id, '', e.created_at, e.id
 			FROM public.governance_checkevent e JOIN plume.checks c ON c.django_id = e.control_check_id
 			JOIN plume.users u ON u.django_id = e.actor_id
 			ORDER BY e.created_at, e.id`},

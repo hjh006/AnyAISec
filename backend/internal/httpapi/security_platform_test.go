@@ -126,7 +126,7 @@ func TestSecurityPlatformHTTPIndependentReviewAndOrigin(t *testing.T) {
 		t.Fatal("independent source token not created")
 	}
 	event := aisecurity.AuditRecord{EventID: strings.Repeat("a", 32), RequestID: "runtime-http-fixture", Stage: "completed", ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{Outcome: "allow", Code: "allowed", CatalogVersion: config.Version, CatalogDigest: digest, RequestDigest: strings.Repeat("b", 64), Kind: "model", ApplicationID: "app-a", PrincipalID: "employee-a", Rules: []string{}, Categories: []string{}, Coverage: []string{}, AllowedDocumentIDs: []string{}}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
-	eventBody, _ := json.Marshal(event)
+	eventBody := []byte(resultEnvelopeJSON(t, event, "", ""))
 	machine := func(body []byte, want int) {
 		t.Helper()
 		req := httptest.NewRequest("POST", aiSecurityRuntimePath, bytes.NewReader(body))

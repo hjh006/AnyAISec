@@ -139,36 +139,46 @@ func TestScenarioDataHTTPApplicationSourceBoundaries(t *testing.T) {
 		}
 	}
 	call("GET", "/api/v1/workspaces/"+foreignSlug+"/application-sources", nil, ownerSession, "", "", 404)
-	observation := store.ApplicationSubmission{BatchID: "first", ObservedAt: time.Now().UTC(), Status: "success", Items: []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"application_name": "Support AI", "application_vendor": "Approved vendor", "application_region": "configured region", "application_training_use": "disabled"}}}}
-	call("POST", applicationObservationsPath, observation, "", "", "", 401)
-	call("POST", applicationObservationsPath, observation, "", strings.Repeat("x", 43), "", 403)
-	call("POST", applicationObservationsPath+"/", observation, "", created.Token, "", 403)
-	call("PUT", applicationObservationsPath, observation, "", created.Token, "", 403)
-	call("DELETE", applicationObservationsPath, nil, "", created.Token, "", 403)
-	call("GET", applicationObservationsPath, nil, "", created.Token, "", 404)
-	callRaw("POST", applicationObservationsPath, "{}", "", created.Token, "", "text/plain", 415)
-	call("POST", applicationObservationsPath, map[string]any{"batchId": "bad", "observedAt": time.Now(), "status": "success", "items": []any{}, "unknown": true}, "", created.Token, "", 400)
-	callRaw("POST", applicationObservationsPath, strings.Repeat("x", maxRequestBytes+1), "", created.Token, "", "application/json", 413)
+	observation := store.ApplicationSubmission{BatchID: strings.Repeat("a", 32), ObservedAt: time.Now().UTC(), Status: "success", Items: []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"application_name": "configured", "application_vendor": "configured", "application_region": "CN", "application_training_use": "disabled"}}}}
+	call("POST", applicationResultsPath, observation, "", "", "", 401)
+	call("POST", applicationResultsPath, observation, "", strings.Repeat("x", 43), "", 403)
+	call("POST", applicationResultsPath+"/", observation, "", created.Token, "", 403)
+	call("PUT", applicationResultsPath, observation, "", created.Token, "", 403)
+	call("DELETE", applicationResultsPath, nil, "", created.Token, "", 403)
+	call("GET", applicationResultsPath, nil, "", created.Token, "", 404)
+	callRaw("POST", applicationResultsPath, "{}", "", created.Token, "", "text/plain", 415)
+	call("POST", applicationResultsPath, map[string]any{"batchId": "bad", "observedAt": time.Now(), "status": "success", "items": []any{}, "unknown": true}, "", created.Token, "", 400)
+	callRaw("POST", applicationResultsPath, strings.Repeat("x", maxRequestBytes+1), "", created.Token, "", "application/json", 413)
 	for _, id := range []int64{other.ID, foreignAsset.ID} {
 		outOfScope := observation
-		outOfScope.BatchID = fmt.Sprint(id)
-		outOfScope.Items = []store.ApplicationObservation{{AssetID: id, Facts: map[string]string{"application_vendor": "outside binding"}}}
-		call("POST", applicationObservationsPath, outOfScope, "", created.Token, "", 403)
+		outOfScope.BatchID = fmt.Sprintf("%032x", id)
+		outOfScope.Items = []store.ApplicationObservation{{AssetID: id, Facts: map[string]string{"application_vendor": "configured"}}}
+		call("POST", applicationResultsPath, outOfScope, "", created.Token, "", 403)
 	}
 	invalidFact := observation
-	invalidFact.BatchID = "unknown-fact"
+	invalidFact.BatchID = strings.Repeat("b", 32)
 	invalidFact.Items = []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"lawful_basis": "unverified"}}}
-	call("POST", applicationObservationsPath, invalidFact, "", created.Token, "", 400)
+	call("POST", applicationResultsPath, invalidFact, "", created.Token, "", 400)
+	call("POST", applicationObservationsPath, observation, "", created.Token, "", 410)
+	call("POST", applicationResultsPath, observation, "", created.Token, "https://untrusted.invalid", 403)
+	const privateLabel = "synthetic-private-knowledge-base"
+	rawInput := observation
+	rawInput.Items = []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"application_knowledge_bases": privateLabel}}}
+	call("POST", applicationResultsPath, rawInput, "", created.Token, "", 400)
+	raw, err := json.Marshal(observation)
+	must(err)
+	ambiguous := strings.Replace(string(raw), `"application_name":"configured"`, `"application_name":"`+privateLabel+`","application_name":"configured"`, 1)
+	callRaw("POST", applicationResultsPath, ambiguous, "", created.Token, "", "application/json", 400)
 	// This exact POST accepts its scoped bearer without a browser Origin or session.
-	call("POST", applicationObservationsPath, observation, "", created.Token, "", 200)
+	call("POST", applicationResultsPath, observation, "", created.Token, "", 200)
 	var replay store.ApplicationReceipt
-	must(json.Unmarshal(call("POST", applicationObservationsPath, observation, "", created.Token, "", 200).Body.Bytes(), &replay))
-	if !replay.Replayed {
+	must(json.Unmarshal(call("POST", applicationResultsPath, observation, "", created.Token, "", 200).Body.Bytes(), &replay))
+	if !replay.Replayed || replay.BatchID != observation.BatchID || replay.Status != observation.Status || replay.ID <= 0 {
 		t.Fatal("identical application batch was not idempotent")
 	}
 	conflict := observation
-	conflict.Items = []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"application_vendor": "different"}}}
-	call("POST", applicationObservationsPath, conflict, "", created.Token, "", 409)
+	conflict.Items = []store.ApplicationObservation{{AssetID: asset.ID, Facts: map[string]string{"application_vendor": "unknown"}}}
+	call("POST", applicationResultsPath, conflict, "", created.Token, "", 409)
 	call("GET", dataPath, nil, "", "", "", 401)
 	call("GET", "/api/v1/workspaces/"+foreignSlug+"/scenario-data", nil, ownerSession, "", "", 404)
 	call("GET", dataPath+fmt.Sprintf("?assetId=%d", foreignAsset.ID), nil, ownerSession, "", "", 404)
@@ -187,7 +197,7 @@ func TestScenarioDataHTTPApplicationSourceBoundaries(t *testing.T) {
 	found := false
 	for _, fact := range selected.Facts {
 		if fact.Key == "application_vendor" {
-			found = fact.State == "known" && fact.Value == "Approved vendor" && fact.Source == "application_api" && fact.Record != "" && fact.ObservedAt != nil
+			found = fact.State == "known" && fact.Value == "configured" && fact.Source == "application_api" && fact.Record != "" && fact.ObservedAt != nil
 		}
 		if fact.Key == "lawful_basis" && fact.State != "unknown" {
 			t.Fatal("observed application configuration inferred legal facts")
@@ -207,8 +217,8 @@ func TestScenarioDataHTTPApplicationSourceBoundaries(t *testing.T) {
 	call("DELETE", revokePath, nil, viewerSession, "", "https://console.invalid", 403)
 	call("DELETE", revokePath, nil, ownerSession, "", "", 403)
 	call("DELETE", revokePath, nil, ownerSession, "", "https://console.invalid", 204)
-	observation.BatchID = "after-revoke"
-	call("POST", applicationObservationsPath, observation, "", created.Token, "", 403)
+	observation.BatchID = strings.Repeat("c", 32)
+	call("POST", applicationResultsPath, observation, "", created.Token, "", 403)
 	var revoked store.ScenarioData
 	must(json.Unmarshal(call("GET", dataPath+fmt.Sprintf("?assetId=%d", asset.ID), nil, viewerSession, "", "", 200).Body.Bytes(), &revoked))
 	for _, fact := range revoked.Facts {

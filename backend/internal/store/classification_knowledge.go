@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationstandards"
 	"math"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/jackc/pgx/v5"
@@ -50,12 +49,26 @@ func scanClassificationKnowledge(row pgx.Row) (ClassificationKnowledge, error) {
 	e := row.Scan(&d.ID, &d.Name, &d.SourceURL, &d.Content, &d.Enabled, &d.AllowAI, &d.Revision, &d.Digest, &d.CreatedAt, &d.UpdatedAt)
 	return d, e
 }
+func (d ClassificationKnowledge) isPublicReference() bool {
+	v, ok := publicKnowledgeDefinition(d.Name)
+	return ok && d.SourceURL == v.SourceURL && d.Content == v.Content && d.Digest == classificationml.Digest(struct{ Name, SourceURL, Content string }{v.Name, v.SourceURL, v.Content})
+}
 func readClassificationKnowledge(ctx context.Context, tx pgx.Tx, ws int64) ([]ClassificationKnowledge, error) {
 	rows, e := tx.Query(ctx, "SELECT "+classificationKnowledgeColumns+" FROM plume.classification_knowledge WHERE workspace_id=$1 ORDER BY id LIMIT 100", ws)
 	if e != nil {
 		return nil, e
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationKnowledge, error) { return scanClassificationKnowledge(row) })
+	docs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationKnowledge, error) { return scanClassificationKnowledge(row) })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ClassificationKnowledge, 0, len(docs))
+	for _, d := range docs {
+		if d.isPublicReference() {
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
 func (s *Store) ClassificationKnowledge(ctx context.Context, ws, actor int64) ([]ClassificationKnowledge, error) {
 	out := []ClassificationKnowledge{}
@@ -69,19 +82,33 @@ func (s *Store) ClassificationKnowledge(ctx context.Context, ws, actor int64) ([
 	})
 	return out, storeError(e)
 }
-func (s *Store) SaveClassificationKnowledge(ctx context.Context, ws, actor, id int64, input ClassificationKnowledgeInput) (ClassificationKnowledge, error) {
-	input.Name = strings.TrimSpace(input.Name)
-	input.Content = strings.TrimSpace(input.Content)
-	input.SourceURL = strings.TrimSpace(input.SourceURL)
-	if id < 0 || !validCheckText(input.Name, 120) || !utf8.ValidString(input.Content) || len(input.Content) == 0 || len(input.Content) > 32768 || len(input.SourceURL) > 2048 || strings.ContainsRune(input.Content, 0) {
-		return ClassificationKnowledge{}, ErrInvalid
+
+// Public reference definitions are materialized from the embedded catalog.
+type ClassificationKnowledgeSelectionInput struct {
+	StandardID string `json:"standardId"`
+	Enabled    bool   `json:"enabled"`
+	AllowAI    bool   `json:"allowAi"`
+	Revision   int64  `json:"revision"`
+}
+
+func publicKnowledgeDefinition(id string) (ClassificationKnowledgeInput, bool) {
+	catalog, err := classificationstandards.List()
+	if err != nil {
+		return ClassificationKnowledgeInput{}, false
 	}
-	if input.SourceURL != "" {
-		u, e := url.Parse(input.SourceURL)
-		if e != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(input.SourceURL, "\r\n\x00") {
-			return ClassificationKnowledge{}, ErrInvalid
+	for _, s := range catalog {
+		if s.ID == id {
+			return ClassificationKnowledgeInput{Name: s.ID, SourceURL: s.URL, Content: s.Title + " " + s.Scope}, true
 		}
 	}
+	return ClassificationKnowledgeInput{}, false
+}
+func (s *Store) SaveClassificationKnowledgeReference(ctx context.Context, ws, actor, id int64, selection ClassificationKnowledgeSelectionInput) (ClassificationKnowledge, error) {
+	input, ok := publicKnowledgeDefinition(selection.StandardID)
+	if !ok || id < 0 {
+		return ClassificationKnowledge{}, ErrInvalid
+	}
+	input.Enabled, input.AllowAI, input.Revision = selection.Enabled, selection.AllowAI, selection.Revision
 	digest := classificationml.Digest(struct{ Name, SourceURL, Content string }{input.Name, input.SourceURL, input.Content})
 	var out ClassificationKnowledge
 	e := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -224,7 +251,7 @@ func validateClassificationKnowledgeContext(ctx context.Context, tx pgx.Tx, ws i
 		if e != nil {
 			return e
 		}
-		if !d.Enabled || !d.AllowAI {
+		if !d.Enabled || !d.AllowAI || !d.isPublicReference() {
 			return ErrForbidden
 		}
 		if d.Revision != r.Revision || d.Digest != r.Digest || d.Name != r.Name || d.SourceURL != r.SourceURL || r.Excerpt == "" || !strings.Contains(d.Content, r.Excerpt) || math.IsNaN(r.Score) || math.IsInf(r.Score, 0) || r.Score <= 0 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 const aiEventsPath = "/api/v1/operations/security-events"
 
 type aiEgress struct {
+	privacyKey  []byte
 	policy      datasafety.Policy
 	destination string
 	routes      []routeTemplate
@@ -45,8 +47,8 @@ func loadDataPolicy(path string) (datasafety.Policy, error) {
 	return datasafety.ParsePolicy(raw)
 }
 
-func newAIEgress(upstream *url.URL, platform, token string, local bool, policy datasafety.Policy, routes []routeTemplate) (*aiEgress, error) {
-	if upstream == nil || upstream.Scheme != "https" || !datasafety.Domain(strings.ToLower(upstream.Hostname())) || policy.Validate() != nil || len(routes) == 0 {
+func newAIEgress(upstream *url.URL, platform, token string, local bool, policy datasafety.Policy, routes []routeTemplate, privacyKey []byte) (*aiEgress, error) {
+	if len(privacyKey) < 32 || string(privacyKey) == token || upstream == nil || upstream.Scheme != "https" || !datasafety.Domain(strings.ToLower(upstream.Hostname())) || policy.Validate() != nil || len(routes) == 0 {
 		return nil, errors.New("AI egress requires a fixed HTTPS DNS upstream, explicit routes and a valid data policy")
 	}
 	if token == "" || len(token) > 1024 || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
@@ -58,7 +60,8 @@ func newAIEgress(upstream *url.URL, platform, token string, local bool, policy d
 	}
 	u, _ := url.Parse(endpoint)
 	u.Path = aiEventsPath
-	return &aiEgress{policy: policy, destination: strings.ToLower(upstream.Hostname()), routes: routes, endpoint: u.String(), token: token, slots: make(chan struct{}, 8), client: &http.Client{Transport: directTransport(), Timeout: 1500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	key := sha256.Sum256(privacyKey)
+	return &aiEgress{privacyKey: key[:], policy: policy, destination: strings.ToLower(upstream.Hostname()), routes: routes, endpoint: u.String(), token: token, slots: make(chan struct{}, 8), client: &http.Client{Transport: directTransport(), Timeout: 1500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // A caller must never be given a redirect that could replay its POST body outside this policy.
@@ -145,6 +148,10 @@ func (a *aiEgress) record(ctx context.Context, c datasafety.Context, route strin
 		outcome = "observed"
 	}
 	event := store.SecurityEventInput{DataContext: &c, EventID: "ai-egress:" + hex.EncodeToString(random[:]), ObservedAt: time.Now().UTC(), Category: "data_leak", Outcome: outcome, Rule: "dlp:ai_egress_" + c.Enforcement, Severity: severity, Method: http.MethodPost, Route: route, Count: 1, WindowSeconds: 1}
+	event, err := store.ProjectExternalEvent(event, a.privacyKey, "runtime-agent-ai-egress", time.Now().UTC())
+	if err != nil {
+		return errors.New("cannot project AI audit result")
+	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		return errors.New("cannot encode AI audit projection")

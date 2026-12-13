@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,26 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/pkg/aiendpointdiscovery"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 )
+
+const endpointTestNonce = "aa22aa22aa22aa22aa22aa22aa22aa22"
+const endpointTestSkill = "skill-22222222222222222222222222222222"
+const endpointTestUnmarked = "skill-11111111111111111111111111111111"
+
+func endpointTestPost(t *testing.T, h http.Handler, payload, token string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("POST", endpointAIResultsPath, strings.NewReader(payload))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(receipt.GatewayNonceHeader, endpointTestNonce)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("endpoint results status %d want %d: %s", w.Code, status, w.Body.String())
+	}
+	return w
+}
 
 func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 	f, other := newIdentityHTTPFixture(t), newIdentityHTTPFixture(t)
@@ -43,16 +66,16 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 		}
 		return source, token
 	}
-	post := func(report aiendpointdiscovery.Report, token string, status int) store.EndpointAIReceipt {
+	post := func(report aiendpointdiscovery.Report, token string, status int) aiendpointdiscovery.ResultReceipt {
 		t.Helper()
-		out := identityHTTPRequest(t, f.handler, "POST", endpointAIDiscoveryPath, gatewayHTTPJSON(t, report), nil, token, status)
-		var receipt store.EndpointAIReceipt
+		out := endpointTestPost(t, f.handler, gatewayHTTPJSON(t, report), token, status)
+		var ack aiendpointdiscovery.ResultReceipt
 		if status == http.StatusOK {
-			if err := json.Unmarshal(out.Body.Bytes(), &receipt); err != nil || receipt.ReceivedAt.IsZero() || strings.Contains(out.Body.String(), token) {
-				t.Fatal("invalid endpoint receipt", receipt, err)
+			if err := json.Unmarshal(out.Body.Bytes(), &ack); err != nil || ack.Version != 1 || ack.DeviceRef != report.DeviceRef || !ack.ObservedAt.Equal(report.ObservedAt.UTC().Truncate(time.Microsecond)) || out.Header().Get(receipt.GatewayBindingHeader) != receipt.GatewayBinding(endpointTestNonce, report.DeviceRef) || ack.ReceivedAt.IsZero() || strings.Contains(out.Body.String(), token) {
+				t.Fatal("invalid endpoint receipt", ack, err)
 			}
 		}
-		return receipt
+		return ack
 	}
 
 	if empty := read(f); empty.PublishedCatalog || empty.HasMore || len(empty.Items) != 0 || empty.Limit != 100 {
@@ -67,19 +90,34 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 		DeviceRef: strings.Repeat("a", 64), OS: "darwin", ObservedAt: now.Add(-time.Minute), ProcessScan: aiendpointdiscovery.Complete,
 		Tools: []string{"cursor", "codex", "claude"}, SkillScans: []aiendpointdiscovery.SkillScan{
 			{Runtime: "codex", Status: aiendpointdiscovery.Partial}, {Runtime: "claude", Status: aiendpointdiscovery.Unavailable},
-		}, Skills: []aiendpointdiscovery.Skill{{Runtime: "codex", Name: "triage-playbook"}},
+		}, Skills: []aiendpointdiscovery.Skill{{Runtime: "codex", Name: endpointTestSkill}},
 	}
 	post(report, "", http.StatusUnauthorized)
-	identityHTTPRequest(t, f.handler, "POST", endpointAIDiscoveryPath, gatewayHTTPJSON(t, report), f.cookie, "", http.StatusUnauthorized)
+	identityHTTPRequest(t, f.handler, "POST", endpointAIResultsPath, gatewayHTTPJSON(t, report), f.cookie, "", http.StatusUnauthorized)
 	body := gatewayHTTPJSON(t, report)
+	identityHTTPRequest(t, f.handler, "POST", endpointAIResultsPath, body, nil, token, http.StatusBadRequest)
+	for _, origin := range []string{"https://other.example.invalid", "https://app.example.invalid", ""} {
+		r := httptest.NewRequest(http.MethodPost, endpointAIResultsPath, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set(receipt.GatewayNonceHeader, endpointTestNonce)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("untrusted Origin accepted: %d", w.Code)
+		}
+	}
 	for _, unsafe := range []string{
+		strings.Replace(body, endpointTestSkill, "raw-skill-name", 1),
+		`{"os":"hidden",` + body[1:],
 		`{"workspaceId":2,` + body[1:],
 		`{"hostname":"private-host",` + body[1:],
-		strings.Replace(body, `"name":"triage-playbook"`, `"name":"triage-playbook","path":"/private/file"`, 1),
-		strings.Replace(body, `"name":"triage-playbook"`, `"name":"../private/file"`, 1),
+		strings.Replace(body, `"name":"skill-22222222222222222222222222222222"`, `"name":"skill-22222222222222222222222222222222","path":"/private/file"`, 1),
+		strings.Replace(body, `"name":"skill-22222222222222222222222222222222"`, `"name":"../private/file"`, 1),
 		strings.Replace(body, `"cursor"`, `"unknown-application"`, 1),
 	} {
-		identityHTTPRequest(t, f.handler, "POST", endpointAIDiscoveryPath, unsafe, nil, token, http.StatusBadRequest)
+		endpointTestPost(t, f.handler, unsafe, token, http.StatusBadRequest)
 	}
 	for _, invalid := range []time.Time{now.Add(-8 * 24 * time.Hour), now.Add(6 * time.Minute)} {
 		changed := report
@@ -124,7 +162,7 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 	post(stale, token, http.StatusOK)
 	view := read(f)
 	if len(view.Items) != 2 || !view.PublishedCatalog || !view.Items[0].SourceActive || !view.Items[0].Fresh || view.Items[1].Fresh || !view.Items[1].SourceActive ||
-		view.Items[1].ProcessScan != aiendpointdiscovery.Unavailable || len(view.Items[1].Tools) != 0 || view.Items[0].Skills[0].Name != "triage-playbook" {
+		view.Items[1].ProcessScan != aiendpointdiscovery.Unavailable || len(view.Items[1].Tools) != 0 || view.Items[0].Skills[0].Name != endpointTestSkill {
 		t.Fatal("unexpected freshness, collection coverage, or scope", view)
 	}
 	for _, tool := range view.Items[0].Tools {
@@ -164,13 +202,13 @@ func TestEndpointAIReviewHTTPBindsObservationMarkerAndWorkspace(t *testing.T) {
 		DeviceRef: strings.Repeat("c", 64), OS: "windows", ObservedAt: now, ProcessScan: aiendpointdiscovery.Complete,
 		Tools: []string{"codex"}, SkillScans: []aiendpointdiscovery.SkillScan{{Runtime: "codex", Status: aiendpointdiscovery.Complete}},
 		Skills: []aiendpointdiscovery.Skill{
-			{Runtime: "codex", Name: "support-playbook", MarkerDigest: strings.Repeat("a", 64)},
-			{Runtime: "codex", Name: "legacy-skill"},
+			{Runtime: "codex", Name: endpointTestSkill, MarkerDigest: strings.Repeat("a", 64)},
+			{Runtime: "codex", Name: endpointTestUnmarked},
 		},
 	}
 	post := func(status int) {
 		t.Helper()
-		identityHTTPRequest(t, f.handler, "POST", endpointAIDiscoveryPath, gatewayHTTPJSON(t, report), nil, token, status)
+		endpointTestPost(t, f.handler, gatewayHTTPJSON(t, report), token, status)
 	}
 	read := func() store.EndpointAIObservation {
 		t.Helper()
@@ -187,7 +225,7 @@ func TestEndpointAIReviewHTTPBindsObservationMarkerAndWorkspace(t *testing.T) {
 	}
 	post(200)
 	in := store.EndpointAIReviewInput{
-		SourceID: source.ID, DeviceRef: report.DeviceRef, Kind: "skill", ItemKey: "codex/support-playbook",
+		SourceID: source.ID, DeviceRef: report.DeviceRef, Kind: "skill", ItemKey: "codex/" + endpointTestSkill,
 		MarkerDigest: report.Skills[0].MarkerDigest, ObservedAt: report.ObservedAt,
 		Status: "approved", Reason: "Matched the reviewed marker",
 	}
@@ -199,7 +237,7 @@ func TestEndpointAIReviewHTTPBindsObservationMarkerAndWorkspace(t *testing.T) {
 	forged.MarkerDigest = strings.Repeat("b", 64)
 	send(forged, 409)
 	legacy := in
-	legacy.ItemKey, legacy.MarkerDigest = "codex/legacy-skill", ""
+	legacy.ItemKey, legacy.MarkerDigest = "codex/"+endpointTestUnmarked, ""
 	send(legacy, 400)
 	legacy.Status = "risk"
 	send(legacy, 204)
@@ -207,7 +245,7 @@ func TestEndpointAIReviewHTTPBindsObservationMarkerAndWorkspace(t *testing.T) {
 	send(in, 409)
 	first := read().Skills[1]
 	if first.Review == nil || first.Review.Revision != 1 || first.Review.Status != "approved" ||
-		first.Review.Owner != f.owner.Username || first.Review.StaleReason != "" || first.Change != nil {
+		first.Review.Owner != fmt.Sprintf("成员 #%d", f.owner.ID) || first.Review.Reason == in.Reason || first.Review.StaleReason != "" || first.Change != nil {
 		t.Fatal("approved state not scoped to observed marker and reviewer", first)
 	}
 
@@ -264,4 +302,20 @@ func TestEndpointAIReviewHTTPBindsObservationMarkerAndWorkspace(t *testing.T) {
 	}
 	tool.ExpectedRevision = 1
 	send(tool, 409)
+}
+
+type endpointUnreadBody struct{ t *testing.T }
+
+func (b endpointUnreadBody) Read([]byte) (int, error) {
+	b.t.Fatal("retired endpoint read raw body")
+	return 0, nil
+}
+func TestEndpointAIOriginalRouteRetiresWithoutReadingBody(t *testing.T) {
+	h := New(nil, "https://app.example.invalid", true)
+	r := httptest.NewRequest(http.MethodPost, endpointAIDiscoveryPath, endpointUnreadBody{t})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusGone || w.Header().Get(receipt.GatewayBindingHeader) != "" {
+		t.Fatalf("retired endpoint status=%d", w.Code)
+	}
 }

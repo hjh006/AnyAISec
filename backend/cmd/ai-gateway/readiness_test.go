@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -40,14 +39,13 @@ func TestReadinessMonitorCancelsInFlightProbe(t *testing.T) {
 
 func TestReadinessSubcommandDoesNotOpenExecutionState(t *testing.T) {
 	if os.Getenv("SCARLET_READY_CHECK_HELPER") == "1" {
-		flag.CommandLine = flag.NewFlagSet("ai-gateway", flag.ContinueOnError)
 		os.Args = []string{"ai-gateway", "-journal", os.Getenv("SCARLET_READY_CHECK_STATE"), "-bindings", "/unavailable/bindings.json", "-health-listen", os.Getenv("SCARLET_READY_CHECK_ADDRESS"), "-check-ready"}
 		if run() != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
 	}
-	s := httptest.NewServer(readinessHandler(&dependencyReadiness{ready: true, checked: time.Now()}))
+	s := httptest.NewServer(readinessHandler(&dependencyReadiness{ready: true, checked: time.Now()}, nil))
 	defer s.Close()
 	state := filepath.Join(t.TempDir(), "must-not-create-journal")
 	p := exec.Command(os.Args[0], "-test.run=^TestReadinessSubcommandDoesNotOpenExecutionState$")
@@ -62,7 +60,7 @@ func TestReadinessSubcommandDoesNotOpenExecutionState(t *testing.T) {
 
 func TestPrivateGatewayReadinessIsNotLiveness(t *testing.T) {
 	s := &dependencyReadiness{}
-	h := readinessHandler(s)
+	h := readinessHandler(s, nil)
 	call := func(path string) int {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
@@ -89,9 +87,64 @@ func TestPrivateGatewayReadinessIsNotLiveness(t *testing.T) {
 			t.Fatal("unsafe readiness target", addr)
 		}
 	}
-	server := httptest.NewServer(readinessHandler(&dependencyReadiness{ready: true, checked: time.Now()}))
+	server := httptest.NewServer(readinessHandler(&dependencyReadiness{ready: true, checked: time.Now()}, nil))
 	defer server.Close()
 	if checkReadiness(strings.TrimPrefix(server.URL, "http://")) != nil {
 		t.Fatal("private probe failed")
+	}
+}
+
+func TestReadinessRequiresConfiguredControllerHeartbeat(t *testing.T) {
+	dependencies := &dependencyReadiness{}
+	dependencies.record(nil)
+	controller := &dependencyReadiness{}
+	handler := readinessHandler(dependencies, controller)
+	probe := func(path string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want || w.Body.Len() != 0 {
+			t.Fatalf("%s returned %d, want %d with an empty body", path, w.Code, want)
+		}
+	}
+	probe("/readyz", 503)
+	controller.record(errors.New("synthetic unavailable"))
+	probe("/healthz", 204)
+	probe("/readyz", 503)
+	controller.record(nil)
+	probe("/readyz", 204)
+	controller.checked = time.Now().Add(-2 * time.Minute)
+	probe("/readyz", 503)
+	controller.record(nil)
+	dependencies.record(errors.New("synthetic unavailable"))
+	probe("/readyz", 503)
+}
+
+// Exercise the same argument parser used by the deployed executable.
+func TestGatewayUsageKeepsPrivateDefaultsAndInvalidValuesOutOfOutput(t *testing.T) {
+	if os.Getenv("SCARLET_GATEWAY_USAGE_HELPER") == "1" {
+		os.Args = []string{"ai-gateway", os.Getenv("SCARLET_GATEWAY_USAGE_ARG")}
+		main()
+		os.Exit(0)
+	}
+	const marker = "private-fixture-path-873"
+	for _, test := range []struct {
+		arg  string
+		help bool
+	}{{"-help", true}, {"-local=" + marker, false}} {
+		proc := exec.Command(os.Args[0], "-test.run=^TestGatewayUsageKeepsPrivateDefaultsAndInvalidValuesOutOfOutput$")
+		proc.Env = append(os.Environ(), "SCARLET_GATEWAY_USAGE_HELPER=1", "SCARLET_GATEWAY_USAGE_ARG="+test.arg,
+			"SCARLET_GATEWAY_MEDIA_INSPECTOR_URL=https://fixture.invalid/"+marker,
+			"SCARLET_GATEWAY_MEDIA_INSPECTOR_CA_FILE=/synthetic/"+marker)
+		out, err := proc.CombinedOutput()
+		if strings.Contains(string(out), marker) {
+			t.Fatal("private deployment defaults or parse input appeared in CLI output")
+		}
+		if test.help && (err != nil || !strings.Contains(string(out), "-check-ready")) {
+			t.Fatal("help did not list gateway options")
+		}
+		if !test.help && (err == nil || len(out) == 0) {
+			t.Fatal("invalid argument did not return a diagnostic and failure exit")
+		}
 	}
 }

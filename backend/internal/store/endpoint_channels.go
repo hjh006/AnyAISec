@@ -100,6 +100,9 @@ func normalizeEndpointHeartbeat(in *EndpointHeartbeatInput) bool {
 func endpointCapability(d EndpointDevice, channel, scope string) (EndpointCapability, string) {
 	for _, c := range d.Capabilities {
 		if c.Channel == channel && c.Scope == scope {
+			if binding := d.capabilityBindings[channel+":"+scope]; binding != "" {
+				return c, binding
+			}
 			return c, assessmentDigest(struct {
 				OS, AgentVersion string
 				Capability       EndpointCapability
@@ -108,12 +111,31 @@ func endpointCapability(d EndpointDevice, channel, scope string) (EndpointCapabi
 	}
 	return EndpointCapability{}, ""
 }
+
+const endpointDeviceSelect = `SELECT d.heartbeat,d.source_id,d.last_seen_at,
+	(s.revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m
+	 WHERE m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner'))
+	FROM plume.endpoint_devices d JOIN plume.operations_sources s
+	ON s.workspace_id=d.workspace_id AND s.id=d.source_id WHERE d.workspace_id=$1`
+
 func readEndpointDevice(ctx context.Context, tx pgx.Tx, ws, sourceID int64) (EndpointDevice, error) {
+	return scanEndpointDevice(tx.QueryRow(ctx, endpointDeviceSelect+" AND d.source_id=$2", ws, sourceID))
+}
+
+func scanEndpointDevice(row pgx.Row) (EndpointDevice, error) {
 	var d EndpointDevice
-	err := tx.QueryRow(ctx, `SELECT d.heartbeat,d.source_id,s.name,d.last_seen_at,(s.revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner')) FROM plume.endpoint_devices d JOIN plume.operations_sources s ON s.id=d.source_id WHERE d.workspace_id=$1 AND d.source_id=$2`, ws, sourceID).Scan(&d.EndpointHeartbeatInput, &d.SourceID, &d.SourceName, &d.LastSeenAt, &d.Current)
+	var record endpointHeartbeatRecord
+	err := row.Scan(&record, &d.SourceID, &d.LastSeenAt, &d.Current)
 	if err != nil {
 		return d, storeError(err)
 	}
+	if record.Bindings == nil {
+		// Legacy heartbeats still contain the inputs of the active policy digest.
+		record = endpointHeartbeatStorage(record.EndpointHeartbeatInput)
+	}
+	d.EndpointHeartbeatInput = record.EndpointHeartbeatInput
+	d.capabilityBindings = record.Bindings
+	d.SourceName = operationsSourceLabel(d.SourceID)
 	d.Online = time.Since(d.LastSeenAt) <= endpointHeartbeatTTL
 	d.Current = d.Current && d.Online
 	return d, nil
@@ -161,7 +183,7 @@ func (s *Store) EndpointHeartbeat(ctx context.Context, digest string, in Endpoin
 		if err = endChangedEndpointSessions(ctx, tx, ws, source.ID, in); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO plume.endpoint_devices(workspace_id,source_id,device_ref,os,heartbeat,heartbeat_digest,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source_id) DO UPDATE SET heartbeat=EXCLUDED.heartbeat,heartbeat_digest=EXCLUDED.heartbeat_digest,observed_at=EXCLUDED.observed_at,last_seen_at=clock_timestamp()`, ws, source.ID, in.DeviceRef, in.OS, in, hash, in.ObservedAt)
+		_, err = tx.Exec(ctx, `INSERT INTO plume.endpoint_devices(workspace_id,source_id,device_ref,os,heartbeat,heartbeat_digest,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source_id) DO UPDATE SET heartbeat=EXCLUDED.heartbeat,heartbeat_digest=EXCLUDED.heartbeat_digest,observed_at=EXCLUDED.observed_at,last_seen_at=clock_timestamp()`, ws, source.ID, in.DeviceRef, in.OS, endpointHeartbeatStorage(in), hash, in.ObservedAt)
 		if err != nil {
 			return err
 		}
@@ -180,22 +202,14 @@ func (s *Store) ListEndpointDevices(ctx context.Context, ws, actor int64) ([]End
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT source_id FROM plume.endpoint_devices WHERE workspace_id=$1 ORDER BY source_id DESC LIMIT 100`, ws)
+		rows, err := tx.Query(ctx, endpointDeviceSelect+` ORDER BY s.revoked_at IS NOT NULL, d.source_id DESC LIMIT 100`, ws)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			d, err := readEndpointDevice(ctx, tx, ws, id)
-			if err != nil {
-				return err
-			}
-			result = append(result, d)
-		}
-		return nil
+		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (EndpointDevice, error) {
+			return scanEndpointDevice(row)
+		})
+		return err
 	})
 	return result, storeError(err)
 }
@@ -241,16 +255,38 @@ func validateEndpointPolicy(in *EndpointPolicyInput) bool {
 	sort.Strings(in.Categories)
 	return in.Mode != "block_sensitive" || len(in.Categories) > 0
 }
+
+const endpointPolicySelect = `SELECT p.body,p.actor_id,p.digest,p.status,COALESCE('成员 #'||p.approved_by::text,''),
+	p.approved_at,p.decision_note,p.ended_at FROM plume.endpoint_channel_policies p WHERE p.workspace_id=$1`
+
 func readEndpointPolicy(ctx context.Context, tx pgx.Tx, ws, id int64) (EndpointPolicy, error) {
+	return scanEndpointPolicy(tx.QueryRow(ctx, endpointPolicySelect+" AND p.id=$2", ws, id))
+}
+
+func scanEndpointPolicy(row pgx.Row) (EndpointPolicy, error) {
 	var p EndpointPolicy
-	err := tx.QueryRow(ctx, `SELECT p.body,p.actor_id,p.digest,p.status,COALESCE(u.username,''),p.approved_at,p.decision_note,p.ended_at FROM plume.endpoint_channel_policies p LEFT JOIN plume.users u ON u.id=p.approved_by WHERE p.workspace_id=$1 AND p.id=$2`, ws, id).Scan(&p, &p.CreatorID, &p.Digest, &p.Status, &p.Approver, &p.ApprovedAt, &p.DecisionNote, &p.EndedAt)
+	err := row.Scan(&p, &p.CreatorID, &p.Digest, &p.Status, &p.Approver, &p.ApprovedAt, &p.DecisionNote, &p.EndedAt)
+	endpointPolicyResult(&p)
 	return p, storeError(err)
 }
+
 func refreshEndpointPolicy(ctx context.Context, tx pgx.Tx, ws, actor int64, role string, p *EndpointPolicy) error {
 	d, err := readEndpointDevice(ctx, tx, ws, p.SourceID)
 	if err != nil {
 		return err
 	}
+	var r EndpointReceipt
+	err = tx.QueryRow(ctx, `SELECT id,receipt,source_id,created_at,snapshot_digest FROM plume.endpoint_channel_receipts WHERE workspace_id=$1 AND policy_id=$2 ORDER BY (receipt->>'observedAt')::timestamptz DESC,id DESC LIMIT 1`, ws, p.ID).Scan(&r.ID, &r.EndpointReceiptInput, &r.SourceID, &r.ReceivedAt, &r.SnapshotDigest)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		p.LatestReceipt = &r
+	}
+	return applyEndpointStatus(ctx, tx, ws, actor, role, p, d)
+}
+
+func applyEndpointStatus(ctx context.Context, tx pgx.Tx, ws, actor int64, role string, p *EndpointPolicy, d EndpointDevice) error {
 	c, h := endpointCapability(d, p.Channel, p.Scope)
 	valid := ((p.Scope != "native_control" && p.Scope != "session_response") || endpointNativeCapabilityMatches(*p, c)) && d.Current && d.DeviceRef == p.DeviceRef && d.OS == p.OS && c.Supported && h == p.CapabilityDigest && c.Executor == p.Executor && slices.Contains(c.Modes, p.Mode)
 	unexpired := p.ExpiresAt.After(time.Now())
@@ -262,16 +298,8 @@ func refreshEndpointPolicy(ctx context.Context, tx pgx.Tx, ws, actor int64, role
 	} else if !p.Current {
 		p.DeploymentState = "unavailable"
 	}
-	var r EndpointReceipt
-	err = tx.QueryRow(ctx, `SELECT id,receipt,source_id,created_at,snapshot_digest FROM plume.endpoint_channel_receipts WHERE workspace_id=$1 AND policy_id=$2 ORDER BY (receipt->>'observedAt')::timestamptz DESC,id DESC LIMIT 1`, ws, p.ID).Scan(&r.ID, &r.EndpointReceiptInput, &r.SourceID, &r.ReceivedAt, &r.SnapshotDigest)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	if err == nil {
-		p.LatestReceipt = &r
-		if p.Current {
-			p.DeploymentState = r.Status
-		}
+	if p.Current && p.LatestReceipt != nil {
+		p.DeploymentState = p.LatestReceipt.Status
 	}
 	refreshEndpointSession(p, d, c)
 	return refreshEndpointNative(ctx, tx, ws, p)
@@ -315,7 +343,6 @@ func (s *Store) CreateEndpointPolicy(ctx context.Context, ws, actor int64, in En
 		}
 		p.EndpointPolicyInput = in
 		p.Revision++
-		p.SourceName = d.SourceName
 		p.OS = d.OS
 		p.CreatorID = actor
 		c, h := endpointCapability(d, p.Channel, p.Scope)
@@ -326,11 +353,12 @@ func (s *Store) CreateEndpointPolicy(ctx context.Context, ws, actor int64, in En
 		p.Capability = c
 		p.AgentVersion = d.AgentVersion
 		p.CapabilityDigest = h
-		if err = tx.QueryRow(ctx, `SELECT nextval('plume.endpoint_channel_policies_id_seq'),clock_timestamp(),username FROM plume.users WHERE id=$1`, actor).Scan(&p.ID, &p.CreatedAt, &p.Creator); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT nextval('plume.endpoint_channel_policies_id_seq'),clock_timestamp()`).Scan(&p.ID, &p.CreatedAt); err != nil {
 			return err
 		}
 		p.CreatedAt = p.CreatedAt.UTC().Truncate(time.Microsecond)
 		p.ExpiresAt = p.CreatedAt.Add(time.Duration(p.DurationMinutes) * time.Minute)
+		endpointPolicyResult(&p)
 		p.Digest = assessmentDigest(p)
 		_, err = tx.Exec(ctx, `INSERT INTO plume.endpoint_channel_policies(id,workspace_id,source_id,channel,scope,revision,actor_id,body,digest,status,expires_at,created_at) OVERRIDING SYSTEM VALUE VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',$10,$11)`, p.ID, ws, p.SourceID, p.Channel, p.Scope, p.Revision, actor, p, p.Digest, p.ExpiresAt, p.CreatedAt)
 		if err != nil {
@@ -341,33 +369,80 @@ func (s *Store) CreateEndpointPolicy(ctx context.Context, ws, actor int64, in En
 	})
 	return p, storeError(err)
 }
-func (s *Store) ListEndpointPolicies(ctx context.Context, ws, actor, sourceID int64, channel string) ([]EndpointPolicy, error) {
+func (s *Store) ListEndpointPolicies(ctx context.Context, ws, actor, sourceID int64, channel, scope string) ([]EndpointPolicy, error) {
 	result := []EndpointPolicy{}
-	if sourceID < 0 || channel != "" && !slices.Contains([]string{"usb", "print", "clipboard"}, channel) {
+	if sourceID < 0 || channel != "" && !slices.Contains([]string{"usb", "print", "clipboard"}, channel) ||
+		scope != "" && !slices.Contains([]string{"controlled_operations", "native_control", "session_response"}, scope) {
 		return result, ErrInvalid
 	}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		role, err := checkRole(ctx, tx, ws, actor, false)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id FROM plume.endpoint_channel_policies WHERE workspace_id=$1 AND ($2::bigint=0 OR source_id=$2) AND ($3='' OR channel=$3) ORDER BY id DESC LIMIT 100`, ws, sourceID, channel)
+		rows, err := tx.Query(ctx, endpointPolicySelect+`
+			AND ($2::bigint=0 OR p.source_id=$2) AND ($3='' OR p.channel=$3) AND ($4='' OR p.scope=$4)
+			ORDER BY p.id DESC LIMIT 100`, ws, sourceID, channel, scope)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (EndpointPolicy, error) {
+			return scanEndpointPolicy(row)
+		})
+		if err != nil || len(result) == 0 {
+			return err
+		}
+		// Read capabilities and the last receipt for the whole page in the same
+		// snapshot. In particular, do not re-read a device for every revision.
+		sources, ids := make([]int64, len(result)), make([]int64, len(result))
+		for i, p := range result {
+			sources[i], ids[i] = p.SourceID, p.ID
+		}
+		rows, err = tx.Query(ctx, endpointDeviceSelect+" AND d.source_id=ANY($2)", ws, sources)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			p, err := readEndpointPolicy(ctx, tx, ws, id)
+		devices := make(map[int64]EndpointDevice)
+		for rows.Next() {
+			d, err := scanEndpointDevice(rows)
 			if err != nil {
+				rows.Close()
 				return err
 			}
-			if err = refreshEndpointPolicy(ctx, tx, ws, actor, role, &p); err != nil {
+			devices[d.SourceID] = d
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `SELECT DISTINCT ON (policy_id) policy_id,id,receipt,source_id,created_at,snapshot_digest
+			FROM plume.endpoint_channel_receipts WHERE workspace_id=$1 AND policy_id=ANY($2)
+			ORDER BY policy_id,(receipt->>'observedAt')::timestamptz DESC,id DESC`, ws, ids)
+		if err != nil {
+			return err
+		}
+		latest := make(map[int64]*EndpointReceipt)
+		for rows.Next() {
+			var policyID int64
+			var r EndpointReceipt
+			if err := rows.Scan(&policyID, &r.ID, &r.EndpointReceiptInput, &r.SourceID, &r.ReceivedAt, &r.SnapshotDigest); err != nil {
+				rows.Close()
 				return err
 			}
-			result = append(result, p)
+			latest[policyID] = &r
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for i := range result {
+			p := &result[i]
+			d, ok := devices[p.SourceID]
+			if !ok {
+				return ErrNotFound
+			}
+			p.LatestReceipt = latest[p.ID]
+			if err = applyEndpointStatus(ctx, tx, ws, actor, role, p, d); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -405,7 +480,7 @@ func (s *Store) DecideEndpointPolicy(ctx context.Context, ws, actor, id, revisio
 			if p.Status != "approved" && p.Status != "draft" {
 				return ErrConflict
 			}
-			_, err = tx.Exec(ctx, `UPDATE plume.endpoint_channel_policies SET status='revoked',decision_note=$3,ended_at=COALESCE(ended_at,clock_timestamp()) WHERE workspace_id=$1 AND id=$2`, ws, id, note)
+			_, err = tx.Exec(ctx, `UPDATE plume.endpoint_channel_policies SET status='revoked',decision_note='revoked',ended_at=COALESCE(ended_at,clock_timestamp()) WHERE workspace_id=$1 AND id=$2`, ws, id)
 		} else {
 			if role != "owner" && role != "reviewer" || p.CreatorID == actor {
 				return ErrForbidden
@@ -434,7 +509,7 @@ func (s *Store) DecideEndpointPolicy(ctx context.Context, ws, actor, id, revisio
 				}
 				_, err = tx.Exec(ctx, `UPDATE plume.endpoint_channel_policies SET status='approved',approved_by=$3,approved_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, ws, id, actor)
 			} else {
-				_, err = tx.Exec(ctx, `UPDATE plume.endpoint_channel_policies SET status='rejected',decision_note=$3 WHERE workspace_id=$1 AND id=$2`, ws, id, note)
+				_, err = tx.Exec(ctx, `UPDATE plume.endpoint_channel_policies SET status='rejected',decision_note='rejected' WHERE workspace_id=$1 AND id=$2`, ws, id)
 			}
 		}
 		if err != nil {

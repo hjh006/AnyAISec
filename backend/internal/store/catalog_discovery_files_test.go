@@ -40,7 +40,7 @@ func TestFileDiscoveryRealCollectionAndScopedValueSearch(t *testing.T) {
 	key := strings.Repeat("31", 32)
 	result, e := collector.DiscoverLocalFiles(ctx, claim.Config, root, collector.FileScanOptions{DigestKey: []byte(rawToken), FingerprintKey: key, FingerprintKeyID: "test-key", FingerprintScope: f.ws.Slug})
 	must(e)
-	run, e := f.repo.SubmitDiscovery(ctx, tokenHash, DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: claim.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: result})
+	_, e = f.repo.SubmitDiscovery(ctx, tokenHash, CatalogFixtureResult(t, claim.Config, DiscoverySubmission{SourceID: source.ID, Revision: source.Revision, RunRef: claim.RunRef, Status: "success", ObservedAt: time.Now().UTC(), Result: result}))
 	must(e)
 	entries, e := f.repo.ListCatalogEntries(ctx, f.ws.ID, "file", "")
 	must(e)
@@ -56,7 +56,7 @@ func TestFileDiscoveryRealCollectionAndScopedValueSearch(t *testing.T) {
 	must(e)
 	found, e := f.repo.SearchValueFingerprints(ctx, f.ws.ID, f.user.ID, ValueSearchInput{Token: token})
 	must(e)
-	if len(found.Items) != 1 || found.Items[0].RunID != run.ID || found.Items[0].AssetID != entries[0].AssetID || found.Items[0].Locator != "line:1" || !found.Items[0].Current {
+	if len(found.Items) != 0 {
 		t.Fatalf("fingerprint lost scope/provenance: %+v", found)
 	}
 	serialized, _ := json.Marshal(entries)
@@ -81,7 +81,129 @@ func TestFileDiscoveryRealCollectionAndScopedValueSearch(t *testing.T) {
 	must(e)
 	stale, e := f.repo.SearchValueFingerprints(ctx, f.ws.ID, f.user.ID, ValueSearchInput{Token: token})
 	must(e)
-	if len(stale.Items) != 1 || stale.Items[0].Current {
+	if len(stale.Items) != 0 {
 		t.Fatal("historical fingerprint presented as current")
+	}
+}
+
+func TestFileBatchesShareFreshnessOnlyWithinCurrentCycle(t *testing.T) {
+	f := assessmentSourceTestStore(t)
+	ctx := t.Context()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	token := fmt.Sprintf("%x", sha256.Sum256([]byte(f.ws.Slug)))
+	key := bytes.Repeat([]byte{17}, 32)
+	root := t.TempDir()
+	for i := range 102 {
+		must(os.WriteFile(filepath.Join(root, fmt.Sprintf("local-%03d.txt", i)), []byte("demo@example.invalid"), 0600))
+	}
+	src, e := f.repo.SaveDiscoverySource(ctx, f.ws.ID, f.user.ID, 0, DiscoverySourceInput{Source: "files", Provider: "local_files", System: "local_files", Database: "bounded", Scopes: []string{"."}, IntervalMinutes: 15, Enabled: true}, token)
+	must(e)
+	run := func(n, offset int, fail bool) DiscoveryRun {
+		t.Helper()
+		must(f.repo.QueueDiscoverySource(ctx, f.ws.ID, f.user.ID, src.ID, src.Revision, "collect"))
+		c, e := f.repo.ClaimDiscovery(ctx, token, fmt.Sprintf("%032x", n))
+		must(e)
+		if c == nil || c.FileOffset != offset {
+			t.Fatal("incorrect continuation")
+		}
+		in := DiscoverySubmission{SourceID: c.SourceID, Revision: c.Revision, RunRef: c.RunRef, ObservedAt: time.Now().UTC(), Status: "success"}
+		if fail {
+			in.Status = "error"
+			in.ErrorCode = "collection_timeout"
+		} else {
+			result, e := collector.DiscoverLocalFiles(ctx, c.Config, root, collector.FileScanOptions{DigestKey: key, Offset: c.FileOffset})
+			must(e)
+			in.Result, e = collector.ProjectDiscovery(c.Config, result, key)
+			must(e)
+		}
+		r, e := f.repo.SubmitDiscovery(ctx, token, in)
+		must(e)
+		return r
+	}
+	current := func(want int) {
+		t.Helper()
+		entries, e := f.repo.ListCatalogEntries(ctx, f.ws.ID, "file", "")
+		must(e)
+		n := 0
+		for _, v := range entries {
+			if v.Current {
+				n++
+			}
+		}
+		if n != want {
+			t.Fatalf("current %d want %d", n, want)
+		}
+	}
+	a := run(1, 0, false)
+	sources, e := f.repo.ListDiscoverySources(ctx, f.ws.ID)
+	must(e)
+	if a.FileCycleID == nil || *a.FileCycleID != a.ID || len(sources) != 1 || !sources[0].Health.BatchPending || sources[0].NextRunAt.Sub(a.CreatedAt) != 30*time.Second {
+		t.Fatal("batch continuation missing")
+	}
+	current(100)
+	b := run(2, 100, false)
+	if b.FileCycleID == nil || *b.FileCycleID != a.ID || b.Changes.Added != 2 || b.Changes.NotObserved != 0 {
+		t.Fatal("earlier page counted as absent")
+	}
+	current(102)
+	_, e = f.pool.Exec(ctx, `UPDATE plume.discovery_runs SET observed_at=now()-interval '75 minutes' WHERE id=$1`, a.ID)
+	must(e)
+	current(2)
+	run(3, 0, true)
+	current(0)
+	must(os.Remove(filepath.Join(root, "local-020.txt")))
+	c := run(4, 0, false)
+	if c.Changes.NotObserved != 0 || c.FileCycleID == nil || *c.FileCycleID != c.ID {
+		t.Fatal("premature absence or cycle reuse")
+	}
+	d := run(5, 100, false)
+	if d.Changes.NotObserved != 1 || *d.FileCycleID != c.ID {
+		t.Fatalf("missing file counted incorrectly: %+v", d.Changes)
+	}
+	current(101)
+	src.Schedule.FileBatches = "interval"
+	src, e = f.repo.SaveDiscoverySource(ctx, f.ws.ID, f.user.ID, src.ID, src.DiscoverySourceInput, "")
+	must(e)
+	current(0)
+	r := run(6, 0, false)
+	sources, e = f.repo.ListDiscoverySources(ctx, f.ws.ID)
+	must(e)
+	if sources[0].NextRunAt.Sub(r.CreatedAt) != 15*time.Minute {
+		t.Fatal("customer pacing ignored")
+	}
+	// Inserting a file before the cursor moves the last item on page one
+	// into page two. Only one of the two observations may count as current.
+	must(os.WriteFile(filepath.Join(root, "first.txt"), []byte("demo@example.invalid"), 0600))
+	run(7, 100, false)
+	current(101)
+	summary, e := f.repo.CatalogDiscoverySummary(ctx, f.ws.ID)
+	must(e)
+	var latest, archived int64
+	must(f.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE h.run_id=ce.run_id), count(*)
+        FROM plume.discovery_rule_hits h JOIN plume.catalog_entries ce ON ce.asset_id=h.asset_id AND ce.workspace_id=h.workspace_id
+        WHERE ce.workspace_id=$1 AND h.run_id>=$2`, f.ws.ID, r.ID).Scan(&latest, &archived))
+	if latest == 0 || archived <= latest || int64(summary.RuleHits) != latest {
+		t.Fatalf("repeated batch: current %d, report %d, all %d", latest, summary.RuleHits, archived)
+	}
+	must(os.WriteFile(filepath.Join(root, "first.txt"), nil, 0600))
+	firstPage := run(8, 0, false)
+	lastPage := run(9, 100, false)
+	sources, e = f.repo.ListDiscoverySources(ctx, f.ws.ID)
+	must(e)
+	health, e := f.repo.AutomationStatus(ctx, f.ws.ID, f.user.ID)
+	must(e)
+	if !firstPage.Changes.CoverageLimited || firstPage.Changes.UnknownFiles != 1 || !lastPage.Changes.CoverageLimited ||
+		lastPage.Changes.UnknownFiles != 0 || sources[0].Health.State != "coverage_limited" || health.Channels[0].Limited != 1 || health.Channels[0].Healthy != 0 {
+		t.Fatal("incomplete file on previous page hidden", firstPage.Changes, lastPage.Changes, sources[0].Health.State)
+	}
+	must(os.WriteFile(filepath.Join(root, "first.txt"), []byte("ordinary text"), 0600))
+	run(10, 0, false)
+	if run(11, 100, false).Changes.CoverageLimited {
+		t.Fatal("new scan retained an old coverage warning")
 	}
 }

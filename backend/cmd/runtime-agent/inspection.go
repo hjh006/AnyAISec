@@ -6,7 +6,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -87,7 +86,6 @@ func captureBodyStatistics(observation *requestObservation) ([]runtimesecurity.D
 			warnings = append(warnings, "json_read_error")
 		default:
 			found, gaps := runtimesecurity.InspectJSON(buffer, body.location)
-			observation.valueFingerprints = append(observation.valueFingerprints, runtimesecurity.CaptureValueFingerprints(buffer, body.location, os.Getenv("SCARLET_VALUE_KEY_HEX"), os.Getenv("SCARLET_VALUE_KEY_ID"), os.Getenv("SCARLET_VALUE_SCOPE"))...)
 			if len(gaps) == 0 && (body.location != "request" || observation.queryInspected) {
 				observation.inspectedLocations = append(observation.inspectedLocations, body.location)
 			}
@@ -106,19 +104,6 @@ func captureBodyStatistics(observation *requestObservation) ([]runtimesecurity.D
 		warnings = append(warnings, "json_field_limit")
 		observation.inspectedLocations = nil
 	}
-	kept := []runtimesecurity.ValueFingerprint{}
-	for _, fingerprint := range observation.valueFingerprints {
-		if len(kept) >= 32 {
-			break
-		}
-		for _, field := range fields {
-			if field.Name == fingerprint.Locator && field.Category == fingerprint.Category {
-				kept = append(kept, fingerprint)
-				break
-			}
-		}
-	}
-	observation.valueFingerprints = kept
 	slices.Sort(warnings)
 	warnings = slices.Compact(warnings)
 	return fields, warnings
@@ -151,9 +136,5 @@ func captureQueryStatistics(o *requestObservation, raw string) {
 	o.queryFields = fields
 	o.warnings = append(o.warnings, gaps...)
 	o.queryInspected = !slices.ContainsFunc(gaps, func(gap string) bool { return gap != "json_dynamic_keys" })
-	tokens := runtimesecurity.CaptureValueFingerprints(data, "request", os.Getenv("SCARLET_VALUE_KEY_HEX"), os.Getenv("SCARLET_VALUE_KEY_ID"), os.Getenv("SCARLET_VALUE_SCOPE"))
-	for i := range tokens {
-		tokens[i].Locator = "query." + tokens[i].Locator
-	}
-	o.valueFingerprints = append(o.valueFingerprints, tokens...)
+
 }

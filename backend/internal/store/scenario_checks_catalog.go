@@ -22,10 +22,10 @@ func applyScenarioCatalogClassification(ctx context.Context, tx pgx.Tx, workspac
 	finding.Outcome = "needs_verification"
 	finding.Expected = "当前已采集字段及有界样本中的正向属性信号，与同一资产已人工确认的分类相容；未采集范围仍未知。"
 	finding.Remediation = ScenarioCheckRemediation{Advice: "核对来源、采用规则与人工分类；需要时重新采集后再检查。", Reason: "分类差异通过已有人工确认流程处理，不生成数据库撤权或法定类别变更。"}
-	var kind, field, provider, runRef string
+	var kind, field, provider string
 	var assessment CatalogClassificationAssessment
 	err := tx.QueryRow(ctx, `
-		SELECT ce.kind,ce.field_name,ds.provider,dr.run_ref,ca.assessment,ca.id
+		SELECT ce.kind,ce.field_name,ds.provider,ca.assessment,ca.id
 		FROM plume.catalog_entries ce
 		JOIN plume.discovery_sources ds ON ds.id=ce.source_id AND ds.workspace_id=ce.workspace_id
 		JOIN plume.discovery_runs dr ON dr.id=ce.run_id AND dr.workspace_id=ce.workspace_id AND dr.source_id=ds.id
@@ -35,7 +35,7 @@ func applyScenarioCatalogClassification(ctx context.Context, tx pgx.Tx, workspac
 		 AND ca.source_id=ce.source_id AND ca.source_revision=ce.source_revision AND ca.run_id=ce.run_id
 		 AND ca.asset_id=CASE WHEN ce.kind='table' THEN ce.asset_id ELSE parent.asset_id END
 		WHERE ce.workspace_id=$1 AND ce.asset_id=$2 AND ce.kind IN('table','field')
-	`, workspaceID, run.AssetID).Scan(&kind, &field, &provider, &runRef, &assessment, &assessment.ID)
+	`, workspaceID, run.AssetID).Scan(&kind, &field, &provider, &assessment, &assessment.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		finding.MissingConditions = append(finding.MissingConditions, "当前目录对象缺少同范围表或字段的不可变来源评估。")
 		return nil
@@ -52,7 +52,7 @@ func applyScenarioCatalogClassification(ctx context.Context, tx pgx.Tx, workspac
 	if err != nil {
 		return err
 	}
-	rulesCurrent := discoveryDigest(rules) == discoveryDigest(assessment.AppliedRules)
+	rulesCurrent := assessment.matchesRules(rules)
 	fields := assessment.Fields
 	if kind == "field" {
 		fields = slices.DeleteFunc(slices.Clone(fields), func(candidate collector.DiscoveryField) bool { return candidate.Name != field })
@@ -86,21 +86,13 @@ func applyScenarioCatalogClassification(ctx context.Context, tx pgx.Tx, workspac
 		}
 		content = catalogContentAvailable(collector.DiscoveryTable{Fields: fields, ScannedRows: scannedRows, Warnings: evaluationScopeWarnings(evaluation)}, assessment.Coverage)
 	}
-	record := fmt.Sprintf("catalog-assessment:%d/source:%d/revision:%d/run:%d/%s", assessment.ID, assessment.SourceID, assessment.SourceRevision, assessment.RunID, runRef)
-	scope := fmt.Sprintf("%s目录；%s.%s.%s；%d个已采集字段，有界观察%d行；仅判断正向格式属性相容性。", provider, assessment.Database, assessment.Schema, assessment.Table, len(fields), scannedRows)
-	if kind == "field" {
-		scope += " 限定字段：" + field + "。"
-	}
-	evidence := map[string]any{
-		"assessmentId": assessment.ID, "assessmentDigest": assessment.FactDigest,
-		"sourceId": assessment.SourceID, "sourceRevision": assessment.SourceRevision, "runId": assessment.RunID, "runRef": runRef,
-		"provider": provider, "assetId": run.AssetID, "field": field, "classificationRevision": classification.Item.Revision,
-		"collectionStartedAt": assessment.CollectionStartedAt, "current": current, "rulesCurrent": rulesCurrent,
-		"fields": fields, "evaluation": evaluation, "comparison": comparison, "coverage": assessment.Coverage, "appliedRules": assessment.AppliedRules,
-	}
+	record := fmt.Sprintf("catalog-assessment:%d/source:%d/revision:%d/run:%d", assessment.ID, assessment.SourceID, assessment.SourceRevision, assessment.RunID)
+	scope := fmt.Sprintf("目录来源 %d；%d 个字段，有界观察 %d 行。", assessment.SourceID, len(fields), scannedRows)
+	evidence := scenarioEvidenceResult{ObservationID: assessment.RunID, Revision: assessment.SourceRevision, Current: current, RulesCurrent: rulesCurrent, FieldCount: len(fields), Observed: scannedRows}
+
 	finding.EvidenceRefs = append(finding.EvidenceRefs, scenarioEvidence(run, "catalog_assessment", "discovery", record, scope, &assessment.ObservedAt, evidence))
 	finding.Coverage = scope
-	finding.Observed = fmt.Sprintf("来源%s，采集运行%s；来源当前=%t，规则版本相符=%t，人工确认=%t，分类比对=%s。", provider, runRef, current, rulesCurrent, classification.ManuallyConfirmed, comparison)
+	finding.Observed = fmt.Sprintf("来源%s，采集运行%d；来源当前=%t，规则版本相符=%t，人工确认=%t，分类比对=%s。", provider, assessment.RunID, current, rulesCurrent, classification.ManuallyConfirmed, comparison)
 	if kind == "table" {
 		finding.MissingConditions = append(finding.MissingConditions, assessment.MissingConditions...)
 	}

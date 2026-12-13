@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"errors"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -191,18 +193,24 @@ func (s *server) testClassificationAIProfile(w http.ResponseWriter, r *http.Requ
 
 func classificationAIMetadata(input store.ClassificationAIMetadata) classificationai.Metadata {
 	fields := make([]classificationai.MetadataField, 0, len(input.Fields))
-	for _, field := range input.Fields {
-		fields = append(fields, classificationai.MetadataField{Name: field.Name, Type: field.Type})
+	for i, f := range input.Fields {
+		field := classificationai.MetadataField{Name: "field-" + strconv.Itoa(i+1)}
+		if category := collector.MetadataSensitivity(f.Name, f.Type); category != "" {
+			field.Categories = []string{category}
+		}
+		fields = append(fields, field)
 	}
-	return classificationai.Metadata{AssetName: input.Name, System: input.System, Kind: input.Kind, Fields: fields}
+	kind := input.Kind
+	if !slices.Contains([]string{"asset", "table", "field", "database", "file", "api"}, kind) {
+		kind = "asset"
+	}
+	return classificationai.Metadata{AssetName: "asset", Kind: kind, Fields: fields}
 }
 func (s *server) classificationAIInput(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	asset, ok := optionalQueryID(w, r, "assetId")
-	if !ok {
-		return
-	}
-	revision, parseErr := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
-	if asset < 1 || parseErr != nil || revision < 0 {
+	query, queryErr := exactQuery(r, "assetId", "revision")
+	asset, assetErr := positiveID(query.Get("assetId"))
+	revision, parseErr := strconv.ParseInt(query.Get("revision"), 10, 64)
+	if queryErr != nil || assetErr != nil || parseErr != nil || revision < 0 {
 		fail(w, 400, "请选择实际资产及其当前分类修订。")
 		return
 	}

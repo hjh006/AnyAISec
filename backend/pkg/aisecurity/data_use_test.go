@@ -112,3 +112,98 @@ func TestSourceOnlyRAGScopeAndDataHandlingValidation(t *testing.T) {
 		t.Fatal("invalid source policy accepted")
 	}
 }
+
+func TestDeclaredDestinationAuthorizationExpiresWithoutSourcePolicy(t *testing.T) {
+	for _, kind := range []string{"model", "tool"} {
+		t.Run(kind, func(t *testing.T) {
+			c := fixture()
+			r := testRequest(kind)
+			h := &DataHandling{TrainingUse: "prohibited", EvidenceRef: "review", AuthorizationExpiresAt: time.Now().Add(30 * time.Second)}
+			if kind == "model" {
+				c.Models[0].Handling = h
+				r.ModelID, r.Input = "enterprise", "synthetic"
+			} else {
+				c.Tools[0].Handling = h
+				c.Tools[0].HighImpact = false
+				r.ToolID, r.Action, r.Target, r.Arguments = "ticket", "close", "ticket-17", map[string]string{"resolution": "fixed"}
+			}
+			if d := Evaluate(c, r, time.Now()); d.Outcome != "allow" {
+				t.Fatal(d.Code)
+			}
+			if d := Evaluate(c, r, h.AuthorizationExpiresAt); d.Code != "destination_handling_missing_or_expired" {
+				t.Fatalf("expired destination: %s", d.Code)
+			}
+		})
+	}
+}
+
+func TestStrictDestinationPrivacyIsIndependentOfDocumentSelection(t *testing.T) {
+	c := fixture()
+	old := ConfigDigest(c)
+	c.Policy.RequireZeroRetentionNoTraining = true
+	if ConfigDigest(c) == old {
+		t.Fatal("policy not included in publication digest")
+	}
+	c.Tools[0].HighImpact = false
+	now := time.Now()
+	for _, kind := range []string{"model", "tool"} {
+		r := testRequest(kind)
+		if kind == "tool" {
+			r.ToolID, r.Action, r.Target, r.Arguments = "ticket", "close", "ticket-17", map[string]string{"resolution": "fixed"}
+		} else {
+			r.ModelID, r.Input = "enterprise", "synthetic"
+		}
+		h := DataHandling{TrainingUse: "prohibited", EvidenceRef: "contract", AuthorizationExpiresAt: now.Add(time.Hour)}
+		c.Models[0].Handling, c.Tools[0].Handling = nil, nil
+		if d := Evaluate(c, r, now); d.Code != "destination_handling_missing_or_expired" {
+			t.Fatal(kind, d.Code)
+		}
+		c.Models[0].Handling, c.Tools[0].Handling = &h, &h
+		if d := Evaluate(c, r, now); d.Outcome != "allow" {
+			t.Fatal(kind, d.Code)
+		}
+		for _, training := range []bool{true, false} {
+			h.TrainingUse, h.RetentionHours = "prohibited", 1
+			if training {
+				h.TrainingUse, h.RetentionHours = "permitted", 0
+			}
+			if d := Evaluate(c, r, now); d.Code != "destination_privacy_terms_denied" || sourceACLCurrent(c, r, []string{"doc"}, now) {
+				t.Fatal(kind, d.Code)
+			}
+		}
+	}
+}
+
+func TestStrictPrivacyCoversAlternateModelsAndToolsBeforePublication(t *testing.T) {
+	c := fixture()
+	now := time.Now()
+	c.Policy.RequireZeroRetentionNoTraining = true
+	good := DataHandling{TrainingUse: "prohibited", EvidenceRef: "current", AuthorizationExpiresAt: now.Add(time.Hour)}
+	for i := range c.Models {
+		c.Models[i].Handling = &good
+		c.Models[i].ResponseFormat = "openai_chat"
+		c.Models[i].UpstreamModel = "provider"
+	}
+	c.Tools[0].Handling = &good
+	if !DestinationPublicationAllowed(c, now) {
+		t.Fatal("valid catalog refused")
+	}
+	if DestinationPublicationAllowed(c, good.AuthorizationExpiresAt) {
+		t.Fatal("expired contract accepted")
+	}
+	other := good
+	other.TrainingUse = "permitted"
+	c.Models[1].Handling = &other
+	ids, _, ok := ChatModelScope(c, Identity{ApplicationID: "app", PrincipalID: "alice"}, now)
+	if !ok || len(ids) != 1 || ids[0] != "enterprise" || DestinationPublicationAllowed(c, now) {
+		t.Fatal("unapproved alternate was available", ids)
+	}
+	c.Models[1].Enabled = false
+	if !DestinationPublicationAllowed(c, now) {
+		t.Fatal("disabled destination blocked publication")
+	}
+	c.Tools[0].Handling = nil
+	if DestinationPublicationAllowed(c, now) {
+		t.Fatal("enabled tool without terms allowed")
+	}
+}

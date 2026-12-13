@@ -130,7 +130,7 @@ func (s *Store) ComplianceReport(ctx context.Context, workspaceID, actorID, acti
 	if err != nil {
 		return ComplianceReport{}, err
 	}
-	return report, nil
+	return resultComplianceReport(report), nil
 }
 
 func readReportDataFlows(ctx context.Context, tx pgx.Tx, workspaceID int64, report *ComplianceReport) error {

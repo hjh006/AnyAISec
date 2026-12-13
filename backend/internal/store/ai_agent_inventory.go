@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/aiagentinventory"
@@ -32,12 +31,13 @@ type AIAgentInventorySource struct {
 }
 
 type AIAgentApplication struct {
-	ID                string     `json:"id"`
-	Name              string     `json:"name"`
-	RequireTask       bool       `json:"requireTask"`
-	Coverage          string     `json:"coverage"`
-	LastReportAt      *time.Time `json:"lastReportAt,omitempty"`
-	HasCurrentGateway bool       `json:"hasCurrentGateway"`
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	RequireTask       bool                   `json:"requireTask"`
+	Coverage          string                 `json:"coverage"`
+	LastReportAt      *time.Time             `json:"lastReportAt,omitempty"`
+	RuntimeEvidence   *AIApplicationCoverage `json:"runtimeEvidence,omitempty"`
+	HasCurrentGateway bool                   `json:"hasCurrentGateway"`
 }
 
 type AIAgentInventoryPath struct {
@@ -97,19 +97,8 @@ type AIAgentInventory struct {
 // ImportAIAgentInventory only replaces one observation snapshot. Imported
 // application references aid triage and never create catalog bindings.
 func (s *Store) ImportAIAgentInventory(ctx context.Context, ws, actor int64, in AIAgentInventoryManifest) error {
-	if strings.HasPrefix(in.SourceID, agentKubernetesPrefix) || !gatewayRuntimeID.MatchString(in.SourceID) ||
-		in.ObservedAt.IsZero() || in.Assets == nil || len(in.Assets) > 100 {
+	if !aiagentinventory.ValidManualResult(in.SourceID, in.ObservedAt, in.Assets) {
 		return ErrInvalid
-	}
-	seen := map[string]bool{}
-	for _, asset := range in.Assets {
-		if !gatewayRuntimeID.MatchString(asset.ID) || !securityText(asset.Name, 120, true) ||
-			!gatewayRuntimeID.MatchString(asset.Platform) || !gatewayRuntimeID.MatchString(asset.Environment) ||
-			!securityText(asset.Owner, 120, false) || asset.ApplicationID != "" && !gatewayRuntimeID.MatchString(asset.ApplicationID) ||
-			seen[asset.ID] {
-			return ErrInvalid
-		}
-		seen[asset.ID] = true
 	}
 	return storeError(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := runtimeOwner(ctx, tx, ws, actor); err != nil {
@@ -118,6 +107,19 @@ func (s *Store) ImportAIAgentInventory(ctx context.Context, ws, actor int64, in 
 		var now time.Time
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws).Scan(&now); err != nil {
 			return err
+		}
+		// Catalog changes do not invalidate an exact replay of an accepted snapshot.
+		if slices.ContainsFunc(in.Assets, func(a AIAgentObservedAsset) bool { return a.ApplicationID != "" }) {
+			var previous bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.ai_agent_inventory_sources
+				WHERE workspace_id=$1 AND source_id=$2 AND observed_at >= $3)`, ws, in.SourceID, in.ObservedAt.UTC().Truncate(time.Microsecond)).Scan(&previous); err != nil {
+				return err
+			}
+			if !previous {
+				if err := validateInventoryApplicationLinks(ctx, tx, ws, in.Assets); err != nil {
+					return err
+				}
+			}
 		}
 		saved, err := writeAIAgentInventorySnapshot(ctx, tx, ws, actor, in, now, false)
 		if err != nil || !saved {
@@ -148,7 +150,7 @@ func writeAIAgentInventorySnapshot(ctx context.Context, tx pgx.Tx, ws, actor int
 		return false, ErrConflict
 	case errors.Is(err, pgx.ErrNoRows) && !machine:
 		var count int
-		if err = tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_agent_inventory_sources WHERE workspace_id=$1 AND source_id NOT LIKE 'k8s:%'`, ws).Scan(&count); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_agent_inventory_sources WHERE workspace_id=$1 AND source_id LIKE 'manual/%'`, ws).Scan(&count); err != nil {
 			return false, err
 		}
 		if count >= 10 {
@@ -221,6 +223,7 @@ func (s *Store) AIAgentInventory(ctx context.Context, ws, actor int64, applicati
 			if c := coverage[app.ID]; app.Enabled && c != nil {
 				item.Coverage = "unverified"
 				item.LastReportAt = c.LastReportAt
+				item.RuntimeEvidence = c
 				if c.ExecutionReceipt {
 					item.Coverage = "observed_execution"
 				} else if c.RecentReport {
@@ -253,12 +256,14 @@ func (s *Store) AIAgentInventory(ctx context.Context, ws, actor int64, applicati
 }
 
 func aiAgentInventorySources(ctx context.Context, tx pgx.Tx, ws int64, now time.Time) ([]AIAgentInventorySource, error) {
-	rows, err := tx.Query(ctx, `SELECT s.source_id,s.observed_at,s.received_at,s.imported_by,s.assets,
-		s.source_id LIKE 'k8s:%' AND (k.source_id IS NULL OR k.revoked_at IS NOT NULL OR NOT EXISTS
+	rows, err := tx.Query(ctx, `SELECT s.source_id,s.observed_at,s.received_at,s.imported_by,
+  CASE WHEN s.source_id LIKE 'k8s:%' AND COALESCE(k.result_protocol,1) <> 2 THEN '[]'::jsonb ELSE s.assets END,
+		s.source_id LIKE 'k8s:%' AND (COALESCE(k.result_protocol,1) <> 2 OR k.revoked_at IS NOT NULL OR NOT EXISTS
 			(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=k.workspace_id AND m.user_id=k.created_by AND m.role='owner'))
 		FROM plume.ai_agent_inventory_sources s LEFT JOIN plume.ai_agent_kubernetes_sources k
 		ON k.workspace_id=s.workspace_id AND k.source_id=s.source_id
-		WHERE s.workspace_id=$1 ORDER BY s.received_at DESC,s.source_id`, ws)
+		WHERE s.workspace_id=$1 AND (s.source_id LIKE 'k8s:%' OR s.source_id LIKE 'manual/%')
+		ORDER BY s.received_at DESC,s.source_id`, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +315,7 @@ func aiAgentInventoryDetail(config aisecurity.Config, gateway GatewayConfig, dig
 	linked = linked && gateway.Enabled && gateway.CatalogDigest == digest && link.PrincipalID == principalID
 	taskRequired := app.RequireTask || linked && link.RequireTask
 	handlingCurrent := func(handling *aisecurity.DataHandling) bool {
-		return !config.Policy.RequireDataHandling || handling != nil && handling.AuthorizationExpiresAt.After(now)
+		return config.Policy.AllowsDestination(handling, now)
 	}
 	for _, m := range config.Models {
 		if m.Enabled && slices.Contains(app.ModelIDs, m.ID) && slices.Contains(m.AllowedApplicationIDs, app.ID) &&
@@ -346,9 +351,8 @@ func aiAgentInventoryTasks(ctx context.Context, tx pgx.Tx, ws int64, application
 		SELECT t.id,t.parent_task_id,t.root_task_id,t.principal_id,creator.actor_id,l.credential_id,
 			c.workload_binding_id,c.workload_binding_revision,t.configuration->>'catalogDigest'=$3,
 			CASE WHEN t.status='active' AND (t.configuration->>'expiresAt')::timestamptz<=now() THEN 'expired' ELSE t.status END,
-			t.created_at,COALESCE(audit.occurred_at,receipt.received_at),
-			CASE WHEN audit.sequence IS NULL THEN receipt.source_id END,audit.sequence,
-			COALESCE(audit.kind,receipt.kind,''),COALESCE(audit.outcome,receipt.outcome,'')
+			t.created_at,latest.received_at,latest.source_id,latest.sequence,
+			COALESCE(latest.kind,''),COALESCE(latest.outcome,'')
 		FROM recent t
 		JOIN plume.ai_gateway_task_execution_leases l ON l.workspace_id=t.workspace_id AND l.task_id=t.id
 		JOIN plume.ai_gateway_credentials c ON c.workspace_id=t.workspace_id AND c.id=l.credential_id
@@ -358,30 +362,48 @@ func aiAgentInventoryTasks(ctx context.Context, tx pgx.Tx, ws int64, application
 			ORDER BY sequence LIMIT 1
 		) creator ON true
 		LEFT JOIN LATERAL (
-			SELECT sequence,occurred_at,payload::jsonb#>>'{audit,decision,kind}' AS kind,
-				payload::jsonb#>>'{audit,execution,outcome}' AS outcome
-			FROM plume.ai_gateway_audit
-			WHERE workspace_id=t.workspace_id AND action='gateway.task_step_completed' AND target=t.id
-				AND t.configuration->>'catalogDigest'=$3 AND payload::jsonb#>>'{audit,decision,catalogDigest}'=$3
-				AND payload::jsonb#>>'{audit,decision,principalId}'=t.principal_id
-				AND payload::jsonb#>>'{audit,decision,taskScopeDigest}'=t.scope_digest
-				AND payload::jsonb#>>'{audit,execution,outcome}' IN ('succeeded','failed','unknown','blocked_output')
+			SELECT a.sequence,a.occurred_at,f.record#>>'{decision,kind}' AS kind,f.record#>>'{execution,outcome}' AS outcome
+			FROM plume.ai_gateway_audit a
+			LEFT JOIN plume.ai_gateway_task_steps step ON step.workspace_id=t.workspace_id AND step.task_id=t.id
+				AND a.payload::jsonb->>'summaryVersion'='1'
+				AND step.id=CASE WHEN jsonb_typeof(a.payload::jsonb->'stepRowId')='number'
+				    AND pg_input_is_valid(a.payload::jsonb->>'stepRowId','bigint')
+				    THEN (a.payload::jsonb->>'stepRowId')::bigint END
+				AND step.status IN ('completed','closed')
+			CROSS JOIN LATERAL (SELECT COALESCE(step.closure_evidence,a.payload::jsonb->'audit') AS record) f
+			WHERE a.workspace_id=t.workspace_id AND a.action='gateway.task_step_completed' AND a.target=t.id
+				AND t.configuration->>'catalogDigest'=$3 AND f.record#>>'{decision,catalogDigest}'=$3
+				AND f.record->>'stage'='completed' AND f.record#>>'{decision,applicationId}'=t.application_id
+				AND f.record#>>'{decision,kind}' IN ('model','rag','tool')
+				AND f.record#>>'{decision,principalId}'=t.principal_id
+				AND f.record#>>'{decision,taskScopeDigest}'=t.scope_digest
+				AND f.record#>>'{execution,outcome}' IN ('succeeded','failed','unknown','blocked_output')
 			ORDER BY sequence DESC LIMIT 1
 		) audit ON true
 		LEFT JOIN LATERAL (
 			SELECT e.received_at,e.source_id,e.record->'decision'->>'kind' AS kind,e.record->'execution'->>'outcome' AS outcome
 			FROM plume.ai_security_runtime_sources s
-			JOIN plume.ai_security_runtime_events e ON e.source_id=s.id
+			JOIN plume.retained_ai_runtime_events e ON e.source_id=s.id
 			WHERE s.workspace_id=t.workspace_id AND s.application_id=t.application_id AND s.catalog_digest=$3
 				AND t.configuration->>'catalogDigest'=$3 AND s.revoked_at IS NULL
+				AND e.record#>>'{decision,catalogDigest}'=$3 AND e.record#>>'{decision,applicationId}'=t.application_id
+				AND e.record#>>'{decision,kind}' IN ('model','rag','tool')
 				AND e.record#>>'{decision,taskId}'=t.id AND e.record#>>'{decision,principalId}'=t.principal_id
 				AND e.record#>>'{decision,taskScopeDigest}'=t.scope_digest
 				AND e.record#>>'{decision,taskPurpose}'=t.configuration->>'purpose'
 				AND e.record->>'stage'='completed' AND e.record#>>'{execution,outcome}' IN ('succeeded','failed','unknown','blocked_output')
 				AND EXISTS (SELECT 1 FROM plume.memberships m
 					WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner')
-			ORDER BY e.id DESC LIMIT 1
-		) receipt ON audit.sequence IS NULL
+			ORDER BY e.received_at DESC,e.id DESC LIMIT 1
+		) receipt ON true
+		LEFT JOIN LATERAL (
+			SELECT * FROM (VALUES
+				(audit.occurred_at,NULL::bigint,audit.sequence,audit.kind,audit.outcome),
+				(receipt.received_at,receipt.source_id,NULL::bigint,receipt.kind,receipt.outcome)
+			) AS evidence(received_at,source_id,sequence,kind,outcome)
+			WHERE evidence.received_at IS NOT NULL
+			ORDER BY evidence.received_at DESC,evidence.sequence DESC NULLS LAST LIMIT 1
+		) latest ON true
 		ORDER BY t.created_at DESC,t.id DESC`, ws, applicationID, catalogDigest, agentInventoryTaskLimit+1)
 	if err != nil {
 		return nil, false, err

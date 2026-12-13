@@ -39,7 +39,7 @@ func readReportGovernanceReferences(ctx context.Context, tx pgx.Tx, workspaceID 
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id, kind, input->>'title', status, revision, updated_at, jsonb_array_length(evidence),
+		SELECT id, kind, status, revision, updated_at, jsonb_array_length(evidence),
 		    CASE WHEN jsonb_typeof(input->'receipts') = 'array' THEN jsonb_array_length(input->'receipts') ELSE 0 END,
 		    input->'checkIds'
 		FROM plume.governance_ops_records
@@ -51,7 +51,7 @@ func readReportGovernanceReferences(ctx context.Context, tx pgx.Tx, workspaceID 
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportGovernanceReference, error) {
 		var item ReportGovernanceReference
-		err := row.Scan(&item.ID, &item.Kind, &item.Title, &item.Status, &item.Revision, &item.UpdatedAt, &item.EvidenceRefs, &item.ReceiptRefs, &item.checkIDs)
+		err := row.Scan(&item.ID, &item.Kind, &item.Status, &item.Revision, &item.UpdatedAt, &item.EvidenceRefs, &item.ReceiptRefs, &item.checkIDs)
 		return item, err
 	})
 	if err != nil || len(items) == 0 {

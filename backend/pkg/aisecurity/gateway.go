@@ -33,7 +33,8 @@ type GatewayAuthorization struct {
 	ModelID               string `json:"modelId,omitempty"`
 	ToolID                string `json:"toolId,omitempty"`
 	Action                string `json:"action,omitempty"`
-	Target                string `json:"target,omitempty"`
+	Target                string `json:"-"`
+	TargetRef             int    `json:"targetRef,omitempty"`
 	RequestDigest         string `json:"requestDigest"`
 	CatalogDigest         string `json:"catalogDigest"`
 	InputBytes            int64  `json:"inputBytes"`
@@ -59,6 +60,7 @@ type GatewayOptions struct {
 	Tools           []GatewayTool
 	BeforeExecute   func(context.Context, GatewayAuthorization) error
 	DiscoverTools   func(context.Context, Identity, string, string) ([]string, error)
+	DiscoverModels  func(context.Context, Identity, string, string) ([]string, error)
 }
 
 type gatewayHandler struct {
@@ -69,6 +71,7 @@ type gatewayHandler struct {
 	bifrost         *BifrostProfile
 	bifrostProfiles bool
 	discoverTools   func(context.Context, Identity, string, string) ([]string, error)
+	discoverModels  func(context.Context, Identity, string, string) ([]string, error)
 	fallbacks       map[string][]string
 	fallbackModels  func(context.Context, string) ([]string, error)
 }
@@ -95,6 +98,18 @@ func NewGateway(o GatewayOptions) (http.Handler, error) {
 		}
 		return c, err
 	}
+	if len(o.BifrostProfiles) > 0 || o.Bifrost != nil {
+		o.Runtime.externalTextClasses = map[string][]string{}
+		profiles := o.BifrostProfiles
+		if o.Bifrost != nil {
+			profiles = append(append([]BifrostProfile(nil), profiles...), *o.Bifrost)
+		}
+		for _, profile := range profiles {
+			if !profile.customerLocal() {
+				o.Runtime.externalTextClasses[BifrostRuntimeURL(profile)] = append([]string(nil), profile.ExternalTextClasses...)
+			}
+		}
+	}
 	runtime, err := NewRuntime(o.Runtime)
 	if err != nil {
 		return nil, err
@@ -103,7 +118,7 @@ func NewGateway(o GatewayOptions) (http.Handler, error) {
 	if concurrency == 0 {
 		concurrency = 8
 	}
-	g := &gatewayHandler{runtime: runtime.(*runtimeHandler), tools: map[string]GatewayTool{}, before: o.BeforeExecute, slots: make(chan struct{}, concurrency), bifrost: o.Bifrost, discoverTools: o.DiscoverTools, fallbacks: o.Fallbacks, fallbackModels: o.FallbackModels, bifrostProfiles: len(o.BifrostProfiles) > 0}
+	g := &gatewayHandler{runtime: runtime.(*runtimeHandler), tools: map[string]GatewayTool{}, before: o.BeforeExecute, slots: make(chan struct{}, concurrency), bifrost: o.Bifrost, discoverTools: o.DiscoverTools, discoverModels: o.DiscoverModels, fallbacks: o.Fallbacks, fallbackModels: o.FallbackModels, bifrostProfiles: len(o.BifrostProfiles) > 0}
 	c, err := o.Runtime.Catalog(context.Background())
 	if err != nil {
 		return nil, err
@@ -138,6 +153,12 @@ func gatewayError(w http.ResponseWriter, status int, code string) {
 }
 
 func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
+	modelList := in.URL.Path == "/v1/models"
+	if modelList && in.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		gatewayError(w, http.StatusMethodNotAllowed, "model_list_get_required")
+		return
+	}
 	if in.URL.Path == "/mcp" && in.Method != "POST" {
 		w.Header().Set("Allow", "POST")
 		gatewayError(w, http.StatusMethodNotAllowed, "mcp_post_required")
@@ -150,11 +171,15 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		gatewayError(w, 429, "gateway_busy")
 		return
 	}
-	if in.Method != "POST" || in.URL.RawQuery != "" {
+	if (!modelList && in.Method != "POST") || in.URL.RawQuery != "" {
 		gatewayError(w, 404, "not_found")
 		return
 	}
-	if len(in.Header.Values("Content-Type")) != 1 || in.Header.Get("Content-Type") != "application/json" || len(in.Header.Values("Content-Encoding")) > 1 || in.Header.Get("Content-Encoding") != "" {
+	if modelList && (in.ContentLength != 0 || len(in.TransferEncoding) != 0) {
+		gatewayError(w, 400, "model_list_body_not_allowed")
+		return
+	}
+	if !modelList && (len(in.Header.Values("Content-Type")) != 1 || in.Header.Get("Content-Type") != "application/json" || len(in.Header.Values("Content-Encoding")) > 1 || in.Header.Get("Content-Encoding") != "") {
 		gatewayError(w, 415, "json_uncompressed_required")
 		return
 	}
@@ -169,6 +194,13 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		gatewayError(w, 401, "authentication_required")
 		return
 	}
+	if values := in.Header.Values("X-Scarlet-Data-Class"); len(values) > 0 {
+		if len(values) != 1 || (values[0] != "public" && values[0] != "redacted") {
+			gatewayError(w, 400, "invalid_external_data_class")
+			return
+		}
+		in = in.WithContext(context.WithValue(in.Context(), gatewayDataClassKey{}, values[0]))
+	}
 	in = in.WithContext(context.WithValue(in.Context(), gatewayCredentialHashKey{}, credentialHash))
 	taskID, taskErr := selectedTask(in, "")
 	if taskErr != nil {
@@ -176,6 +208,10 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		return
 	}
 	in = in.WithContext(context.WithValue(in.Context(), gatewayTaskSelectionKey{}, taskID))
+	if modelList {
+		g.listModels(w, in, identity, credentialHash, taskID)
+		return
+	}
 	var callID [16]byte
 	if _, err := rand.Read(callID[:]); err != nil {
 		gatewayError(w, 503, "call_reference_unavailable")

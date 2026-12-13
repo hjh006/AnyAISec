@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"slices"
 	"strings"
 	"time"
@@ -40,20 +41,25 @@ type ClassificationTaxonomyInput struct {
 }
 
 func readClassificationTaxonomy(ctx context.Context, tx pgx.Tx, ws int64) ([]ClassificationTaxonomyNode, error) {
-	rows, err := tx.Query(ctx, `SELECT id,parent_id,name,description,enabled,revision,updated_at FROM plume.classification_taxonomy WHERE workspace_id=$1 ORDER BY id`, ws)
+	rows, err := tx.Query(ctx, `SELECT id,parent_id,name,description,enabled,revision,updated_at,(SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1) FROM plume.classification_taxonomy WHERE workspace_id=$1 ORDER BY id`, ws)
 	if err != nil {
 		return nil, err
 	}
 	nodes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationTaxonomyNode, error) {
 		var n ClassificationTaxonomyNode
-		e := row.Scan(&n.ID, &n.ParentID, &n.Name, &n.Description, &n.Enabled, &n.Revision, &n.UpdatedAt)
+		var key flowResultKey
+		e := row.Scan(&n.ID, &n.ParentID, &n.Name, &n.Description, &n.Enabled, &n.Revision, &n.UpdatedAt, &key)
+		if e == nil {
+			n.Description = key.value("taxonomy-description", n.Description, true)
+		}
 		return n, e
 	})
 	if err != nil {
 		return nil, err
 	}
+	byID := indexClassificationTaxonomy(nodes)
 	for i := range nodes {
-		ref, _, e := classificationTaxonomyReference(nodes, nodes[i].ID)
+		ref, _, e := classificationTaxonomyReference(byID, nodes[i].ID)
 		if e != nil {
 			return nil, e
 		}
@@ -62,11 +68,15 @@ func readClassificationTaxonomy(ctx context.Context, tx pgx.Tx, ws int64) ([]Cla
 	return nodes, nil
 }
 
-func classificationTaxonomyReference(nodes []ClassificationTaxonomyNode, id int64) (*ClassificationTaxonomyReference, bool, error) {
+func indexClassificationTaxonomy(nodes []ClassificationTaxonomyNode) map[int64]ClassificationTaxonomyNode {
 	byID := make(map[int64]ClassificationTaxonomyNode, len(nodes))
 	for _, n := range nodes {
 		byID[n.ID] = n
 	}
+	return byID
+}
+
+func classificationTaxonomyReference(byID map[int64]ClassificationTaxonomyNode, id int64) (*ClassificationTaxonomyReference, bool, error) {
 	leaf, ok := byID[id]
 	if !ok {
 		return nil, false, ErrInvalid
@@ -116,6 +126,9 @@ func (s *Store) SaveClassificationTaxonomy(ctx context.Context, ws, actor, id in
 	if id < 0 || input.Revision < 0 || utf8.RuneCountInString(input.Name) < 1 || utf8.RuneCountInString(input.Name) > 80 || utf8.RuneCountInString(input.Description) > 400 || strings.ContainsAny(input.Name, "\r\n\x00") || strings.ContainsRune(input.Description, 0) || input.ParentID != nil && *input.ParentID < 1 {
 		return ClassificationTaxonomyNode{}, ErrInvalid
 	}
+	if dataformat.SensitiveLabel(input.Name) {
+		return ClassificationTaxonomyNode{}, ErrInvalid
+	}
 	var result ClassificationTaxonomyNode
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		role, e := checkRole(ctx, tx, ws, actor, true)
@@ -126,7 +139,8 @@ func (s *Store) SaveClassificationTaxonomy(ctx context.Context, ws, actor, id in
 			return ErrForbidden
 		}
 		// Serialize edits in a workspace so concurrent moves cannot create a cycle.
-		if _, e = tx.Exec(ctx, `SELECT id FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws); e != nil {
+		var key flowResultKey
+		if e = tx.QueryRow(ctx, `SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws).Scan(&key); e != nil {
 			return e
 		}
 		nodes, e := readClassificationTaxonomy(ctx, tx, ws)
@@ -149,6 +163,7 @@ func (s *Store) SaveClassificationTaxonomy(ctx context.Context, ws, actor, id in
 		} else if nodes[index].Revision != input.Revision {
 			return ErrConflict
 		}
+		input.Description = key.value("taxonomy-description", input.Description, true)
 		proposed := ClassificationTaxonomyNode{ID: id, ParentID: input.ParentID, Name: input.Name, Description: input.Description, Enabled: input.Enabled, Revision: input.Revision + 1}
 		if index < 0 {
 			nodes = append(nodes, proposed)
@@ -156,8 +171,9 @@ func (s *Store) SaveClassificationTaxonomy(ctx context.Context, ws, actor, id in
 			nodes[index] = proposed
 		}
 		// Validate every descendant's depth as well as the edited node's parents.
+		byID := indexClassificationTaxonomy(nodes)
 		for _, n := range nodes {
-			if _, _, e = classificationTaxonomyReference(nodes, n.ID); e != nil {
+			if _, _, e = classificationTaxonomyReference(byID, n.ID); e != nil {
 				return e
 			}
 		}
@@ -169,12 +185,8 @@ func (s *Store) SaveClassificationTaxonomy(ctx context.Context, ws, actor, id in
 		if e != nil {
 			return e
 		}
-		if index < 0 {
-			nodes[len(nodes)-1] = proposed
-		} else {
-			nodes[index] = proposed
-		}
-		ref, _, e := classificationTaxonomyReference(nodes, proposed.ID)
+		byID[proposed.ID] = proposed
+		ref, _, e := classificationTaxonomyReference(byID, proposed.ID)
 		if e != nil {
 			return e
 		}
@@ -216,9 +228,10 @@ func loadClassificationTaxonomy(ctx context.Context, tx pgx.Tx, ws int64, items 
 	if e != nil {
 		return e
 	}
+	byID := indexClassificationTaxonomy(nodes)
 	for i := range items {
 		if items[i].Taxonomy != nil {
-			current, enabled, e := classificationTaxonomyReference(nodes, items[i].Taxonomy.ID)
+			current, enabled, e := classificationTaxonomyReference(byID, items[i].Taxonomy.ID)
 			items[i].TaxonomyStale = e != nil || !enabled || current != nil && *current != *items[i].Taxonomy
 		}
 	}

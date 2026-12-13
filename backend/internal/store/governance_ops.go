@@ -85,17 +85,17 @@ func readGovernanceOpsScope(ctx context.Context, tx pgx.Tx, ws int64, scope Gove
 	if scope.ActivityID == 0 {
 		return nil, nil
 	}
-	activity, err := scanActivity(tx.QueryRow(ctx, activitySelect+` WHERE p.workspace_id=$1 AND p.id=$2`, ws, scope.ActivityID))
-	if err != nil {
+	var out GovernanceOpsActivity
+	if err := tx.QueryRow(ctx, `SELECT id,asset_id,kind FROM plume.activities WHERE workspace_id=$1 AND id=$2`, ws, scope.ActivityID).
+		Scan(&out.ID, &out.AssetID, &out.Kind); err != nil {
 		return nil, err
 	}
-	if scope.AssetID != 0 && activity.AssetID != scope.AssetID {
+	if scope.AssetID != 0 && out.AssetID != scope.AssetID {
 		return nil, ErrInvalid
 	}
-	return &GovernanceOpsActivity{
-		ActivityReference: ActivityReference{ID: activity.ID, Name: activity.Name, Kind: activity.Kind},
-		AssetID:           activity.AssetID, AssetName: activity.AssetName,
-	}, nil
+	out.Name = fmt.Sprintf("处理活动 #%d", out.ID)
+	out.AssetName = fmt.Sprintf("资产 #%d", out.AssetID)
+	return &out, nil
 }
 
 type GovernanceOpsHistoryPage struct {
@@ -104,19 +104,73 @@ type GovernanceOpsHistoryPage struct {
 	HasMore    bool                 `json:"hasMore"`
 }
 
-const governanceOpsSelect = `SELECT id,status,revision,input,regulations,evidence,contributors,created_by,updated_by,withdrawing,created_at,updated_at FROM plume.governance_ops_records`
+const governanceOpsSelect = `SELECT id,kind,status,revision,input,regulations,evidence,contributors,created_by,updated_by,withdrawing,created_at,updated_at FROM plume.governance_ops_records`
 
 func scanGovernanceOps(row pgx.Row) (GovernanceOpsRecord, error) {
 	var out GovernanceOpsRecord
 	var revision int64
-	err := row.Scan(&out.ID, &out.Status, &revision, &out.Input, &out.Regulations, &out.Evidence, &out.Contributors, &out.CreatedBy, &out.UpdatedBy, &out.Withdrawing, &out.CreatedAt, &out.UpdatedAt)
+	var kind string
+	var raw json.RawMessage
+	if err := row.Scan(&out.ID, &kind, &out.Status, &revision, &raw, &out.Regulations, &out.Evidence, &out.Contributors, &out.CreatedBy, &out.UpdatedBy, &out.Withdrawing, &out.CreatedAt, &out.UpdatedAt); err != nil {
+		return out, storeError(err)
+	}
+	if json.Unmarshal(raw, &out.Input) != nil || out.Kind != kind {
+		// A retired or malformed detail shape cannot substantiate a decision.
+		out.Input = governanceops.Input{Kind: kind}
+	}
+	now := time.Now()
+	out.Input = out.Input.ResultView(out.ID, now)
 	out.Revision = revision
-	out.Deadlines = governanceops.Deadlines(out.Input, time.Now())
+	for i, e := range out.Evidence {
+		e.SourceSystem, e.SourceRecord, e.Summary = "", "", ""
+		e.Provenance = resultEnum(e.Provenance, "recorded_evidence")
+		if !resultEvidenceKind(e.Kind) {
+			e.Kind = "other"
+		}
+		if !digestPattern.MatchString(e.SnapshotDigest) {
+			e.SnapshotDigest = ""
+		}
+		out.Evidence[i] = e
+	}
+	out.Regulations = governanceRegulationView(out.Regulations)
+	out.Deadlines = governanceops.Deadlines(out.Input, now)
 	out.Boundary = governanceops.Boundary
 	out.History = []GovernanceOpsEvent{}
 	out.EvidenceIssues = governanceOpsEvidenceIssues(out.Input, out.Evidence)
-	return out, storeError(err)
+	return out, nil
 }
+
+// Older adopted revisions keep their own dates; descriptions and links are
+// public only when they match the corresponding registered version.
+func governanceRegulationView(frozen []governanceops.Regulation) []governanceops.Regulation {
+	out := make([]governanceops.Regulation, 0, len(frozen))
+	for _, r := range frozen {
+		current, ok := governanceops.RegulationByID(r.ID)
+		if !ok {
+			continue
+		}
+		if current == r {
+			out = append(out, r)
+			continue
+		}
+		safe := governanceops.Regulation{ID: r.ID}
+		if r.Title == current.Title {
+			safe.Title = r.Title
+		}
+		safe.Version = governanceRecordedDate(r.Version)
+		safe.Published = governanceRecordedDate(r.Published)
+		safe.Effective = governanceRecordedDate(r.Effective)
+		out = append(out, safe)
+	}
+	return out
+}
+func governanceRecordedDate(value string) string {
+	if _, err := time.Parse(time.DateOnly, value); err != nil {
+		return ""
+	}
+	return value
+}
+
 func readGovernanceOps(ctx context.Context, tx pgx.Tx, ws, id int64, lock bool, scope GovernanceOpsScope) (GovernanceOpsRecord, error) {
 	if _, err := readGovernanceOpsScope(ctx, tx, ws, scope); err != nil {
 		return GovernanceOpsRecord{}, err
@@ -169,13 +223,16 @@ func freezeGovernanceOpsReferences(ctx context.Context, tx pgx.Tx, ws int64, in 
 			return nil, ErrInvalid
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT e.id,e.check_id,e.kind,e.source_system,e.source_record,e.summary,e.observed_at,e.created_by FROM plume.check_evidence e JOIN plume.checks c ON c.id=e.check_id WHERE c.workspace_id=$1 AND e.id=ANY($2::bigint[]) AND ($3::bigint=0 OR (c.asset_id=$3 AND (c.activity_id IS NULL OR c.activity_id=$4))) ORDER BY e.id FOR SHARE OF e,c`, ws, in.EvidenceIDs, assetID, in.ActivityID)
+	rows, err := tx.Query(ctx, `SELECT e.id,e.check_id,e.kind,e.observed_at,e.created_by FROM plume.check_evidence e JOIN plume.checks c ON c.id=e.check_id WHERE c.workspace_id=$1 AND e.id=ANY($2::bigint[]) AND ($3::bigint=0 OR (c.asset_id=$3 AND (c.activity_id IS NULL OR c.activity_id=$4))) ORDER BY e.id FOR SHARE OF e,c`, ws, in.EvidenceIDs, assetID, in.ActivityID)
 	if err != nil {
 		return nil, err
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (GovernanceOpsEvidence, error) {
 		var e GovernanceOpsEvidence
-		err := row.Scan(&e.ID, &e.CheckID, &e.Kind, &e.SourceSystem, &e.SourceRecord, &e.Summary, &e.ObservedAt, &e.CreatedBy)
+		err := row.Scan(&e.ID, &e.CheckID, &e.Kind, &e.ObservedAt, &e.CreatedBy)
+		if !resultEvidenceKind(e.Kind) {
+			e.Kind = "other"
+		}
 		e.Provenance = "recorded_evidence"
 		b, _ := json.Marshal(e)
 		h := sha256.Sum256(b)
@@ -260,15 +317,20 @@ func normalizedGovernanceInput(in governanceops.Input) governanceops.Input {
 	return in
 }
 func appendGovernanceOpsEvent(ctx context.Context, tx pgx.Tx, ws, actor int64, out GovernanceOpsRecord, action, note string) error {
-	// No credentials or unbounded metadata are accepted by the input contract.
+	// A legacy input or frozen evidence can contain source text. Only new result
+	// fields and references belong in subsequent immutable history entries.
 	snapshot := struct {
-		Input        governanceops.Input        `json:"input"`
-		Status       string                     `json:"status"`
-		Withdrawing  bool                       `json:"withdrawing"`
-		Regulations  []governanceops.Regulation `json:"regulations"`
-		Evidence     []GovernanceOpsEvidence    `json:"evidence"`
-		Contributors []int64                    `json:"contributors"`
-	}{out.Input, out.Status, out.Withdrawing, out.Regulations, out.Evidence, out.Contributors}
+		Status       string               `json:"status"`
+		Withdrawing  bool                 `json:"withdrawing"`
+		Kind         string               `json:"kind"`
+		Input        *governanceops.Input `json:"input,omitempty"`
+		EvidenceIDs  []int64              `json:"evidenceIds"`
+		CheckIDs     []int64              `json:"checkIds"`
+		Contributors []int64              `json:"contributors"`
+	}{Status: out.Status, Withdrawing: out.Withdrawing, Kind: out.Kind, EvidenceIDs: out.EvidenceIDs, CheckIDs: out.CheckIDs, Contributors: out.Contributors}
+	if out.Input.ResultFields() && out.Input.Validate(time.Now()) == nil {
+		snapshot.Input = &out.Input
+	}
 	b, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -295,6 +357,9 @@ func (s *Store) SaveGovernanceOps(ctx context.Context, ws, actor, id int64, in g
 			if _, err := readGovernanceOpsScope(ctx, tx, ws, scope); err != nil {
 				return err
 			}
+		}
+		if !in.ResultFields() {
+			return ErrInvalid
 		}
 		evidence, err := freezeGovernanceOpsReferences(ctx, tx, ws, in)
 		if err != nil {
@@ -410,6 +475,9 @@ func (s *Store) ActGovernanceOps(ctx context.Context, ws, actor, id int64, a gov
 		} else if !checkEditor(role) {
 			return ErrForbidden
 		}
+		if out.Input.Validate(time.Now()) != nil {
+			return ErrEvidenceRequired
+		}
 		if a.Action == "submit" || a.Action == "approve" {
 			if _, err = freezeGovernanceOpsReferences(ctx, tx, ws, out.Input); err != nil {
 				return err
@@ -435,7 +503,7 @@ func (s *Store) ActGovernanceOps(ctx context.Context, ws, actor, id int64, a gov
 		if !review && !slices.Contains(out.Contributors, actor) {
 			out.Contributors = append(out.Contributors, actor)
 		}
-		err = tx.QueryRow(ctx, `UPDATE plume.governance_ops_records SET status=$3,revision=$4,input=$5,contributors=$6,updated_by=$7,withdrawing=$8,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING updated_at`, ws, id, out.Status, out.Revision, normalizedGovernanceInput(out.Input), out.Contributors, actor, out.Withdrawing).Scan(&out.UpdatedAt)
+		err = tx.QueryRow(ctx, `UPDATE plume.governance_ops_records SET status=$3,revision=$4,input=$5,contributors=$6,updated_by=$7,withdrawing=$8,evidence=$9,regulations=$10,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING updated_at`, ws, id, out.Status, out.Revision, normalizedGovernanceInput(out.Input), out.Contributors, actor, out.Withdrawing, out.Evidence, out.Regulations).Scan(&out.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -449,7 +517,7 @@ func (s *Store) ActGovernanceOps(ctx context.Context, ws, actor, id int64, a gov
 
 func (s *Store) GovernanceOpsRecord(ctx context.Context, ws, actor, id int64, scope GovernanceOpsScope) (GovernanceOpsRecord, error) {
 	var out GovernanceOpsRecord
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
@@ -475,7 +543,7 @@ func (s *Store) ListGovernanceOps(ctx context.Context, ws, actor int64, kind, st
 	if cursor < 0 || limit < 1 || limit > 100 || (kind != "" && !slices.Contains(governanceops.Kinds, kind)) || (status != "" && !slices.Contains(governanceops.Statuses, status)) {
 		return out, ErrInvalid
 	}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
@@ -511,16 +579,18 @@ func (s *Store) ListGovernanceOps(ctx context.Context, ws, actor int64, kind, st
 
 func readGovernanceOpsHistory(ctx context.Context, tx pgx.Tx, ws, id, cursor int64, limit int) (GovernanceOpsHistoryPage, error) {
 	out := GovernanceOpsHistoryPage{Items: []GovernanceOpsEvent{}}
-	rows, err := tx.Query(ctx, `SELECT e.id,e.revision,e.action,e.note,e.actor_id,u.username,e.snapshot_digest,e.created_at FROM plume.governance_ops_events e JOIN plume.users u ON u.id=e.actor_id WHERE e.workspace_id=$1 AND e.record_id=$2 AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT $4`, ws, id, cursor, limit+1)
+	rows, err := tx.Query(ctx, `SELECT e.id,e.revision,e.action,e.note,e.actor_id,e.snapshot_digest,e.created_at FROM plume.governance_ops_events e WHERE e.workspace_id=$1 AND e.record_id=$2 AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT $4`, ws, id, cursor, limit+1)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var v GovernanceOpsEvent
-		if err = rows.Scan(&v.ID, &v.Revision, &v.Action, &v.Note, &v.ActorID, &v.Actor, &v.SnapshotDigest, &v.CreatedAt); err != nil {
+		if err = rows.Scan(&v.ID, &v.Revision, &v.Action, &v.Note, &v.ActorID, &v.SnapshotDigest, &v.CreatedAt); err != nil {
 			return out, err
 		}
+		v.Note = governanceops.ActionNoteResult(v.Note)
+		v.Actor = fmt.Sprintf("成员 #%d", v.ActorID)
 		out.Items = append(out.Items, v)
 	}
 	if err = rows.Err(); err != nil {
@@ -538,12 +608,21 @@ func (s *Store) GovernanceOpsHistory(ctx context.Context, ws, actor, id, cursor 
 	if cursor < 0 || limit < 1 || limit > 100 {
 		return out, ErrInvalid
 	}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
-		if _, err := readGovernanceOps(ctx, tx, ws, id, false, scope); err != nil {
+		if _, err := readGovernanceOpsScope(ctx, tx, ws, scope); err != nil {
 			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.governance_ops_records
+			WHERE workspace_id=$1 AND id=$2 AND ($3::bigint=0 OR input->'activityId'=to_jsonb($3::bigint)))`,
+			ws, id, scope.ActivityID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
 		}
 		var err error
 		out, err = readGovernanceOpsHistory(ctx, tx, ws, id, cursor, limit)

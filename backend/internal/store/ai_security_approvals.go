@@ -12,6 +12,17 @@ import (
 )
 
 func (s *Store) RequestAISecurityApproval(ctx context.Context, ws, actor, expected int64, r aisecurity.Request) (out AISecurityApproval, err error) {
+	return s.requestToolApproval(ctx, ws, actor, expected, r, nil)
+}
+
+func (s *Store) RequestCatalogToolApproval(ctx context.Context, ws, actor, expected int64, ref CatalogApprovalRequest) (AISecurityApproval, error) {
+	if !opaqueApprovalID(ref.RequestID) || (ref.TaskID != "" && !gatewayRuntimeID.MatchString(ref.TaskID)) {
+		return AISecurityApproval{}, ErrInvalid
+	}
+	return s.requestToolApproval(ctx, ws, actor, expected, aisecurity.Request{Kind: "tool", ToolID: ref.ToolID}, &ref)
+}
+
+func (s *Store) requestToolApproval(ctx context.Context, ws, actor, expected int64, r aisecurity.Request, ref *CatalogApprovalRequest) (out AISecurityApproval, err error) {
 	if r.Kind != "tool" || r.Input != "" || r.Output != "" || r.ApprovalID != "" {
 		return out, ErrInvalid
 	}
@@ -25,6 +36,13 @@ func (s *Store) RequestAISecurityApproval(ctx context.Context, ws, actor, expect
 		}
 		if v.Revision != expected || expected < 1 {
 			return ErrConflict
+		}
+		tool := approvalTool(v.Configuration, r.ToolID)
+		if ref != nil {
+			r, e = ref.request(tool)
+			if e != nil {
+				return e
+			}
 		}
 		digest := aisecurity.ConfigDigest(v.Configuration)
 		r, e = gatewayApprovalTaskContext(ctx, tx, ws, r, digest, nil)
@@ -45,7 +63,11 @@ func (s *Store) RequestAISecurityApproval(ctx context.Context, ws, actor, expect
 		if _, e = gatewayApprovalTaskContext(ctx, tx, ws, r, digest, decision.Categories); e != nil {
 			return e
 		}
-		raw, e := json.Marshal(r)
+		selection, e := approvalReference(tool, r)
+		if e != nil {
+			return e
+		}
+		raw, e := json.Marshal(selection)
 		if e != nil {
 			return e
 		}
@@ -94,8 +116,14 @@ func (s *Store) ReviewAISecurityApproval(ctx context.Context, ws, actor, id int6
 		if current != "proposed" || revision != v.Revision || digest != aisecurity.ConfigDigest(v.Configuration) || !expires.After(now) {
 			return ErrConflict
 		}
-		var request aisecurity.Request
-		if json.Unmarshal(requestRaw, &request) != nil || aisecurity.RequestDigest(request) != requestDigest || !request.ExpiresAt.Truncate(time.Microsecond).Equal(expires) {
+		var identity struct {
+			ToolID string `json:"toolId"`
+		}
+		if json.Unmarshal(requestRaw, &identity) != nil {
+			return ErrForbidden
+		}
+		request, decodeErr := decodeApproval(requestRaw, approvalTool(v.Configuration, identity.ToolID))
+		if decodeErr != nil || aisecurity.RequestDigest(request) != requestDigest || !request.ExpiresAt.Truncate(time.Microsecond).Equal(expires) {
 			return ErrForbidden
 		}
 		// Declining an unbound request grants no authority. Approval, and any
@@ -116,7 +144,7 @@ func (s *Store) ReviewAISecurityApproval(ctx context.Context, ws, actor, id int6
 				return e
 			}
 		}
-		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_approvals SET status=$3,reviewed_by=$4,note=$5,reviewed_at=now() WHERE workspace_id=$1 AND id=$2`, ws, id, status, actor, strings.TrimSpace(note))
+		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_approvals SET status=$3,reviewed_by=$4,note=$5,reviewed_at=now() WHERE workspace_id=$1 AND id=$2`, ws, id, status, actor, status)
 		if e != nil {
 			return e
 		}

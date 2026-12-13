@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 )
 
 func TestServiceSampleRealHTTPTracePropagationAndPostgreSQLReads(t *testing.T) {
+	t.Setenv("SCARLET_OTLP_PRIVACY_KEY", strings.Repeat("fixture-", 4))
 	dsn := os.Getenv("PLUME_STORE_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable PostgreSQL")
@@ -85,7 +87,7 @@ func TestServiceSampleRealHTTPTracePropagationAndPostgreSQLReads(t *testing.T) {
 	for range 2 {
 		select {
 		case item := <-delivered:
-			parsed, e := runtimesecurity.ParseOTLP(item.payload)
+			parsed, e := runtimesecurity.ParseOTLPResults(item.payload)
 			if e != nil || len(parsed) != 1 {
 				t.Fatalf("invalid per-service OTLP: %v", e)
 			}
@@ -100,7 +102,7 @@ func TestServiceSampleRealHTTPTracePropagationAndPostgreSQLReads(t *testing.T) {
 		}
 	}
 	left, right := observations["Bearer fixture-a-token"], observations["Bearer fixture-b-token"]
-	if left.TraceRef == "" || left.TraceRef != right.TraceRef || len(left.ServiceCalls) != 1 || right.ParentSpanRef != left.ServiceCalls[0].SpanRef || left.ServiceCalls[0].TargetService != "Service B" || len(left.DatabaseTargets) != 1 || left.DatabaseTargets[0].Table != "classification_contacts" || len(right.DatabaseTargets) != 1 || right.DatabaseTargets[0].Table != "orders" {
+	if left.TraceRef == "" || left.TraceRef != right.TraceRef || len(left.ServiceCalls) != 1 || right.ParentSpanRef != left.ServiceCalls[0].SpanRef || left.ServiceCalls[0].TargetService == "Service B" || len(left.DatabaseTargets) != 1 || left.DatabaseTargets[0].Table == "classification_contacts" || len(right.DatabaseTargets) != 1 || right.DatabaseTargets[0].Table == "orders" || left.DatabaseTargets[0].Table == right.DatabaseTargets[0].Table {
 		t.Fatal("two actual HTTP services did not preserve the parent/client/database chain")
 	}
 }

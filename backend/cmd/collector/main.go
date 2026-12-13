@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/collector"
+	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 func main() {
@@ -19,7 +23,7 @@ func main() {
 }
 
 func run() error {
-	provider := flag.String("provider", "", "postgresql 或 openmetadata")
+	provider := flag.String("provider", "", "postgresql、openmetadata 或 cmdb（从标准输入读取清单）")
 	source := flag.String("source", "", "客户侧数据源别名")
 	service := flag.String("service", "", "OpenMetadata 数据库服务名")
 	allowInsecureLoopback := flag.Bool("allow-insecure-loopback", false, "仅本地开发，允许明文连接回环地址")
@@ -35,8 +39,22 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	key, err := collector.CatalogReferenceKey(os.Getenv("SCARLET_CATALOG_KEY_HEX"))
+	if err != nil {
+		return err
+	}
+	if *provider == "cmdb" {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
+		if err != nil || len(raw) > 1<<20 {
+			return errors.New("CMDB 清单无效或超过 1 MiB")
+		}
+		result, _, err := store.ProjectCMDBDocument(raw, *source, key, false, time.Now())
+		if err != nil {
+			return errors.New("请核对版本 1 清单、来源代号、唯一资产引用及结果大小")
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
 	var assets []collector.Asset
-	var err error
 	switch *provider {
 	case "postgresql":
 		if *service != "" {
@@ -50,12 +68,12 @@ func run() error {
 		assets, err = collector.OpenMetadata(ctx, os.Getenv("SCARLET_OPENMETADATA_URL"),
 			os.Getenv("SCARLET_OPENMETADATA_TOKEN"), *service, *allowInsecureLoopback)
 	default:
-		return errors.New("-provider 必须为 postgresql 或 openmetadata")
+		return errors.New("-provider 必须为 postgresql、openmetadata 或 cmdb（从标准输入读取清单）")
 	}
 	if err != nil {
 		return err
 	}
-	content, err := collector.EncodeSnapshot(*provider, *source, assets)
+	content, err := collector.EncodeAssetResults(*provider, *source, assets, key, false)
 	if err != nil {
 		return err
 	}

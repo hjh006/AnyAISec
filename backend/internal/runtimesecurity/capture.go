@@ -1,6 +1,7 @@
 package runtimesecurity
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -88,17 +89,32 @@ func normalizeCapture(o *Observation) error {
 		t := &targets[i]
 		t.System = strings.ToLower(t.System)
 		t.Operation = strings.ToUpper(t.Operation)
-		if !validDatabaseSystem(t.System) || !collector.ValidSource(t.Source) || !databaseIdentifier.MatchString(t.Database) || !databaseIdentifier.MatchString(t.Table) || t.Schema != "" && !databaseIdentifier.MatchString(t.Schema) || t.System == "postgresql" && t.Schema == "" || !slices.Contains([]string{"SELECT", "INSERT", "UPDATE", "DELETE", "READ", "WRITE", "FIND", "AGGREGATE", "COUNT", "GET", "SET"}, t.Operation) {
+		if !validDatabaseSystem(t.System) || !slices.Contains([]string{"SELECT", "INSERT", "UPDATE", "DELETE", "READ", "WRITE", "FIND", "AGGREGATE", "COUNT", "GET", "SET"}, t.Operation) {
+			return ErrInvalidObservation
+		}
+		if t.CatalogSourceID != 0 || t.CatalogRevision != 0 {
+			if !t.validCatalogTarget() {
+				return ErrInvalidObservation
+			}
+			continue
+		}
+		if !collector.ValidSource(t.Source) || !databaseIdentifier.MatchString(t.Database) || !databaseIdentifier.MatchString(t.Table) || t.Schema != "" && !databaseIdentifier.MatchString(t.Schema) || t.System == "postgresql" && t.Schema == "" {
 			return ErrInvalidObservation
 		}
 	}
 	slices.SortFunc(targets, func(a, b DatabaseTarget) int {
+		if order := cmp.Compare(a.CatalogSourceID, b.CatalogSourceID); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(a.CatalogRevision, b.CatalogRevision); order != 0 {
+			return order
+		}
 		return strings.Compare(a.System+"\x00"+a.Source+"\x00"+a.Database+"\x00"+a.Schema+"\x00"+a.Table+"\x00"+a.Operation, b.System+"\x00"+b.Source+"\x00"+b.Database+"\x00"+b.Schema+"\x00"+b.Table+"\x00"+b.Operation)
 	})
 	o.DatabaseTargets = slices.Compact(targets)
 	warnings := slices.Clone(o.CaptureWarnings)
 	for _, warning := range warnings {
-		if !slices.Contains([]string{"json_size_limit", "json_depth_limit", "json_field_limit", "json_dynamic_keys", "json_invalid", "json_read_error", "json_encoding_unsupported", "invalid_trace_context", "invalid_data_fields", "invalid_database_target", "invalid_security_context", "invalid_runtime_context", "invalid_service_call", "capture_item_limit"}, warning) {
+		if !slices.Contains([]string{"json_size_limit", "json_depth_limit", "json_field_limit", "json_dynamic_keys", "json_invalid", "json_read_error", "json_encoding_unsupported", "invalid_trace_context", "invalid_data_fields", "invalid_database_target", "catalog_mapping_missing", "invalid_security_context", "invalid_runtime_context", "invalid_service_call", "capture_item_limit"}, warning) {
 			return ErrInvalidObservation
 		}
 	}

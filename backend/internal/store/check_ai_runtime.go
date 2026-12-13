@@ -25,7 +25,7 @@ func (s *Store) CheckAIRuntimeReceipt(ctx context.Context, workspaceID, actorID,
 		event, err = readCheckAIRuntimeReceipt(ctx, tx, workspaceID, check, receiptID, false)
 		return err
 	})
-	return event, storeError(err)
+	return checkReceiptResult(event), storeError(err)
 }
 
 func readCheckAIRuntimeReceipt(ctx context.Context, tx pgx.Tx, workspaceID int64, check Check, receiptID int64, lock bool) (AISecurityRuntimeEvent, error) {
@@ -57,7 +57,7 @@ func readCheckAIRuntimeReceipt(ctx context.Context, tx pgx.Tx, workspaceID int64
 	query := `
 		SELECT e.id,s.id,e.event_id,e.record,e.received_at,s.revoked_at IS NULL AND EXISTS(
 			SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner')
-		FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
+		FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
 		WHERE e.id=$1 AND s.workspace_id=$2 AND s.application_id=$3 AND s.catalog_digest=$4
 			AND e.record->'decision'->>'applicationId'=s.application_id
 			AND e.record->'decision'->>'catalogDigest'=s.catalog_digest`

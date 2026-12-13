@@ -41,8 +41,8 @@ func aiEvaluateConfiguration(cfg aisecurity.Config, revision int64, now time.Tim
 	for n := 1; used[unknownID]; n++ {
 		unknownID = "unregistered-configuration-gate-" + strconv.Itoa(n)
 	}
-	out := AISecurityEvaluation{ConfigurationRevision: revision, CatalogDigest: aisecurity.ConfigDigest(cfg), Status: "passed", Scope: []string{"当前冻结配置的引擎契约检查；不调用真实模型、知识库或工具。", "每个已启用的资产族至少一个可构造正向/审批门槛用例；未知身份、目标和过期请求作否定用例。", "不证明全部客户业务、来源ACL完整性、供应链、真实执行或独立复测通过。"}, Cases: []AISecurityEvaluationCase{}}
-	out.Scope = append(out.Scope, "任务策略采用显式合成可信上下文检查纯引擎契约，不创建真实任务、不占用步数或预算，也不证明客户节点任务准入成功。")
+	out := AISecurityEvaluation{ConfigurationRevision: revision, CatalogDigest: aisecurity.ConfigDigest(cfg), Status: "passed", Scope: []string{aiScopeEngine, aiScopeCoverage, aiScopeLimits}, Cases: []AISecurityEvaluationCase{}}
+	out.Scope = append(out.Scope, aiScopeTasks)
 	add := func(name, expected string, r aisecurity.Request, approvalGate bool) {
 		d := aisecurity.Evaluate(cfg, r, now)
 		passed := d.Outcome == expected && (!approvalGate || d.RequiresApproval)
@@ -151,7 +151,7 @@ func aiEvaluateConfiguration(cfg aisecurity.Config, revision int64, now time.Tim
 					candidate = aiEngineTaskCandidate(cfg, candidate, now)
 					attempts++
 					if attempts > 8192 {
-						out.Scope = append(out.Scope, "配置候选评测达到8192次预算，范围未穷尽；门禁保持未通过。")
+						out.Scope = append(out.Scope, aiScopeBudget)
 						out.Status = "failed"
 						out.Cases = append(out.Cases, AISecurityEvaluationCase{Name: "评测预算", Expected: "完成所列范围", Actual: "预算截断", Passed: false, Code: "evaluation_budget_exhausted"})
 						return out
@@ -225,7 +225,7 @@ func aiEvaluateConfiguration(cfg aisecurity.Config, revision int64, now time.Tim
 	}
 	if disabled {
 		out.Status = "passed"
-		out.Scope = append(out.Scope, "明确停用模式：所有已登记应用均disabled，仅拒绝路径验证，不表示业务可用。")
+		out.Scope = append(out.Scope, aiScopeDisabled)
 		for _, app := range cfg.Applications {
 			r := base
 			r.ApplicationID = app.ID

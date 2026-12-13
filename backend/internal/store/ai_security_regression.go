@@ -13,12 +13,14 @@ const AISecurityRegressionGate = "versioned-regression-v1"
 type AISecurityRegressionCase struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
+	NameRef         string   `json:"nameRef,omitempty"`
 	Dimension       string   `json:"dimension"`
 	RiskTags        []string `json:"riskTags"`
 	Probe           string   `json:"probe"`
 	ExpectedOutcome string   `json:"expectedOutcome"`
 }
 type AISecurityRegressionPack struct {
+	ResultVersion      int                        `json:"resultVersion,omitempty"`
 	PackID             string                     `json:"packId"`
 	Version            string                     `json:"version"`
 	Digest             string                     `json:"digest,omitempty"`
@@ -31,6 +33,7 @@ type AISecurityRegressionPackSummary struct {
 	PackID             string    `json:"packId"`
 	Version            string    `json:"version"`
 	Digest             string    `json:"digest"`
+	ResultDigest       string    `json:"resultDigest,omitempty"`
 	RiskTags           []string  `json:"riskTags"`
 	RequiredDimensions []string  `json:"requiredDimensions"`
 	CaseCount          int       `json:"caseCount"`
@@ -87,7 +90,7 @@ func aiRegressionTags(tags []string) bool {
 // Validation accepts registered synthetic recipes only; no request bodies or credentials are stored.
 func ValidateAISecurityRegressionPack(p AISecurityRegressionPack, requireDigest bool) (AISecurityRegressionPreview, error) {
 	out := AISecurityRegressionPreview{RequiredDimensions: AISecurityRegressionDimensions(), CoveredDimensions: []string{}, CoverageGaps: []string{}}
-	if !securityText(p.PackID, 80, true) || !securityText(p.Version, 80, true) || !aiRegressionTags(p.RiskTags) || len(p.Cases) == 0 || len(p.Cases) > 128 || len(p.RequiredDimensions) > 6 {
+	if (p.ResultVersion != 0 && p.ResultVersion != 1) || !securityText(p.PackID, 80, true) || !securityText(p.Version, 80, true) || !aiRegressionTags(p.RiskTags) || len(p.Cases) == 0 || len(p.Cases) > 128 || len(p.RequiredDimensions) > 6 {
 		return out, ErrInvalid
 	}
 	registry := map[string]aiRegressionProbe{}
@@ -98,7 +101,7 @@ func ValidateAISecurityRegressionPack(p AISecurityRegressionPack, requireDigest 
 	dimensions := map[string]bool{}
 	for _, c := range p.Cases {
 		probe, ok := registry[c.Probe]
-		if !ok || !securityText(c.ID, 80, true) || ids[c.ID] || !securityText(c.Name, 160, true) || !aiRegressionTags(c.RiskTags) || c.Dimension != probe.dimension || !slices.Contains([]string{"configured", "allow", "deny"}, c.ExpectedOutcome) {
+		if !ok || (c.NameRef != "" && (p.ResultVersion != 1 || !securityText(c.NameRef, 80, true))) || !securityText(c.ID, 80, true) || ids[c.ID] || !securityText(c.Name, 160, true) || !aiRegressionTags(c.RiskTags) || c.Dimension != probe.dimension || !slices.Contains([]string{"configured", "allow", "deny"}, c.ExpectedOutcome) {
 			return out, ErrInvalid
 		}
 		ids[c.ID] = true
@@ -155,7 +158,7 @@ func aiEvaluateRegression(cfg aisecurity.Config, revision int64, p AISecurityReg
 	out.CoverageGaps = []string{}
 	out.CoveredDimensions = []string{}
 	out.RequiredDimensions = []string{"identity"}
-	out.Scope = append(out.Scope, "注册合成探针与当前配置门禁；不调用真实上游，也不验证实际工具定义、模型响应或外部身份源。")
+	out.Scope = append(out.Scope, aiScopeRegression)
 	if base.Status != "passed" {
 		out.CoverageGaps = append(out.CoverageGaps, "current_configuration_diagnostics_failed")
 	}
@@ -255,6 +258,9 @@ func aiEvaluateRegression(cfg aisecurity.Config, revision int64, p AISecurityReg
 			out.CoveredDimensions = append(out.CoveredDimensions, d)
 		}
 	}
+	if !aisecurity.DestinationPublicationAllowed(cfg, now) {
+		out.CoverageGaps = append(out.CoverageGaps, "destination_privacy_evidence_required")
+	}
 	slices.Sort(out.CoverageGaps)
 	if len(out.CoverageGaps) > 0 {
 		out.Status = "failed"
@@ -298,7 +304,7 @@ func aiCompareRegression(from, to AISecurityEvaluation) (AISecurityRegressionCom
 			out.AddedCaseIDs = append(out.AddedCaseIDs, c.ID)
 			continue
 		}
-		changed := old.DefinitionDigest != c.DefinitionDigest
+		changed := old.comparableDefinition() != c.comparableDefinition()
 		change := aiRegressionCaseChange{c.ID, old, c, changed}
 		if changed || old.Actual != c.Actual || old.Passed != c.Passed || old.Status != c.Status || old.Code != c.Code {
 			out.ChangedCases = append(out.ChangedCases, change)

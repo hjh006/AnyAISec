@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func saveFileDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws int64, source DiscoverySource, runID int64, in DiscoverySubmission) error {
+func saveFileDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws int64, source DiscoverySource, runID int64, in DiscoverySubmission, trusted catalogRules) error {
 	var rules []collector.DiscoveryRule
 	e := tx.QueryRow(ctx, `SELECT lease_rules FROM plume.discovery_sources WHERE id=$1 AND workspace_id=$2`, source.ID, ws).Scan(&rules)
 	if e != nil {
@@ -21,7 +21,7 @@ func saveFileDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws int64, source D
 				allHits = append(allHits, hit)
 			}
 		}
-		asset, e := upsertDiscoveryEntry(ctx, tx, ws, source, runID, in, "file", ref, "", file.Name, "", "", "", map[string]any{"discoveryProvider": "local_files", "appliedRules": rules, "fileEvidence": file, "ruleHits": allHits, "coverage": in.Result.Coverage})
+		asset, e := upsertDiscoveryEntry(ctx, tx, ws, source, runID, in, trusted, "file", ref, "", file.Name, "", "", "", map[string]any{"discoveryProvider": "local_files", "appliedRules": rules, "fileEvidence": file, "ruleHits": allHits, "coverage": in.Result.Coverage})
 		if e != nil {
 			return e
 		}

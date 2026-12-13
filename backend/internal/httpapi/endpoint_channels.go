@@ -37,16 +37,20 @@ func (s *server) endpointDevices(w http.ResponseWriter, r *http.Request, u store
 	respond(w, 200, map[string]any{"items": items, "limit": 100})
 }
 func (s *server) endpointPolicies(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	source := int64(0)
-	if v := r.URL.Query().Get("sourceId"); v != "" {
-		var err error
-		source, err = strconv.ParseInt(v, 10, 64)
-		if err != nil || source < 1 {
+	q, err := exactQuery(r, "sourceId", "channel", "scope")
+	if err != nil || q.Has("channel") && q.Get("channel") == "" || q.Has("scope") && q.Get("scope") == "" {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	var source int64
+	if q.Has("sourceId") {
+		source, err = positiveID(q.Get("sourceId"))
+		if err != nil {
 			operationsFailure(w, store.ErrInvalid)
 			return
 		}
 	}
-	items, err := s.store.ListEndpointPolicies(r.Context(), ws.ID, u.ID, source, r.URL.Query().Get("channel"))
+	items, err := s.store.ListEndpointPolicies(r.Context(), ws.ID, u.ID, source, q.Get("channel"), q.Get("scope"))
 	if err != nil {
 		operationsFailure(w, err)
 		return
@@ -123,7 +127,7 @@ func (s *server) decideEndpointPolicy(w http.ResponseWriter, r *http.Request, u 
 }
 func (s *server) endpointHeartbeat(w http.ResponseWriter, r *http.Request, digest string) {
 	var in store.EndpointHeartbeatInput
-	if !readJSONLimit(w, r, &in, operationsBodyLimit) {
+	if !readCustomerJSON(w, r, &in, operationsBodyLimit) {
 		return
 	}
 	result, err := s.store.EndpointHeartbeat(r.Context(), digest, in)
@@ -134,11 +138,12 @@ func (s *server) endpointHeartbeat(w http.ResponseWriter, r *http.Request, diges
 	respond(w, 200, result)
 }
 func (s *server) endpointAgentPolicy(w http.ResponseWriter, r *http.Request, digest string) {
-	if len(r.URL.Query()["deviceRef"]) != 1 {
+	q, err := exactQuery(r, "deviceRef")
+	if err != nil || !q.Has("deviceRef") {
 		operationsFailure(w, store.ErrInvalid)
 		return
 	}
-	result, err := s.store.EndpointPoliciesForAgent(r.Context(), digest, r.URL.Query().Get("deviceRef"))
+	result, err := s.store.EndpointPoliciesForAgent(r.Context(), digest, q.Get("deviceRef"))
 	if err != nil {
 		operationsFailure(w, err)
 		return
@@ -147,7 +152,7 @@ func (s *server) endpointAgentPolicy(w http.ResponseWriter, r *http.Request, dig
 }
 func (s *server) endpointReceipt(w http.ResponseWriter, r *http.Request, digest string) {
 	var in store.EndpointReceiptInput
-	if !readJSONLimit(w, r, &in, operationsBodyLimit) {
+	if !readCustomerJSON(w, r, &in, operationsBodyLimit) {
 		return
 	}
 	result, replay, err := s.store.ReceiveEndpointReceipt(r.Context(), digest, in)
@@ -162,7 +167,7 @@ func (s *server) endpointReceipt(w http.ResponseWriter, r *http.Request, digest 
 	respond(w, status, map[string]any{"receipt": result, "replayed": replay})
 }
 
-var endpointEvidenceHTML = template.Must(template.New("endpoint").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>终端通道证据</title><style>body{font:15px sans-serif;max-width:1080px;margin:40px auto;line-height:1.6}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:25px}</style><h1>终端通道证据快照 #{{.ID}}</h1><p>生成：{{.CreatedAt}} · {{.Actor}}</p><p>SHA-256：{{.SnapshotDigest}}</p>{{range .Snapshot.Boundaries}}<p>{{.}}</p>{{end}}<h2>冻结策略、设备、回执及操作清单</h2><pre>{{.JSON}}</pre></html>`))
+var endpointEvidenceHTML = template.Must(template.New("endpoint").Parse(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>终端通道证据</title><style>body{font:15px sans-serif;max-width:1080px;margin:40px auto;line-height:1.6}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:25px}</style><h1>终端通道证据快照 #{{.ID}}</h1><p>生成：{{.CreatedAt}} · {{.Actor}}</p><p>冻结快照 SHA-256：{{.SnapshotDigest}}</p>{{if .ProjectedSnapshotDigest}}<p>导出结果 SHA-256：{{.ProjectedSnapshotDigest}}</p>{{end}}{{range .Snapshot.Boundaries}}<p>{{.}}</p>{{end}}<h2>冻结策略、设备、回执及操作清单</h2><pre>{{.JSON}}</pre></html>`))
 
 func (s *server) exportEndpointEvidence(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	id, ok := operationPathID(w, r, "export")
@@ -197,7 +202,7 @@ func (s *server) exportEndpointEvidence(w http.ResponseWriter, r *http.Request, 
 
 func (s *server) endpointSessionEvent(w http.ResponseWriter, r *http.Request, digest string) {
 	var in store.EndpointSessionEventInput
-	if !readJSONLimit(w, r, &in, 4096) {
+	if !readCustomerJSON(w, r, &in, 4096) {
 		return
 	}
 	event, replay, err := s.store.ReceiveEndpointSessionEvent(r.Context(), digest, in)

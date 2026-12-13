@@ -44,7 +44,7 @@ func TestOptInJSONInspectionPreservesProxyTraffic(t *testing.T) {
 			}))
 			defer upstream.Close()
 			target, _ := url.Parse(upstream.URL)
-			telemetry := newObserver("http://127.0.0.1/unused", "fixture-token")
+			telemetry := newObserver("http://127.0.0.1/unused", "fixture-token", []byte("synthetic-client-privacy-key-0001"))
 			defer telemetry.client.CloseIdleConnections()
 			transport := directTransport()
 			defer transport.CloseIdleConnections()
@@ -94,7 +94,7 @@ func (errorTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestInspectionKeepsUpstreamErrors(t *testing.T) {
 	target, _ := url.Parse("http://upstream.invalid")
-	telemetry := newObserver("http://127.0.0.1/unused", "fixture-token")
+	telemetry := newObserver("http://127.0.0.1/unused", "fixture-token", []byte("synthetic-client-privacy-key-0001"))
 	defer telemetry.client.CloseIdleConnections()
 	request := httptest.NewRequest(http.MethodPost, "http://proxy/contacts", strings.NewReader(`{"email":"one@example.test"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -137,7 +137,7 @@ func TestJSONInspectionPreservesResponseReadBoundaries(t *testing.T) {
 			chunks = append(chunks, body[start:])
 			transport := captureResponseTransport{body: &captureChunkReader{chunks: chunks, eofWithData: tc.eofWithData}}
 			target, _ := url.Parse("http://upstream.invalid")
-			telemetry := newObserver("http://127.0.0.1/unused", "fixture-token")
+			telemetry := newObserver("http://127.0.0.1/unused", "fixture-token", []byte("synthetic-client-privacy-key-0001"))
 			defer telemetry.client.CloseIdleConnections()
 			response := httptest.NewRecorder()
 			proxyHandlerWithInspection(target, transport, testRoutes(t, "/contacts"), telemetry, true).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://proxy/contacts", nil))

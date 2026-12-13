@@ -34,11 +34,29 @@ type CatalogClassificationAssessment struct {
 	Eligible               bool                                `json:"eligible"`
 	Evaluation             *classificationstandards.Evaluation `json:"evaluation,omitempty"`
 	Fields                 []collector.DiscoveryField          `json:"fields"`
+	AppliedRulesDigest     string                              `json:"appliedRulesDigest,omitempty"`
 	AppliedRules           []collector.DiscoveryRule           `json:"appliedRules"`
 	Coverage               collector.DiscoveryCoverage         `json:"coverage"`
 	MissingConditions      []string                            `json:"missingConditions"`
 	FactDigest             string                              `json:"factDigest"`
 	PreviousCheckID        *int64                              `json:"previousCheckId,omitempty"`
+}
+
+// Preserve the exact prior comparison (including order, version and local
+// rule definitions), without retaining copies of the rule parameters.
+func catalogRuleReferences(rules []collector.DiscoveryRule) []collector.DiscoveryRule {
+	out := slices.Clone(rules)
+	for i := range out {
+		out[i].Name, out[i].Expression, out[i].Dictionary = "", "", nil
+	}
+	return out
+}
+
+func (a CatalogClassificationAssessment) matchesRules(rules []collector.DiscoveryRule) bool {
+	if a.AppliedRulesDigest == "" {
+		return discoveryDigest(rules) == discoveryDigest(a.AppliedRules)
+	}
+	return a.AppliedRulesDigest == discoveryDigest(rules) && discoveryDigest(catalogRuleReferences(rules)) == discoveryDigest(a.AppliedRules)
 }
 
 func catalogAssessmentDigest(a CatalogClassificationAssessment) string {
@@ -55,7 +73,7 @@ func catalogContentAvailable(table collector.DiscoveryTable, coverage collector.
 		return false
 	}
 	for _, w := range append(slices.Clone(table.Warnings), coverage.Warnings...) {
-		if strings.Contains(w, "permission") && w != "source_permissions_unknown" && w != "permissions_unknown" || slices.Contains([]string{"aggregate_unavailable", "aggregate_timeout", "sample_incomplete", "content_budget_exceeded", "custom_content_sample_unavailable", "custom_content_unavailable", "columns_without_select", "source_relation_changed"}, w) {
+		if strings.Contains(w, "permission") && w != "source_permissions_unknown" && w != "permissions_unknown" || slices.Contains([]string{"source_reported_limits", "aggregate_unavailable", "aggregate_timeout", "sample_incomplete", "content_budget_exceeded", "custom_content_sample_unavailable", "custom_content_unavailable", "columns_without_select", "source_relation_changed"}, w) {
 			return false
 		}
 	}
@@ -103,6 +121,7 @@ func persistCatalogAssessment(ctx context.Context, tx pgx.Tx, ws, actor, assetID
 	if !catalogContentAvailable(table, in.Result.Coverage) {
 		a.MissingConditions = append(a.MissingConditions, "current_positive_content_scope_required")
 	}
+	a = catalogAssessmentResult(a)
 	a.FactDigest = catalogAssessmentDigest(a)
 	e = tx.QueryRow(ctx, `INSERT INTO plume.catalog_classification_assessments(workspace_id,source_id,source_revision,run_id,asset_id,classification_revision,fact_digest,assessment) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, ws, source.ID, source.Revision, runID, assetID, item.Revision, a.FactDigest, a).Scan(&a.ID)
 	if e != nil {
@@ -126,7 +145,7 @@ func ensureCatalogAssessmentCheck(ctx context.Context, tx pgx.Tx, ws, actor int6
 		check = Check{}
 	}
 	if check.ID == 0 {
-		e = tx.QueryRow(ctx, `INSERT INTO plume.checks(workspace_id,asset_id,requirement_code,owner_team,note,created_by) SELECT $1,id,'G02',COALESCE(NULLIF(left(owner_team,80),''),'自动采集'),'由多源目录采集创建。核对采用标准、客户规则、正向统计与人工分类；法定级别和完整影响条件独立取证。',$3 FROM plume.assets WHERE workspace_id=$1 AND id=$2 RETURNING id,status`, ws, a.AssetID, actor).Scan(&check.ID, &check.Status)
+		e = tx.QueryRow(ctx, `INSERT INTO plume.checks(workspace_id,asset_id,requirement_code,owner_team,note,created_by) SELECT $1,id,'G02','自动采集',$4,$3 FROM plume.assets WHERE workspace_id=$1 AND id=$2 RETURNING id,status`, ws, a.AssetID, actor, catalogCheckNote).Scan(&check.ID, &check.Status)
 		if e != nil {
 			return e
 		}
@@ -171,7 +190,7 @@ func ensureCatalogAssessmentCheck(ctx context.Context, tx pgx.Tx, ws, actor int6
 	if a.Evaluation != nil {
 		code = a.Evaluation.Standard.Code
 	}
-	summary := fmt.Sprintf("%s/%s.%s.%s；采用%s，分类修订%d，当前比对%s，规则%d项、字段%d项。候选和有界统计不表示法定级别或实际人数；人工确认及缺条件见不可变目录评估#%d。", a.System, a.Database, a.Schema, a.Table, code, a.ClassificationRevision, a.Comparison, len(a.AppliedRules), len(a.Fields), a.ID)
+	summary := fmt.Sprintf("资产 #%d，采用%s，分类修订%d，当前比对%s，规则%d项、字段%d项。候选和有界统计不表示法定级别或实际人数；人工确认及缺条件见不可变目录评估#%d。", a.AssetID, code, a.ClassificationRevision, a.Comparison, len(a.AppliedRules), len(a.Fields), a.ID)
 	if len([]rune(summary)) > 580 {
 		summary = string([]rune(summary)[:580])
 	}
@@ -216,7 +235,7 @@ func catalogClassificationCheckAllowed(ctx context.Context, tx pgx.Tx, check Che
 	var current CatalogClassificationAssessment
 	var currentID int64
 	var fresh bool
-	e = tx.QueryRow(ctx, `SELECT a.assessment,a.id,dr.status='success' AND dr.mode='collect' AND dr.observed_at>now()-make_interval(mins=>greatest(ds.interval_minutes*3,60)) AND ce.run_id=a.run_id FROM plume.catalog_classification_assessments a JOIN plume.discovery_sources ds ON ds.id=a.source_id JOIN plume.discovery_runs dr ON dr.id=a.run_id JOIN plume.catalog_entries ce ON ce.asset_id=a.asset_id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.source_id=$2 AND a.asset_id=$3 AND a.run_id=$4 AND a.source_revision=$5`, ws, sourceID, assetID, runID, sourceRevision).Scan(&current, &currentID, &fresh)
+	e = tx.QueryRow(ctx, `SELECT a.assessment,a.id,`+discoveryRunCurrent+` AND ce.run_id=a.run_id FROM plume.catalog_classification_assessments a JOIN plume.discovery_sources ds ON ds.id=a.source_id JOIN plume.discovery_runs dr ON dr.id=a.run_id JOIN plume.catalog_entries ce ON ce.asset_id=a.asset_id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.source_id=$2 AND a.asset_id=$3 AND a.run_id=$4 AND a.source_revision=$5`, ws, sourceID, assetID, runID, sourceRevision).Scan(&current, &currentID, &fresh)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return true, false, nil
 	}
@@ -241,7 +260,7 @@ func catalogClassificationCheckAllowed(ctx context.Context, tx pgx.Tx, check Che
 	if e != nil {
 		return true, false, e
 	}
-	if discoveryDigest(rules) != discoveryDigest(current.AppliedRules) {
+	if !current.matchesRules(rules) {
 		return true, false, nil
 	}
 	if !retest {

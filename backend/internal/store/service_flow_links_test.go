@@ -129,9 +129,11 @@ func TestServiceFlowLinksRequireTwoAuthorizedSpanChains(t *testing.T) {
 	send(btoken, "receiver-duplicate", b)
 	count(DataFlowFilter{}, 1)
 	filtered := count(DataFlowFilter{Service: "Service A"}, 1)
+	var key flowResultKey
+	must(pool.QueryRow(ctx, `SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1`, ws.ID).Scan(&key))
 	hasReceiver, hasReceiverDB := false, false
 	for _, node := range filtered.Nodes {
-		hasReceiver = hasReceiver || node.Kind == "api" && node.Service == "Service B"
+		hasReceiver = hasReceiver || node.Kind == "api" && node.Service == key.service("Service B")
 	}
 	for _, edge := range filtered.Edges {
 		hasReceiverDB = hasReceiverDB || edge.Relation == "database_type"

@@ -33,11 +33,11 @@ func TestActualCryptoTransformBoundToSourceAuditAndValueInvestigation(t *testing
 	must(e)
 	gcm, e := cipher.NewGCMWithRandomNonce(block)
 	must(e)
-	recorder := cryptoevidence.Recorder{KeyHex: strings.Repeat("71", 32), KeyID: "local-transform-key", Scope: f.ws.Slug}
+	recorder := cryptoevidence.Recorder{TracePrivacyKey: []byte(strings.Repeat("k", 32)), KeyHex: strings.Repeat("71", 32), KeyID: "local-transform-key", Scope: f.ws.Slug}
 	plain := []byte("actual.synthetic@example.invalid")
 	encrypted, enc, e := recorder.Transform(strings.Repeat("a", 32), strings.Repeat("b", 16), "encrypt", "AES-256-GCM", plain, func(input []byte) ([]byte, error) { return gcm.Seal(nil, nil, input, nil), nil })
 	must(e)
-	_, dec, e := recorder.Transform(enc.TraceRef, enc.SpanRef, "decrypt", "AES-256-GCM", encrypted, func(input []byte) ([]byte, error) { return gcm.Open(nil, nil, input, nil) })
+	_, dec, e := recorder.Transform(strings.Repeat("a", 32), strings.Repeat("b", 16), "decrypt", "AES-256-GCM", encrypted, func(input []byte) ([]byte, error) { return gcm.Open(nil, nil, input, nil) })
 	must(e)
 	_, e = f.repo.RecordCryptoTransforms(ctx, tokenHash, CryptoTransformInput{Kind: "gateway", Records: []cryptoevidence.Record{enc}})
 	if e != ErrEvidenceRequired {
@@ -60,7 +60,7 @@ func TestActualCryptoTransformBoundToSourceAuditAndValueInvestigation(t *testing
 	_, e = f.repo.RecordCryptoTransforms(ctx, tokenHash, CryptoTransformInput{Kind: "gateway", Records: []cryptoevidence.Record{enc, dec}})
 	must(e)
 	changed := enc
-	changed.Algorithm = "Different-declaration"
+	changed.Algorithm = "AES-128-GCM"
 	_, e = f.repo.RecordCryptoTransforms(ctx, tokenHash, CryptoTransformInput{Kind: "gateway", Records: []cryptoevidence.Record{changed}})
 	if e != ErrConflict {
 		t.Fatal("immutable transform replay changed")
@@ -81,6 +81,24 @@ func TestActualCryptoTransformBoundToSourceAuditAndValueInvestigation(t *testing
 	must(e)
 	if len(none) != 0 {
 		t.Fatal("crypto evidence crossed workspace")
+	}
+	// Historical source evidence remains searchable through its runtime audit ID
+	// without re-exporting an original trace, span, or arbitrary algorithm label.
+	_, e = f.pool.Exec(ctx, `UPDATE plume.crypto_transform_evidence SET evidence=(evidence - 'referenceVersion') || jsonb_build_object('traceRef',$2::text,'spanRef',$3::text,'algorithm','synthetic-private-algorithm') WHERE source_id=$1 AND event_id=$4`, source.ID, strings.Repeat("f", 32), strings.Repeat("f", 16), enc.EventID)
+	must(e)
+	legacy, e := f.repo.SearchCryptoTransformRelations(ctx, f.ws.ID, f.user.ID, query)
+	must(e)
+	seen := false
+	for _, v := range legacy {
+		if v.EventID == enc.EventID {
+			seen = true
+			if v.TraceRef != "" || v.SpanRef != "" || v.Algorithm != "other" || v.Record == "" {
+				t.Fatal("legacy projection exposed original metadata or lost audit linkage")
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("legacy evidence went missing")
 	}
 	must(f.repo.RevokeRuntimeSource(ctx, f.ws.ID, f.user.ID, source.ID))
 	historical, e := f.repo.SearchCryptoTransformRelations(ctx, f.ws.ID, f.user.ID, query)

@@ -54,6 +54,8 @@ type OperationsReportInput struct {
 	Scope RuntimeEvidenceScope `json:"scope"`
 }
 type OperationsInvestigationReport struct {
+	ArchiveDigest     string                  `json:"archiveDigest,omitempty"`
+	ResultVersion     int                     `json:"resultVersion,omitempty"`
 	Analysis          []ScenarioCheckFinding  `json:"analysis"`
 	ScheduleID        *int64                  `json:"scheduleId,omitempty"`
 	Period            string                  `json:"period,omitempty"`
@@ -82,6 +84,9 @@ type OperationsReportScheduleInput struct {
 	Revision int64                `json:"revision"`
 }
 type OperationsReportSchedule struct {
+	WorkerRecovery
+	resultSelectors bool
+	RestrictedScope bool `json:"restrictedScope,omitempty"`
 	OperationsReportScheduleInput
 	ID           int64     `json:"id"`
 	NextRunAt    time.Time `json:"nextRunAt"`

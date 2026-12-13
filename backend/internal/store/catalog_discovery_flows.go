@@ -7,6 +7,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationstandards"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
+	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 )
 
 func canonicalCatalogSystem(system string) string {
@@ -29,8 +33,22 @@ func catalogFlowTargetKey(system, source, database, schema, table string) string
 	}
 	return flowID(canonical, source, database, schema, table)
 }
+func eventCatalogTargetKey(t runtimesecurity.DatabaseTarget) string {
+	if t.CatalogSourceID > 0 {
+		return flowID("catalog", canonicalCatalogSystem(t.System), fmt.Sprint(t.CatalogSourceID), fmt.Sprint(t.CatalogRevision), t.Table)
+	}
+	return catalogFlowTargetKey(t.System, t.Source, t.Database, t.Schema, t.Table)
+}
+
 func addCatalogFlowNodes(ctx context.Context, tx pgx.Tx, ws int64, b *flowBuilder) error {
 	targets, e := readCatalogFlowTargets(ctx, tx, ws)
+	if e != nil {
+		return e
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	rules, e := loadCatalogRules(ctx, tx, ws)
 	if e != nil {
 		return e
 	}
@@ -42,20 +60,17 @@ func addCatalogFlowNodes(ctx context.Context, tx pgx.Tx, ws int64, b *flowBuilde
 		if e != nil {
 			return e
 		}
-		var metadata struct {
-			Warnings          []string `json:"warnings"`
-			PermissionsStatus string   `json:"permissionsStatus"`
-			Classification    any      `json:"classification"`
-		}
-		if e = json.Unmarshal(meta, &metadata); e != nil {
-			return e
-		}
-		warnings := flowCategories(metadata.Warnings, []string{"bounded_source_scope", "classification_candidates_not_statutory_determination"})
-		if metadata.PermissionsStatus == "unknown" {
+		metadata := rules.observed(meta)
+		tableWarnings, _ := metadata["warnings"].([]string)
+		warnings := flowCategories(tableWarnings, []string{"bounded_source_scope", "classification_candidates_not_statutory_determination"})
+		if metadata["permissionsStatus"] == "unknown" {
 			warnings = flowCategories(warnings, []string{"source_permissions_unknown"})
 		}
+		var reference classificationstandards.Reference
+		_ = json.Unmarshal(standard, &reference)
+		safeStandard, _ := classificationstandards.Select(reference.ID, reference.LevelCode, reference.RuleID, reference.StatutoryCategory)
 		evidence := DataFlowEvidence{Kind: "catalog_discovery", Source: target.Source, SourceID: target.SourceID, Record: fmt.Sprint(target.RunID), ObservedAt: target.ObservedAt, Warnings: warnings}
-		evidence.Details = map[string]any{"system": target.System, "database": target.Database, "schema": target.Schema, "table": target.Table, "classificationStandard": json.RawMessage(standard), "evaluation": metadata.Classification}
+		evidence.Details = map[string]any{"system": target.System, "database": target.Database, "schema": target.Schema, "table": target.Table, "classificationStandard": safeStandard, "evaluation": metadata["classification"]}
 		fields, fe := tx.Query(ctx, `SELECT ce.field_name,ce.metadata FROM plume.catalog_entries ce WHERE ce.workspace_id=$1 AND ce.source_id=$2 AND ce.run_id=$3 AND ce.parent_ref=$4 AND ce.kind='field' ORDER BY ce.field_name LIMIT 21`, ws, target.SourceID, target.RunID, catalogRef(target.System, target.Database, target.Schema, target.Table))
 		if fe != nil {
 			return fe
@@ -68,13 +83,9 @@ func addCatalogFlowNodes(ctx context.Context, tx pgx.Tx, ws int64, b *flowBuilde
 				fields.Close()
 				return fe
 			}
-			var data map[string]any
-			if fe = json.Unmarshal(raw, &data); fe != nil {
-				fields.Close()
-				return fe
-			}
+			data := rules.observed(raw)
 			sensitivity, _ := data["sensitivityCandidate"].(string)
-			hits, _ := data["ruleHits"].([]any)
+			hits, _ := data["ruleHits"].([]collector.DiscoveryHit)
 			if sensitivity != "" || len(hits) > 0 {
 				if len(hits) > 20 {
 					data["ruleHits"] = hits[:20]
@@ -97,13 +108,23 @@ func addCatalogFlowNodes(ctx context.Context, tx pgx.Tx, ws int64, b *flowBuilde
 		if revision == 0 {
 			statutory = ""
 		}
-		b.node(DataFlowNode{ID: id, Kind: "table", Label: target.Database + "." + target.Schema + "." + target.Table, AssetID: target.AssetID, Category: category, BusinessLevel: business, StatutoryCategory: statutory, Categories: target.Categories, Evidence: []DataFlowEvidence{evidence}, Target: &DataFlowTableTarget{System: canonicalCatalogSystem(target.System), Source: target.Source, Database: target.Database, Schema: target.Schema, Table: target.Table}})
+		linkKey := ""
+		catalogRef, _ := metadata["catalogRef"].(string)
+		if collector.ValidCatalogAlias("table", catalogRef) {
+			linkKey = eventCatalogTargetKey(runtimesecurity.DatabaseTarget{System: target.System, CatalogSourceID: target.SourceID, CatalogRevision: target.Revision, Table: catalogRef})
+		}
+		b.node(DataFlowNode{ID: id, Kind: "table", Label: target.Database + "." + target.Schema + "." + target.Table, AssetID: target.AssetID, Category: category, BusinessLevel: business, StatutoryCategory: statutory, Categories: target.Categories, Evidence: []DataFlowEvidence{evidence}, Target: &DataFlowTableTarget{CatalogKey: linkKey, System: canonicalCatalogSystem(target.System), Source: target.Source, Database: target.Database, Schema: target.Schema, Table: target.Table}})
 		key := catalogFlowTargetKey(target.System, target.Source, target.Database, target.Schema, target.Table)
-		if old := b.targets[key]; old != "" && old != id {
-			b.targets[key] = "ambiguous"
-			b.graph.Warnings = flowCategories(b.graph.Warnings, []string{"ambiguous_database_target"})
-		} else if old == "" {
-			b.targets[key] = id
+		for _, key := range []string{key, linkKey} {
+			if key == "" {
+				continue
+			}
+			if old := b.targets[key]; old != "" && old != id {
+				b.targets[key] = "ambiguous"
+				b.graph.Warnings = flowCategories(b.graph.Warnings, []string{"ambiguous_database_target"})
+			} else if old == "" {
+				b.targets[key] = id
+			}
 		}
 	}
 	return nil

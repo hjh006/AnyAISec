@@ -97,10 +97,12 @@ func TestRuntimeScopedEvidenceSceneReportsAndSchedules(t *testing.T) {
 	scope := RuntimeEvidenceScope{SourceID: source.ID, Service: "scope-app", From: now.Add(-2 * time.Minute), To: now.Add(time.Microsecond)}
 	run, e := f.repo.CreateScenarioCheckRun(ctx, f.ws.ID, f.user.ID, ScenarioCheckRunInput{Scenario: "personal", Scope: &scope})
 	must(e)
+	var resultKey flowResultKey
+	must(f.pool.QueryRow(ctx, "SELECT data_flow_result_key FROM plume.workspaces WHERE id=$1", f.ws.ID).Scan(&resultKey))
 	find := func(route, rule string) ScenarioCheckFinding {
 		t.Helper()
 		for _, v := range run.Findings {
-			if strings.HasPrefix(v.RuleVersion, rule+"/") && strings.Contains(v.Observed, route+"；") {
+			if v.ID == scenarioFindingRef(resultKey, "runtime_"+flowID(fmt.Sprint(source.ID), "POST", runtimesecurity.RouteKey(route), rule, map[string]string{"over_collection": "privacy", "credential_cleartext_transport": "transport", "missing_auth": ""}[rule], "")) {
 				return v
 			}
 		}
@@ -165,7 +167,12 @@ func TestRuntimeScopedEvidenceSceneReportsAndSchedules(t *testing.T) {
 		b, _ := json.Marshal(reloaded)
 		t.Fatalf("report digest mismatch\n%s\n%s", a, b)
 	}
-	list, e := f.repo.ListOperationsReports(ctx, f.ws.ID, f.user.ID, scoped)
+	byIP, e := f.repo.ListOperationsReports(ctx, f.ws.ID, f.user.ID, scoped)
+	must(e)
+	if len(byIP) != 0 {
+		t.Fatal("frozen report indexed a client IP")
+	}
+	list, e := f.repo.ListOperationsReports(ctx, f.ws.ID, f.user.ID, scope)
 	must(e)
 	if len(list) != 1 || list[0].Window.Items != nil || list[0].Analysis != nil {
 		t.Fatal("report metadata list")
@@ -201,25 +208,22 @@ func TestRuntimeScopedEvidenceSceneReportsAndSchedules(t *testing.T) {
 	}
 	narrowScope := scope
 	narrowScope.ValueFingerprint = &token
-	narrowRun, e := f.repo.CreateScenarioCheckRun(ctx, f.ws.ID, f.user.ID, ScenarioCheckRunInput{Scenario: "personal", Scope: &narrowScope})
-	must(e)
-	for _, item := range narrowRun.Findings {
-		if item.Remediation.Executable {
-			t.Fatal("value-token subset widened into whole API repair")
-		}
+	_, e = f.repo.CreateScenarioCheckRun(ctx, f.ws.ID, f.user.ID, ScenarioCheckRunInput{Scenario: "personal", Scope: &narrowScope})
+	if !errors.Is(e, ErrInvalid) {
+		t.Fatal("accepted persistent value selector", e)
 	}
 	narrowPolicy := policy
 	narrowPolicy.ID = 0
 	narrowPolicy.Revision = 0
 	narrowPolicy.ScopeKey = "privacy-ip"
 	narrowPolicy.ClientIP = "192.0.2.11"
-	_, e = f.repo.SaveRuntimeDetectionPolicy(ctx, f.ws.ID, f.user.ID, narrowPolicy)
+	narrowPolicy, e = f.repo.SaveRuntimeDetectionPolicy(ctx, f.ws.ID, f.user.ID, narrowPolicy)
 	must(e)
-	narrowRun, e = f.repo.CreateScenarioCheckRun(ctx, f.ws.ID, f.user.ID, ScenarioCheckRunInput{Scenario: "personal", Scope: &scope})
+	narrowRun, e := f.repo.CreateScenarioCheckRun(ctx, f.ws.ID, f.user.ID, ScenarioCheckRunInput{Scenario: "personal", Scope: &scope})
 	must(e)
 	seenSubset := false
 	for _, item := range narrowRun.Findings {
-		if strings.HasPrefix(item.RuleVersion, "over_collection/privacy-ip/") {
+		if item.RuleVersion == fmt.Sprintf("over_collection/v%d/id%d", narrowPolicy.Revision, narrowPolicy.ID) {
 			seenSubset = true
 			if item.Remediation.Executable {
 				t.Fatal("policy IP subset widened into whole API repair")

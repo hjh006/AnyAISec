@@ -47,7 +47,7 @@ func newHTTPDocumentSource(endpoint, token, workspace string, allowLoopback bool
 	if !validTarget(endpoint, allowLoopback) || len(token) < 32 || len(token) > 512 || strings.ContainsAny(token, "\r\n") {
 		return nil, errors.New("invalid fixed document source or credential")
 	}
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: nil, DisableCompression: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ResponseHeaderTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16384}}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{DialContext: dialCustomerNetwork, Proxy: nil, DisableCompression: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ResponseHeaderTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16384}}
 	return func(ctx context.Context, identity Identity, ids []string) (map[string]LocalDocument, error) {
 		bad := errors.New("document source authorization, content or receipt invalid")
 		if !validID(identity.ApplicationID) || !validID(identity.PrincipalID) || !list(ids, 64, validID) || len(ids) == 0 {

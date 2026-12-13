@@ -18,6 +18,7 @@ type ArtifactProvenancePolicy struct {
 	Statements         []ArtifactStatement `json:"statements"`
 	SkillApplications  map[string][]string `json:"skillApplications,omitempty"`
 	RequiredMCPToolIDs []string            `json:"requiredMcpToolIds,omitempty"`
+	ModelScan          *ModelScanPolicy    `json:"modelScan,omitempty"`
 }
 
 type ArtifactPublisher struct {
@@ -44,15 +45,17 @@ type SignedSkillPackage struct {
 }
 
 type ArtifactProvenance struct {
-	Kind           string   `json:"kind"`
-	AssetID        string   `json:"assetId"`
-	PublisherID    string   `json:"publisherId"`
-	Version        string   `json:"version"`
-	SourceRef      string   `json:"sourceRef"`
-	ExpectedDigest string   `json:"expectedDigest"`
-	Signature      string   `json:"signature"`
-	CatalogMatch   string   `json:"catalogMatch"`
-	ApplicationIDs []string `json:"applicationIds"`
+	Kind               string     `json:"kind"`
+	AssetID            string     `json:"assetId"`
+	PublisherID        string     `json:"publisherId"`
+	Version            string     `json:"version"`
+	SourceRef          string     `json:"sourceRef"`
+	ExpectedDigest     string     `json:"expectedDigest"`
+	Signature          string     `json:"signature"`
+	CatalogMatch       string     `json:"catalogMatch"`
+	ApplicationIDs     []string   `json:"applicationIds"`
+	SkillPackageStatus string     `json:"skillPackageStatus,omitempty"`
+	SkillExpiresAt     *time.Time `json:"skillExpiresAt,omitempty"`
 }
 
 func artifactSkillID(id string) bool {
@@ -63,9 +66,22 @@ func artifactSkillID(id string) bool {
 }
 
 func validArtifactText(value string, limit int) bool {
-	return value != "" && bounded(value, limit) && !strings.ContainsFunc(value, func(r rune) bool {
+	return bounded(value, limit) && strings.TrimSpace(value) != "" && !strings.ContainsFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	})
+}
+
+// A partial decode can contain a complete signature followed by invalid data.
+// Apply the same canonical encoding to inventory checks and catalog validation.
+func artifactSignature(encoded string) []byte {
+	if len(encoded) != ed25519.SignatureSize*2 || encoded != strings.ToLower(encoded) {
+		return nil
+	}
+	raw, err := hex.DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func artifactPublicKey(encoded string) ed25519.PublicKey {
@@ -101,15 +117,15 @@ func validArtifactProvenance(policy *ArtifactProvenancePolicy, apps, models, too
 			return false
 		}
 	}
+	if !validModelScanPolicy(policy.ModelScan, models, policy.Publishers) {
+		return false
+	}
 	seen := map[string]bool{}
 	for _, statement := range policy.Statements {
 		ref := statement.Kind + "/" + statement.AssetID
 		if seen[ref] || !keys[statement.PublisherID] || !digest.MatchString(statement.Digest) ||
 			!validArtifactText(statement.Version, 80) || !validArtifactText(statement.SourceRef, 240) ||
-			len(statement.Signature) != ed25519.SignatureSize*2 || statement.Signature != strings.ToLower(statement.Signature) {
-			return false
-		}
-		if _, err := hex.DecodeString(statement.Signature); err != nil {
+			artifactSignature(statement.Signature) == nil {
 			return false
 		}
 		if statement.MCPDefinitionsDigest != "" && (statement.Kind != "tool" || !digest.MatchString(statement.MCPDefinitionsDigest)) {
@@ -161,8 +177,8 @@ func ArtifactSignatureMessage(statement ArtifactStatement) []byte {
 }
 
 func verifyArtifactStatement(key ed25519.PublicKey, s ArtifactStatement) bool {
-	signature, _ := hex.DecodeString(s.Signature)
-	return key != nil && ed25519.Verify(key, ArtifactSignatureMessage(s), signature)
+	signature := artifactSignature(s.Signature)
+	return key != nil && signature != nil && ed25519.Verify(key, ArtifactSignatureMessage(s), signature)
 }
 
 // MCPDefinitionsDigest binds every defined action to its canonical provider
@@ -227,6 +243,8 @@ func ArtifactProvenanceResults(config Config) []ArtifactProvenance {
 	for _, tool := range config.Tools {
 		toolPins[tool.ID] = pin{tool.IntegrityDigest, tool.Version, tool.SourceRef, MCPDefinitionsDigest(tool)}
 	}
+	now := time.Now().UTC()
+	var trustedSkills map[string]string
 	for _, statement := range policy.Statements {
 		result := ArtifactProvenance{
 			Kind: statement.Kind, AssetID: statement.AssetID, PublisherID: statement.PublisherID, Version: statement.Version,
@@ -240,6 +258,26 @@ func ArtifactProvenanceResults(config Config) []ArtifactProvenance {
 		if statement.Kind == "skill" {
 			result.CatalogMatch = "endpoint_observation_required"
 			result.ApplicationIDs = append(result.ApplicationIDs, policy.SkillApplications[statement.AssetID]...)
+			// Cryptographic validity survives expiry. Report live catalog trust
+			// separately from the endpoint's observation of deployed bytes.
+			if pack := statement.SkillPackage; pack != nil {
+				if trustedSkills == nil {
+					trustedSkills = SkillBaselineStatementRefs(config, now)
+				}
+				result.SkillPackageStatus = "signature_invalid"
+				if result.Signature == "verified" {
+					expires := pack.ExpiresAt.UTC()
+					result.SkillExpiresAt = &expires
+					switch {
+					case !now.Before(expires):
+						result.SkillPackageStatus = "expired"
+					case trustedSkills[statement.AssetID] == "":
+						result.SkillPackageStatus = "not_trusted"
+					default:
+						result.SkillPackageStatus = "catalog_trusted"
+					}
+				}
+			}
 		} else {
 			p := modelPins[statement.AssetID]
 			if statement.Kind == "tool" {

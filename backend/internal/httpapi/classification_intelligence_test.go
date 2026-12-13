@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
-	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
@@ -71,7 +70,7 @@ func TestClassificationKnowledgeAndLocalTrainingHTTP(t *testing.T) {
 		return token
 	}
 	own, read, other := cookie(owner.ID), cookie(reader.ID), cookie(foreign.ID)
-	asset, e := repo.CreateAsset(ctx, ws.ID, "customer_email personal address", "Synthetic CRM", "Security")
+	asset, e := repo.CreateAsset(ctx, ws.ID, "客户 数据 分类分级 安全", "Synthetic CRM", "Security")
 	must(e)
 	var revision int64
 	must(pool.QueryRow(ctx, "SELECT classification_revision FROM plume.assets WHERE id=$1", asset.ID).Scan(&revision))
@@ -79,7 +78,7 @@ func TestClassificationKnowledgeAndLocalTrainingHTTP(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls.Add(1)
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-		if !strings.Contains(string(raw), "references") || !strings.Contains(string(raw), "Synthetic contact policy") {
+		if !strings.Contains(string(raw), "references") || !strings.Contains(string(raw), "gbt-43697-2024") || strings.Contains(string(raw), "企业原文标记") {
 			t.Error("actual augmented request lost its selected reference")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -112,10 +111,14 @@ func TestClassificationKnowledgeAndLocalTrainingHTTP(t *testing.T) {
 		return w
 	}
 	call("GET", base+"/knowledge", nil, "", 401)
-	docInput := store.ClassificationKnowledgeInput{Name: "Synthetic contact policy", SourceURL: "https://standards.example.test/contact", Content: "customer email personal address metadata requires human confirmation. This synthetic policy is not a statutory category.", Enabled: true, AllowAI: false}
-	call("POST", base+"/knowledge", docInput, read, 403)
+	docInput := store.ClassificationKnowledgeSelectionInput{StandardID: "gbt-43697-2024", Enabled: true}
+	rawBody := map[string]string{"content": "企业原文标记"}
+	call("POST", base+"/knowledge", rawBody, read, 403)
+	call("POST", base+"/knowledge", rawBody, own, 410)
+	call("POST", base+"/knowledge/references", rawBody, own, 400)
+	call("POST", base+"/knowledge/references", docInput, read, 403)
 	var doc store.ClassificationKnowledge
-	must(json.Unmarshal(call("POST", base+"/knowledge", docInput, own, 201).Body.Bytes(), &doc))
+	must(json.Unmarshal(call("POST", base+"/knowledge/references", docInput, own, 201).Body.Bytes(), &doc))
 	scope := map[string]any{"assetId": asset.ID, "revision": revision}
 	var preview struct {
 		References []store.ClassificationKnowledgeReference `json:"references"`
@@ -136,7 +139,7 @@ func TestClassificationKnowledgeAndLocalTrainingHTTP(t *testing.T) {
 	docInput.Revision = doc.Revision
 	docInput.AllowAI = true
 	var allowed store.ClassificationKnowledge
-	must(json.Unmarshal(call("PUT", base+"/knowledge/"+fmt.Sprint(doc.ID), docInput, own, 200).Body.Bytes(), &allowed))
+	must(json.Unmarshal(call("PUT", base+"/knowledge/references/"+fmt.Sprint(doc.ID), docInput, own, 200).Body.Bytes(), &allowed))
 	call("POST", base+"/knowledge/suggest", request(doc, true), own, 409)
 	if upstreamCalls.Load() != 0 {
 		t.Fatal("unapproved or obsolete reference reached the model")
@@ -147,39 +150,21 @@ func TestClassificationKnowledgeAndLocalTrainingHTTP(t *testing.T) {
 		t.Fatal("augmented suggestion not frozen")
 	}
 	docInput.Revision = allowed.Revision
-	docInput.Content = "replacement text"
 	docInput.Enabled = false
-	call("PUT", base+"/knowledge/"+fmt.Sprint(doc.ID), docInput, own, 200)
+	call("PUT", base+"/knowledge/references/"+fmt.Sprint(doc.ID), docInput, own, 200)
 	var history struct {
 		Items []store.ClassificationAISuggestion
 	}
 	must(json.Unmarshal(call("GET", base+"/ai/suggestions?assetId="+fmt.Sprint(asset.ID), nil, own, 200).Body.Bytes(), &history))
-	if len(history.Items) != 1 || history.Items[0].KnowledgeContext[0].Excerpt != suggestion.KnowledgeContext[0].Excerpt {
-		t.Fatal("knowledge edit rewrote old suggestion")
+	if len(history.Items) != 1 || len(history.Items[0].KnowledgeContext) != 1 || history.Items[0].KnowledgeContext[0].ID != doc.ID || history.Items[0].KnowledgeContext[0].Excerpt != "" {
+		t.Fatal("private history context was not limited to a versioned reference")
 	}
-	examples := []classificationml.Example{
-		{Text: "invoice order amount product catalog", Category: "business", Split: "train"}, {Text: "product stock inventory quantity", Category: "business", Split: "train"}, {Text: "invoice billing order revenue", Category: "business", Split: "train"},
-		{Text: "customer email contact personal", Category: "personal", Split: "train"}, {Text: "email phone person name", Category: "personal", Split: "train"}, {Text: "customer phone address personal", Category: "personal", Split: "train"},
-		{Text: "customer email personal address", Category: "personal", Split: "evaluation"}, {Text: "product invoice stock order", Category: "business", Split: "evaluation"},
+	call("POST", base+"/training/models", rawBody, read, 403)
+	call("POST", base+"/training/models", rawBody, own, 410)
+	call("GET", base+"/training/models/1", nil, other, 404)
+	var retained int
+	must(pool.QueryRow(ctx, "SELECT count(*) FROM plume.classification_training_models WHERE workspace_id=$1", ws.ID).Scan(&retained))
+	if retained != 0 {
+		t.Fatal("raw upload created training state")
 	}
-	training := store.ClassificationTrainingInput{Name: "Synthetic metadata model", MinScore: 0.65, Examples: examples}
-	call("POST", base+"/training/models", training, read, 403)
-	var model store.ClassificationTrainingModel
-	must(json.Unmarshal(call("POST", base+"/training/models", training, own, 201).Body.Bytes(), &model))
-	if model.TrainCount != 6 || model.Evaluation.Count != 2 || model.Evaluation.Accuracy != 1 || len(model.ModelDigest) != 64 {
-		t.Fatal("training/holdout result missing")
-	}
-	call("GET", base+"/training/models/"+fmt.Sprint(model.ID), nil, other, 404)
-	var prediction store.ClassificationTrainingPrediction
-	must(json.Unmarshal(call("POST", base+"/training/models/"+fmt.Sprint(model.ID)+"/predict", scope, own, 201).Body.Bytes(), &prediction))
-	if prediction.Category != "personal" || prediction.AssetRevision != revision || len(prediction.MatchedTokens) == 0 {
-		t.Fatal("real asset model prediction missing")
-	}
-	var unchanged int64
-	must(pool.QueryRow(ctx, "SELECT classification_revision FROM plume.assets WHERE id=$1", asset.ID).Scan(&unchanged))
-	if unchanged != revision {
-		t.Fatal("model overwrote classification")
-	}
-	training.Examples[6].Text = training.Examples[0].Text
-	call("POST", base+"/training/models", training, own, 400)
 }

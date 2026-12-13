@@ -83,19 +83,20 @@ type EvidenceInput struct {
 }
 
 type Evidence struct {
-	Catalog         *CatalogClassificationAssessment `json:"catalog,omitempty"`
-	ID              int64                            `json:"id"`
-	Kind            string                           `json:"kind"`
-	SourceSystem    string                           `json:"sourceSystem"`
-	SourceRecord    string                           `json:"sourceRecord"`
-	Summary         string                           `json:"summary"`
-	ObservedAt      time.Time                        `json:"observedAt"`
-	CreatedAt       time.Time                        `json:"createdAt"`
-	RecordedBy      string                           `json:"recordedBy"`
-	AutomationJobID *int64                           `json:"automationJobId,omitempty"`
-	AutomationRunID string                           `json:"automationRunId,omitempty"`
-	Feishu          *FeishuObservation               `json:"feishu,omitempty"`
-	Postgres        *PostgresObservation             `json:"postgres,omitempty"`
+	automationRunKey int64
+	Catalog          *CatalogClassificationAssessment `json:"catalog,omitempty"`
+	ID               int64                            `json:"id"`
+	Kind             string                           `json:"kind"`
+	SourceSystem     string                           `json:"sourceSystem"`
+	SourceRecord     string                           `json:"sourceRecord"`
+	Summary          string                           `json:"summary"`
+	ObservedAt       time.Time                        `json:"observedAt"`
+	CreatedAt        time.Time                        `json:"createdAt"`
+	RecordedBy       string                           `json:"recordedBy"`
+	AutomationJobID  *int64                           `json:"automationJobId,omitempty"`
+	AutomationRunID  string                           `json:"automationRunId,omitempty"`
+	Feishu           *FeishuObservation               `json:"feishu,omitempty"`
+	Postgres         *PostgresObservation             `json:"postgres,omitempty"`
 }
 
 type FeishuObservation struct {
@@ -114,8 +115,8 @@ type CheckEvent struct {
 }
 
 const checkSelect = `
-	SELECT c.id, c.asset_id, a.name, a.system,
-	       COALESCE(p.id, 0), COALESCE(p.name, ''), COALESCE(p.kind, ''),
+	SELECT c.id, c.asset_id, ` + eventAssetNameSQL + `, a.system,
+	       COALESCE(p.id, 0), COALESCE('处理活动 #' || p.id::text, ''), COALESCE(p.kind, ''),
 	       r.code, r.title, r.citation, r.source_url, r.summary,
 	       c.owner_team, c.note, c.status, c.created_at, c.updated_at,
 	       COALESCE(c.feishu_target_digest, ''), c.created_by, c.submitted_by, c.django_id,
@@ -149,6 +150,7 @@ func scanCheck(row pgx.Row) (Check, error) {
 	if template.RevisionID != 0 {
 		c.Template = &template
 	}
+	c.Note = OperationsCheckNoteLabel(c.Note)
 	return c, storeError(err)
 }
 
@@ -262,7 +264,7 @@ func (s *Store) CreateCheck(ctx context.Context, workspaceID, actorID int64, inp
 			INSERT INTO plume.checks (workspace_id, asset_id, requirement_code, owner_team, note, created_by,
 				feishu_target_digest, activity_id, template_revision_id, template_item_key)
 			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, NULLIF($10, '')) RETURNING id`,
-			workspaceID, input.AssetID, input.RequirementCode, input.OwnerTeam, input.Note, actorID,
+			workspaceID, input.AssetID, input.RequirementCode, checkOwnerResult(input.OwnerTeam), manualCheckNote, actorID,
 			input.FeishuTargetDigest, input.ActivityID, input.TemplateRevisionID, input.TemplateItemKey,
 		).Scan(&id); err != nil {
 			return storeError(err)
@@ -293,7 +295,7 @@ func evidenceOpen(check Check) bool { return check.Status == "draft" || check.St
 func recordCheckEvent(ctx context.Context, tx pgx.Tx, checkID, actorID int64, action, note string) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO plume.check_events (check_id, actor_id, action, note) VALUES ($1, $2, $3, $4)
-	`, checkID, actorID, action, note)
+	`, checkID, actorID, action, checkEventNote(action, note))
 	return err
 }
 

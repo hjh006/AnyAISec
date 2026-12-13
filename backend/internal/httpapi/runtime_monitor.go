@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -16,29 +17,31 @@ func (s *server) runtimeMonitorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+workspace+"/audit/runtime/export", s.workspace(false, s.runtimeAudit(true)))
 }
 
-func runtimeWindowQuery(r *http.Request, defaultHours int) (int, int64, error) {
-	query := r.URL.Query()
+func runtimeWindowQuery(r *http.Request, defaultHours int, filters ...string) (int, int64, url.Values, error) {
+	query, err := exactQuery(r, append(filters, "hours", "sourceId")...)
+	if err != nil {
+		return 0, 0, nil, err
+	}
 	hours := defaultHours
-	if raw := query.Get("hours"); raw != "" {
-		value, err := strconv.Atoi(raw)
+	if query.Has("hours") {
+		value, err := strconv.Atoi(query.Get("hours"))
 		if err != nil || value <= 0 {
-			return 0, 0, store.ErrInvalid
+			return 0, 0, nil, store.ErrInvalid
 		}
 		hours = value
 	}
 	var sourceID int64
-	if raw := query.Get("sourceId"); raw != "" {
-		value, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || value <= 0 {
-			return 0, 0, store.ErrInvalid
+	if query.Has("sourceId") {
+		sourceID, err = positiveID(query.Get("sourceId"))
+		if err != nil {
+			return 0, 0, nil, err
 		}
-		sourceID = value
 	}
-	return hours, sourceID, nil
+	return hours, sourceID, query, nil
 }
 
 func (s *server) runtimeMonitor(w http.ResponseWriter, r *http.Request, _ store.User, workspace store.Workspace) {
-	hours, sourceID, err := runtimeWindowQuery(r, 1)
+	hours, sourceID, _, err := runtimeWindowQuery(r, 1)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "请核对监测时间范围和来源。")
 		return
@@ -57,15 +60,18 @@ func (s *server) runtimeMonitor(w http.ResponseWriter, r *http.Request, _ store.
 
 func (s *server) runtimeAudit(export bool) func(http.ResponseWriter, *http.Request, store.User, store.Workspace) {
 	return func(w http.ResponseWriter, r *http.Request, _ store.User, workspace store.Workspace) {
-		hours, sourceID, err := runtimeWindowQuery(r, 24)
+		hours, sourceID, query, err := runtimeWindowQuery(r, 24, "method", "route", "status")
 		if err != nil {
 			fail(w, http.StatusBadRequest, "请核对审计时间范围和来源。")
 			return
 		}
-		query := r.URL.Query()
 		filter := store.RuntimeAuditFilter{
 			Hours: hours, SourceID: sourceID,
 			Method: strings.ToUpper(strings.TrimSpace(query.Get("method"))), Route: strings.TrimSpace(query.Get("route")),
+		}
+		if strings.Contains(filter.Route, "/") && (!strings.HasPrefix(filter.Route, "/~") || strings.Count(filter.Route, "/") != 1) {
+			fail(w, http.StatusBadRequest, "请使用界面显示的路由代号筛选。")
+			return
 		}
 		if raw := query.Get("status"); raw != "" {
 			filter.Status, err = strconv.Atoi(raw)

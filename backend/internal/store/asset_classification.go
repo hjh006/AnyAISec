@@ -224,6 +224,7 @@ func updateAssetClassificationTx(ctx context.Context, tx pgx.Tx, workspaceID, ac
 	if assetID < 1 || !validClassification(input) || input.TaxonomyID != nil && *input.TaxonomyID < 0 {
 		return AssetClassificationItem{}, ErrInvalid
 	}
+	input.Basis = "人工确认分类分级"
 	var selected *classificationstandards.Reference
 	if input.StandardID != "" {
 		var e error
@@ -260,7 +261,7 @@ func updateAssetClassificationTx(ctx context.Context, tx pgx.Tx, workspaceID, ac
 				return AssetClassificationItem{}, e
 			}
 			var enabled bool
-			taxonomy, enabled, e = classificationTaxonomyReference(nodes, *input.TaxonomyID)
+			taxonomy, enabled, e = classificationTaxonomyReference(indexClassificationTaxonomy(nodes), *input.TaxonomyID)
 			if e != nil || !enabled {
 				return AssetClassificationItem{}, ErrInvalid
 			}
@@ -272,7 +273,10 @@ func updateAssetClassificationTx(ctx context.Context, tx pgx.Tx, workspaceID, ac
 	}
 	item.Taxonomy = taxonomy
 	old := previous.Asset
-	_, e = tx.Exec(ctx, `INSERT INTO plume.asset_classification_history(workspace_id,asset_id,revision,actor_id,category,business_level,statutory_category,basis,previous_category,previous_business_level,previous_statutory_category,previous_basis,standard_reference,taxonomy_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, workspaceID, assetID, item.Revision, actorID, input.Category, input.BusinessLevel, input.StatutoryCategory, input.Basis, old.Category, old.BusinessLevel, old.StatutoryCategory, old.ClassificationBasis, reference, taxonomy)
+	_, e = tx.Exec(ctx, `INSERT INTO plume.asset_classification_history(workspace_id,asset_id,revision,actor_id,category,business_level,statutory_category,basis,previous_category,previous_business_level,previous_statutory_category,previous_basis,standard_reference,taxonomy_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, workspaceID, assetID, item.Revision, actorID, input.Category, input.BusinessLevel, input.StatutoryCategory, input.Basis, old.Category, old.BusinessLevel, old.StatutoryCategory, "", reference, taxonomy)
+	if e == nil {
+		e = queueAssessmentRefresh(ctx, tx, workspaceID, 0, []int64{assetID})
+	}
 	return item, e
 }
 
@@ -282,9 +286,10 @@ func classificationDetail(ctx context.Context, tx pgx.Tx, workspaceID int64, ite
 		return AssetClassificationDetail{}, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT h.id, h.revision, u.username, h.created_at, h.category, h.business_level, h.statutory_category, h.basis,
-			       h.previous_category, h.previous_business_level, h.previous_statutory_category, h.previous_basis, h.standard_reference, h.origin, h.taxonomy_reference
-		FROM plume.asset_classification_history h JOIN plume.users u ON u.id = h.actor_id
+		SELECT h.id, h.revision, '成员 #' || h.actor_id::text, h.created_at, h.category, h.business_level, h.statutory_category,
+            CASE WHEN h.origin='automatic' THEN '依据源内格式统计自动分类' ELSE '人工确认分类分级' END,
+			       h.previous_category, h.previous_business_level, h.previous_statutory_category, '', h.standard_reference, h.origin, h.taxonomy_reference
+		FROM plume.asset_classification_history h
 		WHERE h.workspace_id = $1 AND h.asset_id = $2 ORDER BY h.revision DESC LIMIT $3
 	`, workspaceID, item.Asset.ID, classificationHistoryLimit+1)
 	if err != nil {
@@ -311,6 +316,10 @@ func loadClassificationCandidates(ctx context.Context, tx pgx.Tx, workspaceID in
 	if err := loadClassificationTaxonomy(ctx, tx, workspaceID, items); err != nil {
 		return err
 	}
+	return loadClassificationEvidence(ctx, tx, workspaceID, items)
+}
+
+func loadClassificationEvidence(ctx context.Context, tx pgx.Tx, workspaceID int64, items []AssetClassificationItem) error {
 	if err := loadCatalogClassificationCandidates(ctx, tx, workspaceID, items); err != nil {
 		return err
 	}

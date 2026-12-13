@@ -44,7 +44,7 @@ func (s *server) validateAIRegressionPack(w http.ResponseWriter, r *http.Request
 	if !readAIRegressionJSON(w, r, &in) {
 		return
 	}
-	out, e := store.ValidateAISecurityRegressionPack(in.Pack, false)
+	out, e := s.store.PreviewAISecurityRegressionPack(r.Context(), ws.ID, u.ID, in.Pack)
 	if e != nil {
 		operationsFailure(w, e)
 		return
@@ -87,7 +87,12 @@ func (s *server) compareAIRegression(w http.ResponseWriter, r *http.Request, u s
 		operationsFailure(w, store.ErrInvalid)
 		return
 	}
-	from, e := strconv.ParseInt(r.URL.Query().Get("against"), 10, 64)
+	values, e := exactQuery(r, "against")
+	if e != nil {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	from, e := strconv.ParseInt(values.Get("against"), 10, 64)
 	if e != nil || from < 1 {
 		operationsFailure(w, store.ErrInvalid)
 		return

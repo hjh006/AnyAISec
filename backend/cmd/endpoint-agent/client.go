@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/endpointguard"
+	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
 )
@@ -85,19 +86,31 @@ func newEndpointClientValues(origin string, local bool, token, keyHex, scope, de
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && (u.Scheme != "http" || !local || !(u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())) {
 		return nil, errors.New("fixed HTTPS platform origin required")
 	}
-	key, err := hex.DecodeString(keyHex)
-	if err != nil || len(key) != 32 || len(token) < 1 || len(token) > 1024 || strings.ContainsAny(token, " \r\n\t") || len(scope) < 1 || len(scope) > 80 || len(device) < 1 || len(device) > 256 || len(subject) > 256 {
+	c, err := newEndpointIdentity(keyHex, scope, device)
+	if err != nil || len(token) < 1 || len(token) > 1024 || strings.ContainsAny(token, " \r\n\t") || len(subject) > 256 {
 		return nil, errors.New("source token, HMAC key, scope and explicit local device ID required")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	c := &endpointClient{origin: strings.TrimRight(origin, "/"), token: token, key: key, scope: scope, http: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	c.device = c.ref("device", device)
+	c.origin, c.token = strings.TrimRight(origin, "/"), token
+	c.http = &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if subject != "" {
 		c.subject = c.ref("subject", subject)
 	}
 	return c, nil
 }
+
+// Local result projection needs only the customer's device identity.
+func newEndpointIdentity(keyHex, scope, device string) (*endpointClient, error) {
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != 32 || len(scope) < 1 || len(scope) > 80 || len(device) < 1 || len(device) > 256 {
+		return nil, errors.New("HMAC key, scope and explicit local device ID required")
+	}
+	c := &endpointClient{key: key, scope: scope}
+	c.device = c.ref("device", device)
+	return c, nil
+}
+
 func (c *endpointClient) ref(kind, value string) string {
 	m := hmac.New(sha256.New, c.key)
 	_, _ = m.Write([]byte(c.scope + "\x00" + kind + "\x00" + value))
@@ -120,26 +133,38 @@ func (c *endpointClient) now() time.Time {
 	}
 	return base.Add(time.Since(received)).UTC()
 }
-func (c *endpointClient) request(ctx context.Context, method, path string, in, out any) error {
+func (c *endpointClient) send(ctx context.Context, method, path string, in any, nonce string) (*http.Response, error) {
 	var body []byte
 	var err error
 	if in != nil {
 		body, err = json.Marshal(in)
 		if err != nil {
-			return errors.New("metadata encoding failed")
+			return nil, errors.New("metadata encoding failed")
 		}
 	}
 	r, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("metadata request failed")
+		return nil, errors.New("metadata request failed")
 	}
 	r.Header.Set("Authorization", "Bearer "+c.token)
 	if in != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
+	if nonce != "" {
+		r.Header.Set(receipt.GatewayNonceHeader, nonce)
+		r.Header.Set("Accept-Encoding", "identity")
+	}
 	response, err := c.http.Do(r)
 	if err != nil {
-		return errEndpointUnavailable
+		return nil, errEndpointUnavailable
+	}
+	return response, nil
+}
+
+func (c *endpointClient) request(ctx context.Context, method, path string, in, out any) error {
+	response, err := c.send(ctx, method, path, in, "")
+	if err != nil {
+		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

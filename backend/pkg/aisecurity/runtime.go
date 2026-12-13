@@ -43,20 +43,22 @@ type LocalDocument struct {
 	AuthorizationExpiresAt *time.Time `json:"authorizationExpiresAt,omitempty"`
 }
 type RuntimeOptions struct {
-	Authenticate     func(context.Context, string) (Identity, error)
-	Catalog          func(context.Context) (Config, error)
-	Credentials      []Credential
-	Targets          map[string]Target
-	Documents        func(context.Context) (map[string]LocalDocument, error)
-	ResolveDocuments func(context.Context, Identity, []string) (map[string]LocalDocument, error)
-	TaskControl      func(context.Context, TaskOperation) (gatewaygovernance.TaskGrant, error)
-	Audit            func(context.Context, AuditRecord) error
-	Journal          *ReplayJournal
-	AllowLoopback    bool
-	Concurrency      int
-	Now              func() time.Time
-	MediaProcessor   MediaProcessor
-	Cache            ModelCache
+	// A present listener denotes an external provider, including one with no approved classes.
+	externalTextClasses map[string][]string
+	Authenticate        func(context.Context, string) (Identity, error)
+	Catalog             func(context.Context) (Config, error)
+	Credentials         []Credential
+	Targets             map[string]Target
+	Documents           func(context.Context) (map[string]LocalDocument, error)
+	ResolveDocuments    func(context.Context, Identity, []string) (map[string]LocalDocument, error)
+	TaskControl         func(context.Context, TaskOperation) (gatewaygovernance.TaskGrant, error)
+	Audit               func(context.Context, AuditRecord) error
+	Journal             *ReplayJournal
+	AllowLoopback       bool
+	Concurrency         int
+	Now                 func() time.Time
+	MediaProcessor      MediaProcessor
+	Cache               ModelCache
 }
 type runtimeHandler struct {
 	options    RuntimeOptions
@@ -118,7 +120,7 @@ func NewRuntime(o RuntimeOptions) (http.Handler, error) {
 		targets[ref] = v
 	}
 	o.Targets = targets
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxIdleConns: 16, MaxConnsPerHost: o.Concurrency, ResponseHeaderTimeout: 5 * time.Second, DisableCompression: true, MaxResponseHeaderBytes: 65536, TLSHandshakeTimeout: 5 * time.Second}
+	transport := &http.Transport{DialContext: dialCustomerNetwork, Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxIdleConns: 16, MaxConnsPerHost: o.Concurrency, ResponseHeaderTimeout: 5 * time.Second, DisableCompression: true, MaxResponseHeaderBytes: 65536, TLSHandshakeTimeout: 5 * time.Second}
 	return &runtimeHandler{options: o, identities: identities, slots: make(chan struct{}, o.Concurrency), client: &http.Client{Timeout: 60 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func validTarget(raw string, local bool) bool {
@@ -519,6 +521,10 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		} else {
 			body, payloadErr = modelRequestBody(sourceInput(r), model)
 		}
+		if classes, external := h.options.externalTextClasses[target.URL]; payloadErr == nil && external && !externalTextAllowed(in.Context(), classes, body, model, r, d, h.options.Now()) {
+			h.finishError(w, in, r, d, "external_model_content_denied", 403, Execution{Outcome: "not_attempted"})
+			return
+		}
 		if stream, _ := ModelRequestStream(r.Input); stream && model.ResponseFormat != "openai_chat" {
 			payloadErr = errors.New("streaming requires typed chat response")
 		}
@@ -556,7 +562,7 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 	}
 	if cacheable {
 		if cached, hit, err := h.options.Cache.Get(in.Context(), scope); err != nil {
-			slog.Warn("gateway cache unavailable", "cause", err, "applicationId", scope.ApplicationID, "principalId", scope.PrincipalID, "modelId", scope.ModelID, "catalogDigest", scope.CatalogDigest)
+			slog.Warn("gateway cache unavailable")
 			h.finishError(w, in, r, d, "cache_unavailable", 503, Execution{Outcome: "not_attempted"})
 			return
 		} else if hit {

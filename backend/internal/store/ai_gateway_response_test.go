@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
+	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -73,6 +74,10 @@ func TestGatewayResponseBindsActualTaskCredentialAndReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stepRaw, _ := json.Marshal(receipt)
+	if _, err = f.repo.CompleteGatewayTask(ctx, gatewaygovernance.TaskCompleteInput{TaskCheckInput: fact, Audit: stepRaw}); err != nil {
+		t.Fatal(err)
+	}
 	viewer := gatewayTestMember(t, f, "viewer")
 	audit, err := f.repo.GatewayAudit(ctx, f.ws.ID, viewer, 0, 100)
 	if err != nil || !audit.Valid {
@@ -80,12 +85,19 @@ func TestGatewayResponseBindsActualTaskCredentialAndReport(t *testing.T) {
 	}
 	var seq int64
 	for _, item := range audit.Items {
+		if item.Action == "gateway.task_step_completed" {
+			target, err := f.repo.GatewayAuditResponseTarget(ctx, f.ws.ID, viewer, item.Sequence)
+			if err != nil || target.Task == nil || target.Task.ID != task.ID || target.Task.Purpose == task.Purpose || target.AuditSequence != item.Sequence ||
+				target.RequestID != fmt.Sprintf("audit-%d", item.Sequence) || target.ExecutionStatus != "succeeded" {
+				t.Fatal("task result lost its exact binding", target, err)
+			}
+		}
 		if item.Action != "gateway.call_reserved" && item.Action != "gateway.call_settled" {
 			continue
 		}
 		out, err := f.repo.GatewayAuditResponseTarget(ctx, f.ws.ID, viewer, item.Sequence)
 		if err != nil || out.Task == nil || out.Task.ID != task.ID || out.Credential == nil ||
-			out.Credential.ID != admission.CredentialID || out.PrincipalID != input.PrincipalID || out.AuditSequence != item.Sequence {
+			out.Credential.ID != admission.CredentialID || out.PrincipalID == input.PrincipalID || out.RequestID != "call-"+admission.ReservationID || out.Credential.Name == "test credential" || out.Task.Purpose == task.Purpose || out.AuditSequence != item.Sequence {
 			t.Fatal("audit did not bind exact task and credential", out, err)
 		}
 		if item.Action == "gateway.call_settled" {

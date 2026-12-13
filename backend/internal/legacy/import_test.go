@@ -70,6 +70,31 @@ func TestDjangoHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Only an exact match in the registered catalog is a rule, never free-form
+	// business text supplied by a previous installation.
+	if _, err := pool.Exec(ctx, `INSERT INTO public.governance_requirement(code,title,citation,source_url,summary)
+		VALUES ('X99','fixture','fixture','https://example.invalid','private-history-marker')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Import(ctx, pool, false); err == nil || !strings.Contains(err.Error(), "unregistered") || strings.Contains(err.Error(), "private-history-marker") {
+		t.Fatal("unregistered legacy rule passed preflight or exposed its content")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM public.governance_requirement WHERE code='X99'`); err != nil {
+		t.Fatal(err)
+	}
+	const privateUser = "private-history-marker@example.invalid"
+	if _, err := pool.Exec(ctx, "UPDATE public.auth_user SET username=$1 WHERE username=$2", privateUser, owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, apply := range []bool{false, true} {
+		if _, err := legacy.Import(ctx, pool, apply); err == nil || !strings.Contains(err.Error(), "alias") || strings.Contains(err.Error(), privateUser) {
+			t.Fatal("sensitive management identifier accepted or disclosed")
+		}
+	}
+	if _, err := pool.Exec(ctx, "UPDATE public.auth_user SET username=$1 WHERE username=$2", owner, privateUser); err != nil {
+		t.Fatal(err)
+	}
+
 	// Exercise rollback after users, assets and checks have already been inserted.
 	var evidenceID int64
 	var summary string
@@ -120,6 +145,17 @@ func TestDjangoHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	preflight.Counts.Events++
+	const marker = "private-history-marker"
+	if _, err := pool.Exec(ctx, `
+		UPDATE public.governance_asset SET name='private-history-marker'||id,system='private-history-marker',
+			description='private-history-marker',classification_basis='private-history-marker',owner_team='private-history-marker';
+		UPDATE public.governance_activity SET name='private-history-marker'||id,purpose='private-history-marker',
+			recipient='private-history-marker',region='private-history-marker',retention_policy='private-history-marker';
+		UPDATE public.governance_check SET owner_team='private-history-marker',note='private-history-marker';
+		UPDATE public.governance_evidence SET source_system='private-history-marker',source_record='private-history-marker'||id,summary='private-history-marker';
+		UPDATE public.governance_checkevent SET note='private-history-marker' WHERE note<>'Legacy backfill'`); err != nil {
+		t.Fatal(err)
+	}
 	applied, err := legacy.Import(ctx, pool, true)
 	if err != nil {
 		t.Fatal(err)
@@ -133,33 +169,40 @@ func TestDjangoHistory(t *testing.T) {
 		t.Fatalf("unexpected repeated import: %+v %v", repeated, err)
 	}
 
+	for _, table := range []string{"assets", "activities", "checks", "check_evidence", "check_events"} {
+		var copiedText bool
+		if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM plume."+table+" p WHERE p.django_id IS NOT NULL AND strpos(to_jsonb(p)::text,$1)>0)", marker).Scan(&copiedText); err != nil || copiedText {
+			t.Fatalf("legacy %s copied original text or could not be verified: %v", table, err)
+		}
+	}
+
 	for _, item := range []struct {
 		kind, query string
 	}{
 		{"assets", `SELECT count(*) FROM public.governance_asset d
 			LEFT JOIN plume.assets p ON p.django_id = d.id
 			WHERE (p.name,p.system,p.category,p.business_level,p.statutory_category,p.classification_basis,p.owner_team,p.description,p.created_at)
-			IS DISTINCT FROM (d.name,d.system,d.category,d.business_level,d.statutory_category,d.classification_basis,d.owner_team,d.description,d.created_at)`},
+			IS DISTINCT FROM ('历史资产 #'||d.id,'Django',d.category,d.business_level,d.statutory_category,'已登记分类依据','未登记责任组','',d.created_at)`},
 		{"activities", `SELECT count(*) FROM public.governance_activity d
 			LEFT JOIN plume.activities p ON p.django_id = d.id LEFT JOIN plume.assets a ON a.id = p.asset_id
 			WHERE (a.django_id,p.name,p.kind,p.purpose,p.recipient,p.region,p.retention_policy,p.created_at)
-			IS DISTINCT FROM (d.asset_id,d.name,d.kind,d.purpose,d.recipient,d.region,d.retention_policy,d.created_at)`},
+			IS DISTINCT FROM (d.asset_id,'历史活动 #'||d.id,d.kind,'已登记','已登记','已登记','已登记',d.created_at)`},
 		{"checks", `SELECT count(*) FROM public.governance_check d
 			JOIN public.governance_requirement r ON r.id = d.requirement_id
 			LEFT JOIN plume.checks p ON p.django_id = d.id LEFT JOIN plume.assets a ON a.id = p.asset_id
 			LEFT JOIN plume.users c ON c.id = p.created_by LEFT JOIN plume.users s ON s.id = p.submitted_by
 			WHERE (a.django_id,p.requirement_code,p.owner_team,p.note,p.status,c.django_id,s.django_id,p.created_at,p.updated_at)
-			IS DISTINCT FROM (d.asset_id,r.code,d.owner_team,d.note,d.status,d.created_by_id,d.submitted_by_id,d.created_at,d.updated_at)`},
+			IS DISTINCT FROM (d.asset_id,r.code,'未登记责任组','历史检查',d.status,d.created_by_id,d.submitted_by_id,d.created_at,d.updated_at)`},
 		{"evidence", `SELECT count(*) FROM public.governance_evidence d
 			LEFT JOIN plume.check_evidence p ON p.django_id = d.id LEFT JOIN plume.checks c ON c.id = p.check_id
 			LEFT JOIN plume.users u ON u.id = p.created_by
 			WHERE (c.django_id,p.kind,p.source_system,p.source_record,p.summary,p.observed_at,u.django_id,p.created_at)
-			IS DISTINCT FROM (d.control_check_id,d.kind,d.source_system,d.source_record,d.summary,d.observed_at,d.created_by_id,d.created_at)`},
+			IS DISTINCT FROM (d.control_check_id,d.kind,'历史来源','recorded',d.kind,d.observed_at,d.created_by_id,d.created_at)`},
 		{"events", `SELECT count(*) FROM public.governance_checkevent d
 			LEFT JOIN plume.check_events p ON p.django_id = d.id LEFT JOIN plume.checks c ON c.id = p.check_id
 			LEFT JOIN plume.users u ON u.id = p.actor_id
 			WHERE (c.django_id,p.action,u.django_id,p.note,p.created_at)
-			IS DISTINCT FROM (d.control_check_id,d.action,d.actor_id,d.note,d.created_at)`},
+			IS DISTINCT FROM (d.control_check_id,d.action,d.actor_id,'',d.created_at)`},
 	} {
 		var mismatches int
 		if err := pool.QueryRow(ctx, item.query).Scan(&mismatches); err != nil || mismatches != 0 {
@@ -183,10 +226,10 @@ func TestDjangoHistory(t *testing.T) {
 	if err != nil || !detail.CanReview || detail.ReviewRevision == 0 {
 		t.Fatalf("imported check cannot be independently reviewed: %v", err)
 	}
-	for _, event := range detail.Events {
-		if event.ID == detail.ReviewRevision && event.Note == "Legacy backfill" {
-			t.Fatal("backfilled event displaced the original review revision")
-		}
+	var backfill bool
+	if err := pool.QueryRow(ctx, `SELECT d.note='Legacy backfill' FROM plume.check_events e
+		JOIN public.governance_checkevent d ON d.id=e.django_id WHERE e.id=$1`, detail.ReviewRevision).Scan(&backfill); err != nil || backfill {
+		t.Fatalf("backfilled event displaced the original review revision: %v", err)
 	}
 
 	const password, origin = "Django-fixture-new-password!", "https://scarlet.example"

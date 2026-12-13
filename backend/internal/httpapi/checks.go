@@ -17,7 +17,8 @@ func (s *server) checkRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+base+"/checks", s.workspace(true, s.createCheck))
 	mux.HandleFunc("GET "+base+"/checks/{check}", s.workspace(false, s.checkDetail))
 	mux.HandleFunc("GET "+base+"/checks/{check}/export", s.workspace(false, s.exportCheck))
-	mux.HandleFunc("POST "+base+"/checks/{check}/evidence", s.workspace(true, s.addCheckEvidence))
+	mux.HandleFunc("POST "+base+"/checks/{check}/evidence", s.workspace(true, customerNodeOnly))
+	mux.HandleFunc("POST "+base+"/checks/{check}/evidence/results", s.workspace(true, s.addCheckEvidence))
 	mux.HandleFunc("GET "+base+"/checks/{check}/ai-runtime-evidence/{receipt}", s.workspace(false, s.checkAIRuntimeReceipt))
 	mux.HandleFunc("POST "+base+"/checks/{check}/ai-runtime-evidence", s.workspace(true, s.addCheckAIRuntimeEvidence))
 	mux.HandleFunc("POST "+base+"/checks/{check}/feishu", s.workspace(true, s.addFeishuEvidence))
@@ -97,6 +98,9 @@ func (s *server) listChecks(w http.ResponseWriter, r *http.Request, _ store.User
 		items = items[:limit]
 		nextCursor = &items[limit-1].ID
 	}
+	for i := range items {
+		items[i] = items[i].Result()
+	}
 	respond(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nextCursor})
 }
 
@@ -115,7 +119,7 @@ func (s *server) createCheck(w http.ResponseWriter, r *http.Request, user store.
 		checkFailure(w, err)
 		return
 	}
-	respond(w, http.StatusCreated, check)
+	respond(w, http.StatusCreated, check.Result())
 }
 
 func (s *server) readCheck(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) (store.CheckDetail, bool) {
@@ -128,7 +132,7 @@ func (s *server) readCheck(w http.ResponseWriter, r *http.Request, user store.Us
 		checkFailure(w, err)
 		return store.CheckDetail{}, false
 	}
-	return detail, true
+	return detail.Result(), true
 }
 
 func (s *server) checkDetail(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
@@ -155,12 +159,7 @@ func (s *server) exportCheck(w http.ResponseWriter, r *http.Request, user store.
 		payload["runtimeRetest"] = detail.RuntimeRetest
 	}
 	if detail.Activity != nil {
-		activity, err := s.store.Activity(r.Context(), workspace.ID, detail.Activity.ID)
-		if err != nil {
-			checkFailure(w, err)
-			return
-		}
-		payload["activity"] = activity
+		payload["activity"] = detail.Activity
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="control-`+strconv.FormatInt(detail.ID, 10)+`.json"`)
 	respond(w, http.StatusOK, payload)
@@ -175,15 +174,24 @@ func checkMutationResult(w http.ResponseWriter, err error) {
 }
 
 func (s *server) addCheckEvidence(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
-	var input store.EvidenceInput
+	var input struct {
+		Kind       string    `json:"kind"`
+		ObservedAt time.Time `json:"observedAt"`
+		TicketRef  string    `json:"ticketRef,omitempty"`
+	}
 	id, ok := checkID(w, r)
-	if !ok || !readJSON(w, r, &input) {
+	if !ok || !readJSONLimit(w, r, &input, 1024) {
 		return
 	}
-	input.SourceSystem = strings.TrimSpace(input.SourceSystem)
-	input.SourceRecord = strings.TrimSpace(input.SourceRecord)
-	input.Summary = strings.TrimSpace(input.Summary)
-	checkMutationResult(w, s.store.AddEvidence(r.Context(), workspace.ID, user.ID, id, input))
+	if input.TicketRef != "" && !store.ValidEvidenceTicketRef(input.TicketRef) {
+		fail(w, 400, "工单引用需要客户系统生成的随机 UUID v4。")
+		return
+	}
+	v := store.EvidenceInput{Kind: input.Kind, ObservedAt: input.ObservedAt, SourceSystem: "manual", SourceRecord: input.TicketRef, Summary: input.Kind}
+	if v.SourceRecord == "" {
+		v.SourceRecord = "manual"
+	}
+	checkMutationResult(w, s.store.AddEvidence(r.Context(), workspace.ID, user.ID, id, v))
 }
 
 func (s *server) addCheckAIRuntimeEvidence(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {

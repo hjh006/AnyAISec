@@ -25,7 +25,7 @@ func TestGatewayMediaVersionHTTPRejectsCallerContractAndPinsServerVersion(t *tes
 	}
 	control := strings.Repeat("synthetic-media-control-", 3)
 	t.Setenv("SCARLET_GATEWAY_CONTROL_TOKENS", gatewayHTTPJSON(t, map[string]string{f.ws.Slug: control}))
-	input := store.GatewayAuthorizeInput{WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(token), ApplicationID: "app", PrincipalID: "principal", Kind: "model", RequestID: "media-version-http-request", ModelID: "model", RequestDigest: strings.Repeat("b", 64), CatalogDigest: cfg.CatalogDigest, InputBytes: 128, ProjectionBytes: 8, MediaBytes: 64, MediaDigests: []string{strings.Repeat("d", 64)}, MediaInspectionVersion: aisecurity.LegacyMediaInspectionVersion, MaxOutputTokens: 8}
+	input := store.GatewayAuthorizeInput{WorkspaceSlug: f.ws.Slug, TokenHash: sessionHash(token), ApplicationID: "app", PrincipalID: "principal", Kind: "model", RequestID: "33333333333333333333333333333333", ModelID: "model", RequestDigest: strings.Repeat("b", 64), CatalogDigest: cfg.CatalogDigest, InputBytes: 128, ProjectionBytes: 8, MediaBytes: 64, MediaDigests: []string{strings.Repeat("d", 64)}, MediaInspectionVersion: aisecurity.LegacyMediaInspectionVersion, MaxOutputTokens: 8}
 	body := gatewayHTTPJSON(t, input)
 	identityHTTPRequest(t, f.handler, "POST", machine+"/authorize", body, nil, control, 400)
 	forged := strings.TrimSuffix(body, "}") + `,"requiredMediaInspectionVersion":"` + aisecurity.MediaInspectionVersion + `"}`
@@ -42,12 +42,11 @@ func TestGatewayMediaVersionHTTPRejectsCallerContractAndPinsServerVersion(t *tes
 	if json.Unmarshal(response.Body.Bytes(), &admission) != nil {
 		t.Fatal("authorization response")
 	}
-	audit := aisecurity.AuditRecord{AttemptID: "media-version-http-attempt", EventID: "media-version-http-event", RequestID: input.RequestID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{Outcome: "allow", Kind: "model", ApplicationID: "app", PrincipalID: "principal", RequestDigest: input.RequestDigest, CatalogDigest: cfg.CatalogDigest, MediaDigests: input.MediaDigests, MediaInspectionVersion: aisecurity.LegacyMediaInspectionVersion}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
-	settlement := store.GatewaySettlement{WorkspaceSlug: f.ws.Slug, ReservationID: admission.ReservationID, RequestDigest: input.RequestDigest, Audit: &audit}
-	body = gatewayHTTPJSON(t, settlement)
-	identityHTTPRequest(t, f.handler, "POST", machine+"/settle", body, nil, control, 403)
+	audit := aisecurity.AuditRecord{AttemptID: "media-version-http-attempt", EventID: strings.Repeat("a", 32), RequestID: input.RequestID, Stage: "completed", RuntimeProtocolVersion: aisecurity.RuntimeProtocolVersion, InspectionVersion: aisecurity.InspectionVersion, ObservedAt: time.Now().UTC(), Decision: aisecurity.Decision{Outcome: "allow", Kind: "model", ApplicationID: "app", PrincipalID: "principal", RequestDigest: input.RequestDigest, CatalogDigest: cfg.CatalogDigest, MediaDigests: input.MediaDigests, MediaInspectionVersion: aisecurity.LegacyMediaInspectionVersion}, Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}
+	body = resultEnvelopeJSON(t, audit, admission.ReservationID, input.RequestDigest)
+	postGatewayResultFixture(t, f, control, body, 403)
 	forged = strings.TrimSuffix(body, "}") + `,"requiredMediaInspectionVersion":"` + aisecurity.LegacyMediaInspectionVersion + `"}`
-	identityHTTPRequest(t, f.handler, "POST", machine+"/settle", forged, nil, control, 400)
+	postGatewayResultFixture(t, f, control, forged, 400)
 	audit.Decision.MediaInspectionVersion = aisecurity.MediaInspectionVersion
-	identityHTTPRequest(t, f.handler, "POST", machine+"/settle", gatewayHTTPJSON(t, settlement), nil, control, 200)
+	postGatewayResultFixture(t, f, control, resultEnvelopeJSON(t, audit, admission.ReservationID, input.RequestDigest), 200)
 }

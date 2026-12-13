@@ -59,7 +59,7 @@ func readReportAIRuntimeEvidence(ctx context.Context, tx pgx.Tx, workspaceID int
 		SELECT e.id, s.id, s.application_id, s.catalog_digest, e.record->>'stage',
 		       e.record->'decision'->>'kind', e.record->'decision'->>'outcome', e.record->'execution'->>'outcome',
 		       COALESCE(t.id,''),t.updated_at,COALESCE(c.id,0),c.revoked_at
-		FROM plume.ai_security_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
+		FROM plume.retained_ai_runtime_events e JOIN plume.ai_security_runtime_sources s ON s.id=e.source_id
 		LEFT JOIN plume.ai_gateway_runtime_events g ON g.workspace_id=s.workspace_id AND g.event_id=e.event_id
 		LEFT JOIN plume.ai_gateway_reservations r ON r.workspace_id=g.workspace_id AND r.id=g.reservation_id
 		  AND r.application_id=s.application_id AND r.last_audit=e.record

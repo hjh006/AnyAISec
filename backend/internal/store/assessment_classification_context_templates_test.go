@@ -91,7 +91,7 @@ func TestClassificationContextAssessmentTemplateRevisions(t *testing.T) {
 	must(err)
 	create := func(templateID int64) store.AssessmentDetail {
 		t.Helper()
-		detail, err := repo.CreateAssessment(ctx, ws.ID, user.ID, store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: templateID, Title: "Synthetic PIA", DueAt: time.Now().Add(24 * time.Hour)})
+		detail, err := repo.CreateAssessment(ctx, ws.ID, user.ID, store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: templateID, DueAt: time.Now().Add(24 * time.Hour)})
 		must(err)
 		return detail
 	}

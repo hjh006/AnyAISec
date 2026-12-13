@@ -82,12 +82,12 @@ func newAIEgressFixture(t *testing.T, policy datasafety.Policy, responder ...htt
 	}))
 	t.Cleanup(receiver.Close)
 	var err error
-	f.guard, err = newAIEgress(upstreamURL, receiver.URL, "synthetic-operations-key", true, policy, testRoutes(t, "/v1/chat/completions"))
+	f.guard, err = newAIEgress(upstreamURL, receiver.URL, "synthetic-operations-key", true, policy, testRoutes(t, "/v1/chat/completions"), []byte(strings.Repeat("e", 40)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(f.guard.client.CloseIdleConnections)
-	telemetry := newObserver(receiver.URL+telemetryPath, "synthetic-runtime-key")
+	telemetry := newObserver(receiver.URL+telemetryPath, "synthetic-runtime-key", []byte("synthetic-client-privacy-key-0001"))
 	t.Cleanup(telemetry.client.CloseIdleConnections)
 	f.plainProxy = proxyHandler(upstreamURL, transport, f.guard.routes, telemetry)
 	f.proxy = httptest.NewServer(f.guard.wrap(proxyHandlerWithResponsePolicy(upstreamURL, transport, f.guard.routes, telemetry, false, rejectAIEgressRedirect)))
@@ -117,13 +117,13 @@ func (f *aiEgressFixture) post(t *testing.T, body string, encoding string, want 
 func auditProjection(t *testing.T, f *aiEgressFixture) store.SecurityEventInput {
 	t.Helper()
 	raw := <-f.audits
-	for _, forbidden := range []string{"fixture@example.test", `\u0066ixture`, "synthetic-upstream-key", "synthetic-operations-key", `"messages"`, `"body"`, `"prompt"`, `"fileDigest"`} {
+	for _, forbidden := range []string{"example.com", "/v1/chat/completions", "fixture@example.test", `\u0066ixture`, "synthetic-upstream-key", "synthetic-operations-key", `"messages"`, `"body"`, `"prompt"`, `"fileDigest"`} {
 		if bytes.Contains(raw, []byte(forbidden)) {
 			t.Error("AI audit contained source body, content digest or credentials")
 		}
 	}
 	var event store.SecurityEventInput
-	if json.Unmarshal(raw, &event) != nil || event.DataContext == nil || event.DataContext.Validate() != nil || event.DataContext.Kind != "ai" || event.DataContext.DestinationDomain != "example.com" || event.DataContext.PolicyDigest == "" || event.Route != "/v1/chat/completions" {
+	if json.Unmarshal(raw, &event) != nil || event.DataContext == nil || event.DataContext.Validate() != nil || event.DataContext.Kind != "ai" || !strings.HasSuffix(event.DataContext.DestinationDomain, ".invalid") || event.DataContext.PolicyDigest == "" || !strings.HasPrefix(event.Route, "/route-ref/") {
 		t.Fatal("missing truthful bounded AI decision projection")
 	}
 	return event
@@ -208,7 +208,7 @@ func TestAIEgressRequiresExplicitScopeAndBoundedSourceConfiguration(t *testing.T
 	}
 	for _, origin := range []string{"http://example.com", "https://127.0.0.1"} {
 		u, _ := url.Parse(origin)
-		if _, err := newAIEgress(u, "https://platform.example", "synthetic", false, f.guard.policy, f.guard.routes); err == nil {
+		if _, err := newAIEgress(u, "https://platform.example", "synthetic", false, f.guard.policy, f.guard.routes, []byte(strings.Repeat("e", 40))); err == nil {
 			t.Fatal("non-HTTPS or non-domain upstream accepted")
 		}
 	}

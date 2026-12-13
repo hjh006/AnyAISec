@@ -182,9 +182,9 @@ func postgresURL(c Connection, password, sslMode string) string {
 
 func (m *Manager) inspect(ctx context.Context, c Connection, password string) ([]collector.PostgreSQLTable, error) {
 	if m.dockerSample(c) {
-		return collector.InspectPostgreSQLDockerSample(ctx, postgresURL(c, password, "disable"), c.Schemas)
+		return collector.InspectManagedPostgreSQL(ctx, postgresURL(c, password, "disable"), c.Schemas, true)
 	}
-	return collector.InspectPostgreSQL(ctx, postgresURL(c, password, "verify-full"), c.Schemas, false)
+	return collector.InspectManagedPostgreSQL(ctx, postgresURL(c, password, "verify-full"), c.Schemas, false)
 }
 
 // Test checks the same read-only catalog operation used by recurring jobs.

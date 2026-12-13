@@ -124,7 +124,13 @@ func TestSecurityNetworkPagesReachBeyondOverviewAndReadCurrentBinding(t *testing
 			t.Fatal("history lost beyond preview", collection, len(seen))
 		}
 	}
-	for _, q := range []string{"%", "_", "tail-TARGET"} {
+	for _, q := range []string{"%", "tail-TARGET", "Synthetic branch"} {
+		p, e := f.repo.SecurityNetworkBindings(ctx, f.ws.ID, f.user.ID, q, "", 50)
+		if e != nil || len(p.Items) != 0 {
+			t.Fatal("private text was searchable", q, e)
+		}
+	}
+	for _, q := range []string{updated.Site, strings.ToUpper(updated.Site[:16])} {
 		p, e := f.repo.SecurityNetworkBindings(ctx, f.ws.ID, f.user.ID, q, "", 50)
 		if e != nil || len(p.Items) != 1 || p.Items[0].ID != target.ID {
 			t.Fatal("literal case-insensitive binding search", q, p, e)
@@ -155,8 +161,12 @@ func TestSecurityNetworkPagesReachBeyondOverviewAndReadCurrentBinding(t *testing
 		t.Fatal("range normalization/boundary", last, err)
 	}
 	oldRaw, err := f.repo.SecurityPlatformSnapshot(ctx, f.ws.ID, f.user.ID, last.Items[0].ID)
-	if err != nil || assessmentDigest(scenarioCanonicalJSON(oldRaw)) != digest {
-		t.Fatal("old frozen snapshot rewritten", err)
+	var oldView struct {
+		OriginalDigest string
+		FindingsCount  int
+	}
+	if err != nil || json.Unmarshal(oldRaw, &oldView) != nil || oldView.OriginalDigest != digest || oldView.FindingsCount != 0 || strings.Contains(string(oldRaw), "Synthetic frozen scope") {
+		t.Fatal("legacy snapshot projection or provenance incorrect", err)
 	}
 	captured, err := f.repo.CaptureSecurityPlatform(ctx, f.ws.ID, f.user.ID)
 	if err != nil {

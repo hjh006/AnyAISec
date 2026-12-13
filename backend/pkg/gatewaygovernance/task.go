@@ -46,12 +46,15 @@ type TaskCheckInput struct {
 	ModelID       string   `json:"modelId,omitempty"`
 	ToolID        string   `json:"toolId,omitempty"`
 	Action        string   `json:"action,omitempty"`
-	Target        string   `json:"target,omitempty"`
-	DocumentIDs   []string `json:"documentIds,omitempty"`
+	Target        string   `json:"-"`
+	TargetRef     int      `json:"targetRef,omitempty"`
+	DocumentIDs   []string `json:"-"`
+	DocumentRefs  []int    `json:"documentRefs,omitempty"`
 	Categories    []string `json:"categories,omitempty"`
 }
 
 type TaskGrant struct {
+	SelectedDocumentIDs  []string        `json:"-"`
 	Allowed              bool            `json:"allowed"`
 	Required             bool            `json:"required"`
 	TaskID               string          `json:"taskId,omitempty"`
@@ -74,6 +77,10 @@ type TaskGrant struct {
 
 // RawMessage avoids importing the runtime package back into its governance
 // transport. The controller decodes and validates the strict AuditRecord.
+type TaskResultCompletion struct {
+	TaskCheckInput
+	EventID string `json:"eventId"`
+}
 type TaskCompleteInput struct {
 	TaskCheckInput
 	Audit   json.RawMessage `json:"audit"`

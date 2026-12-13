@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound       = errors.New("not found")
+	ErrConflict       = errors.New("conflict")
+	ErrInvalidSession = errors.New("invalid or expired session")
 )
 
 type Store struct {
@@ -120,6 +121,32 @@ func (s *Store) SessionUser(ctx context.Context, tokenHash string) (User, error)
 		WHERE s.token_hash = $1 AND s.expires_at > pg_catalog.now()
 	`, tokenHash).Scan(&user.ID, &user.Username)
 	return user, storeError(err)
+}
+
+// SessionWorkspace checks both the session and its current membership in a
+// single snapshot. The outer join distinguishes an invalid session from a
+// workspace that is missing or inaccessible, without disclosing which it is.
+func (s *Store) SessionWorkspace(ctx context.Context, tokenHash, slug string) (User, Workspace, error) {
+	var user User
+	var workspace Workspace
+	err := s.pool.QueryRow(ctx, `
+		SELECT u.id, u.username, COALESCE(w.id, 0), COALESCE(w.slug, ''), COALESCE(w.name, ''), COALESCE(m.role, '')
+		FROM plume.sessions s
+		JOIN plume.users u ON u.id = s.user_id
+		LEFT JOIN (plume.memberships m JOIN plume.workspaces w ON w.id = m.workspace_id)
+			ON m.user_id = u.id AND w.slug = $2
+		WHERE s.token_hash = $1 AND s.expires_at > pg_catalog.now()
+	`, tokenHash, slug).Scan(&user.ID, &user.Username, &workspace.ID, &workspace.Slug, &workspace.Name, &workspace.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, Workspace{}, ErrInvalidSession
+	}
+	if err != nil {
+		return User{}, Workspace{}, err
+	}
+	if workspace.ID == 0 {
+		return User{}, Workspace{}, ErrNotFound
+	}
+	return user, workspace, nil
 }
 
 func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {

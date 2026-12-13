@@ -166,7 +166,9 @@ func (s *Store) SaveIdentitySettings(ctx context.Context, ws, actor int64, in Id
 		if err := identityReconcile(ctx, tx, ws, in); err != nil {
 			return err
 		}
-		if err := identityAudit(ctx, tx, ws, actor, "identity.settings", fmt.Sprint(in.Revision), in); err != nil {
+		if err := identityAudit(ctx, tx, ws, actor, "identity.settings", fmt.Sprint(in.Revision), map[string]any{
+			"summaryVersion": 1, "revision": in.Revision, "enabled": in.Enabled, "scimEnabled": in.SCIMEnabled, "groupRoleCount": len(in.GroupRoles),
+		}); err != nil {
 			return err
 		}
 		out, err = identityConfig(ctx, tx, ws, false)

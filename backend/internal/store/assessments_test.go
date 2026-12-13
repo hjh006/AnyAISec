@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,7 +84,10 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	}
 	_, err = repo.SaveAssessmentTemplate(ctx, ws.ID, operator, 0, AssessmentTemplateInput{})
 	want(err, ErrForbidden)
-	draftInput := AssessmentTemplateInput{Key: "local-pia", Title: "Local PIA", Kind: "pia", BaseRevisionID: base.RevisionID}
+	const label = "private-config-qa"
+	custom := base.Questions[0]
+	custom.Key, custom.Title, custom.Options = label, label+"-question", []string{label + "-option", "none"}
+	draftInput := AssessmentTemplateInput{Key: "local-pia", Title: label + "-template", Kind: "pia", BaseRevisionID: base.RevisionID, Questions: append(append([]AssessmentQuestion{}, base.Questions...), custom)}
 	draft, err := repo.SaveAssessmentTemplate(ctx, ws.ID, owner.ID, 0, draftInput)
 	must(err)
 	version1, err := repo.PublishAssessmentTemplate(ctx, ws.ID, owner.ID, draft.ID, draft.Revision)
@@ -91,7 +96,7 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	must(err)
 	activity, err := repo.CreateActivity(ctx, ws.ID, owner.ID, ActivityInput{AssetID: asset.ID, Name: "Synthetic processing", Kind: "internal", Purpose: "Process approved sample"})
 	must(err)
-	in := AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: version1.ID, Title: "PIA fixture", DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 5}
+	in := AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: version1.ID, DueAt: time.Now().Add(24 * time.Hour), RefreshMinutes: 5}
 	assessment, err := repo.CreateAssessment(ctx, ws.ID, operator, in)
 	must(err)
 	if assessment.Applicability != "unknown" || len(assessment.Gaps) == 0 {
@@ -121,7 +126,7 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	must(err)
 	autoFilled := false
 	for _, answer := range adopted.Answers {
-		if answer.Key == "purpose" && answer.Value == activity.Purpose && answer.Note != "" {
+		if answer.Key == "purpose" && answer.Value == "source_ref" {
 			autoFilled = true
 		}
 	}
@@ -138,15 +143,18 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	must(pool.QueryRow(ctx, `INSERT INTO plume.check_evidence(check_id,kind,source_system,source_record,summary,observed_at,created_by)VALUES($1,'observation','fixture','approved:1','Reviewed assessment facts',clock_timestamp(),$2)RETURNING id`, check.ID, owner.ID).Scan(&evidenceID))
 	_, err = pool.Exec(ctx, `INSERT INTO plume.check_evidence(check_id,kind,source_system,source_record,summary,observed_at,created_by) SELECT $1,'observation','fixture','new:'||n::text,'Later observation',clock_timestamp(),$2 FROM generate_series(1,205)n`, check.ID, owner.ID)
 	must(err)
-	number := 12.0
+	number := 0.0
 	answers := []AssessmentAnswer{}
 	for _, q := range version1.Questions {
 		a := AssessmentAnswer{Key: q.Key}
 		switch q.Kind {
 		case "single":
 			a.Value = "yes"
+			if q.Key == custom.Key {
+				a.Value = custom.Options[0]
+			}
 		case "text":
-			a.Value = "Verified synthetic business fact"
+			a.EvidenceIDs = []int64{evidenceID}
 		case "number":
 			a.Number = &number
 		case "evidence":
@@ -156,6 +164,22 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	}
 	saved, err := repo.SaveAssessmentAnswers(ctx, ws.ID, operator, assessment.ID, AssessmentAnswersInput{Revision: adopted.Revision, Answers: answers, CheckIDs: []int64{check.ID}})
 	must(err)
+	if saved.Template.Title != draftInput.Title || saved.Answers[len(saved.Answers)-1].Value != custom.Options[0] {
+		t.Fatal("answering workflow lost adopted custom configuration")
+	}
+	var encoded string
+	must(pool.QueryRow(ctx, `SELECT title||answers::text FROM plume.assessments WHERE id=$1`, assessment.ID).Scan(&encoded))
+	if strings.Contains(encoded, label) || !strings.Contains(encoded, "question:9") || !strings.Contains(encoded, "option:1") {
+		t.Fatal("answer storage did not reduce custom values to revision positions")
+	}
+	data, err := repo.ScenarioTaskData(ctx, ws.ID, owner.ID, asset.ID, activity.ID, "personal", "pia")
+	must(err)
+	raw, err := json.Marshal(data.Facts)
+	must(err)
+	if strings.Contains(string(raw), label) || !strings.Contains(string(raw), "question:9") {
+		t.Fatal("scenario material lost the result reference or included workspace configuration")
+	}
+
 	if len(saved.Risks) != 1 {
 		t.Fatal("unfinished linked remediation did not block approval")
 	}
@@ -175,19 +199,61 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	must(err)
 	submitted, err := repo.ReviewAssessment(ctx, ws.ID, operator, assessment.ID, AssessmentReviewInput{Revision: saved.Revision, Action: "submit"})
 	must(err)
-	_, err = repo.ReviewAssessment(ctx, ws.ID, owner.ID, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Evidence contributor self approval"})
+	_, err = repo.ReviewAssessment(ctx, ws.ID, owner.ID, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"})
 	want(err, ErrForbidden)
-	_, err = repo.ReviewAssessment(ctx, ws.ID, secondOwner, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Editor self approval"})
+	_, err = repo.ReviewAssessment(ctx, ws.ID, secondOwner, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"})
 	want(err, ErrForbidden)
-	_, err = repo.ReviewAssessment(ctx, ws.ID, operator, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Creator self approval"})
+	_, err = repo.ReviewAssessment(ctx, ws.ID, operator, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"})
 	want(err, ErrForbidden)
-	approved, err := repo.ReviewAssessment(ctx, ws.ID, reviewer, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "Independently verified synthetic evidence"})
+	approved, err := repo.ReviewAssessment(ctx, ws.ID, reviewer, assessment.ID, AssessmentReviewInput{Revision: submitted.Revision, Action: "approve", Note: "evidence_reviewed"})
 	must(err)
 	if approved.Status != "approved" {
 		t.Fatal("not approved")
 	}
+	var resultText string
+	must(pool.QueryRow(ctx, `SELECT activity_snapshot::text || facts::text || answers::text || frozen_report::text || (SELECT string_agg(snapshot::text,' ') FROM plume.assessment_events WHERE assessment_id=a.id) FROM plume.assessments a WHERE id=$1`, assessment.ID).Scan(&resultText))
+	for _, marker := range []string{"Reviewed assessment facts", "approved:1", activity.Purpose, label} {
+		if marker != "" && strings.Contains(resultText, marker) {
+			t.Fatal("source text retained in assessment result")
+		}
+	}
+	if !strings.Contains(resultText, `"number": 0`) {
+		t.Fatal("zero count dropped from assessment result")
+	}
 	before, err := repo.AssessmentReport(ctx, ws.ID, reviewer, assessment.ID)
 	must(err)
+	raw, err = json.Marshal(before)
+	must(err)
+	if strings.Contains(string(raw), label) || !strings.Contains(string(raw), "question:9") || !strings.Contains(string(raw), "option:1") || len(before.Gaps) != 0 || before.Status != "approved" {
+		t.Fatal("frozen custom report lost its decision or exposed configuration")
+	}
+
+	// Reports frozen before position-based storage contain the adopted custom
+	// keys and choices. Reading them preserves their original bytes.
+	var legacy string
+	must(pool.QueryRow(ctx, `UPDATE plume.assessments SET frozen_report=jsonb_set(frozen_report,'{answers}',$2)
+		WHERE id=$1 RETURNING frozen_report::text`, assessment.ID, answers).Scan(&legacy))
+	if !strings.Contains(legacy, label) {
+		t.Fatal("invalid legacy test fixture")
+	}
+	legacyReport, err := repo.AssessmentReport(ctx, ws.ID, reviewer, assessment.ID)
+	must(err)
+	legacyResult, err := json.Marshal(legacyReport)
+	must(err)
+	if string(legacyResult) != string(raw) {
+		t.Fatal("legacy and position-based decisions projected differently")
+	}
+	var again string
+	must(pool.QueryRow(ctx, `SELECT frozen_report::text FROM plume.assessments WHERE id=$1`, assessment.ID).Scan(&again))
+	if legacy != again {
+		t.Fatal("export rewrote the historical custom decision")
+	}
+	items, err := repo.ListAssessments(ctx, ws.ID, reviewer, "pia", "approved")
+	must(err)
+	if len(items) != 1 || items[0].Title != legacyReport.Title || strings.Contains(items[0].Title, label) {
+		t.Fatal("custom listing did not use the revision reference")
+	}
+
 	noChange, err := repo.UpdateActivity(ctx, ws.ID, operator, activity.ID, ActivityUpdateInput{ActivityInput: activity.ActivityInput, Revision: activity.Revision})
 	must(err)
 	if noChange.Revision != activity.Revision {
@@ -222,7 +288,7 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	}
 	history, err := repo.ActivityHistory(ctx, ws.ID, reviewer, activity.ID, 0, 50)
 	must(err)
-	if len(history) != 1 || history[0].Before.Purpose != activity.Purpose || history[0].After.Purpose != changedInput.Purpose || history[0].Actor != usernames[1] {
+	if len(history) != 1 || history[0].Before.Purpose != activity.Purpose || history[0].After.Purpose != changed.Purpose || changed.Purpose == changedInput.Purpose || history[0].Actor != fmt.Sprintf("成员 #%d", operator) {
 		t.Fatal("activity before/after actor history incomplete")
 	}
 	_, err = repo.ActivityHistory(ctx, other.ID, otherUser.ID, activity.ID, 0, 50)
@@ -243,6 +309,64 @@ func TestAssessmentsVersionedIndependentLifecycle(t *testing.T) {
 	must(pool.QueryRow(ctx, `SELECT state FROM plume.assessment_reassessment_tasks WHERE assessment_id=$1`, assessment.ID).Scan(&task))
 	if task != "pending" {
 		t.Fatal("missing reassessment task")
+	}
+	parent, err := repo.Assessment(ctx, ws.ID, owner.ID, assessment.ID)
+	must(err)
+	if parent.ReassessmentID <= assessment.ID || !parent.ReassessmentPending {
+		t.Fatal("no isolated reassessment", parent.ReassessmentID)
+	}
+	child, err := repo.Assessment(ctx, ws.ID, operator, parent.ReassessmentID)
+	must(err)
+	if child.Status != "draft" || child.Activity.Revision != changed.Revision || child.Template.ID != version1.ID || child.ReassessesID != assessment.ID || child.ReviewerID != 0 || child.Stale || child.CreatorID != operator || len(child.Checks) != 0 || len(child.Answers) >= len(answers) || child.Events[0].ActorID != 0 {
+		t.Fatal("worker inherited stale approval or failed to capture new facts")
+	}
+	for _, a := range child.Answers {
+		if len(a.EvidenceIDs) > 0 || a.Number != nil || a.Value != "source_ref" {
+			t.Fatal("manual answer copied")
+		}
+	}
+	if time.Until(child.DueAt) < 6*24*time.Hour || time.Until(child.DueAt) > 7*24*time.Hour {
+		t.Fatal("review window")
+	}
+	state := func(reason string) {
+		t.Helper()
+		summary, e := repo.AutomationStatus(ctx, ws.ID, operator)
+		must(e)
+		for _, q := range summary.Actions {
+			if q.Kind == "assessment" {
+				if len(q.TargetIDs) != 1 || q.TargetIDs[0] != child.ID || q.Reason != reason {
+					t.Fatal("wrong review target", q)
+				}
+				return
+			}
+		}
+		if reason != "" {
+			t.Fatal("missing review action", reason)
+		}
+	}
+	state("reassessment_draft")
+	_, err = pool.Exec(ctx, "UPDATE plume.assessments SET next_refresh_at=now() WHERE id=$1", assessment.ID)
+	must(err)
+	_, err = repo.RefreshDueAssessments(ctx, 30)
+	must(err)
+	children, err := repo.ListAssessments(ctx, ws.ID, operator, "pia", "draft")
+	must(err)
+	if len(children) != 1 || children[0].ID != child.ID {
+		t.Fatal("duplicate followup")
+	}
+	child, err = repo.SaveAssessmentAnswers(ctx, ws.ID, operator, child.ID, AssessmentAnswersInput{Revision: child.Revision, Answers: answers})
+	must(err)
+	child, err = repo.ReviewAssessment(ctx, ws.ID, operator, child.ID, AssessmentReviewInput{Revision: child.Revision, Action: "submit"})
+	must(err)
+	state("reassessment_review")
+	_, err = repo.ReviewAssessment(ctx, ws.ID, operator, child.ID, AssessmentReviewInput{Revision: child.Revision, Action: "approve", Note: "evidence_reviewed"})
+	want(err, ErrForbidden)
+	_, err = repo.ReviewAssessment(ctx, ws.ID, reviewer, child.ID, AssessmentReviewInput{Revision: child.Revision, Action: "approve", Note: "evidence_reviewed"})
+	must(err)
+	state("")
+	must(pool.QueryRow(ctx, `SELECT t.state,a.frozen_report::text FROM plume.assessment_reassessment_tasks t JOIN plume.assessments a ON t.assessment_id=a.id WHERE t.assessment_id=$1 AND t.successor_id=$2 AND a.stale AND NOT a.reassessment_pending`, assessment.ID, child.ID).Scan(&task, &again))
+	if task != "resolved" || again != legacy {
+		t.Fatal("review not closed or old report changed")
 	}
 	must(repo.DisableAssessmentTemplate(ctx, ws.ID, owner.ID, version2.ID))
 	in.TemplateRevisionID = version2.ID

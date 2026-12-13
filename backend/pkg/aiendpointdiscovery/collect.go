@@ -186,7 +186,7 @@ func scanSkillRoot(home *os.Root, runtime string, components []string, remaining
 	skills := []Skill{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !validSkillName(name) || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+		if !ValidLocalSkillName(name) || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		skill, err := openPlainDirectory(root, name)

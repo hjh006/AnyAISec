@@ -20,11 +20,13 @@ func TestAISecurityHistoryHTTPPagesDetailsExportsAndVersionProvenance(t *testing
 	if _, err := f.pool.Exec(ctx, `INSERT INTO plume.ai_security_decisions(workspace_id,actor_id,configuration_revision,decision) SELECT $1,$2,1,$3 FROM generate_series(1,3)`, f.ws.ID, f.owner.ID, decision); err != nil {
 		t.Fatal(err)
 	}
-	evaluation := gatewayHTTPJSON(t, store.AISecurityEvaluation{ConfigurationRevision: 1, Status: "passed", EngineVersion: "historical-engine", InspectionVersion: "historical-inspector", GateVersion: "historical-gate", GateEligible: true})
+	const privateEvaluation = "private-eval-metadata-history"
+	evaluation := gatewayHTTPJSON(t, store.AISecurityEvaluation{ConfigurationRevision: 1, Status: "passed", EngineVersion: "historical-engine", InspectionVersion: "historical-inspector", GateVersion: "historical-gate", GateEligible: true, Scope: []string{privateEvaluation}, Diagnostics: []store.AISecurityEvaluationCase{{Name: privateEvaluation, Actual: privateEvaluation, Expected: privateEvaluation, Code: privateEvaluation}}, PublicationReviews: []store.AISecurityPublicationReview{{Note: privateEvaluation}}})
 	if _, err := f.pool.Exec(ctx, `INSERT INTO plume.ai_security_evaluations(workspace_id,actor_id,configuration_revision,catalog_digest,status,result) SELECT $1,$2,1,$3,'passed',$4 FROM generate_series(1,3)`, f.ws.ID, f.owner.ID, strings.Repeat("a", 64), evaluation); err != nil {
 		t.Fatal(err)
 	}
-	rawRequest := gatewayHTTPJSON(t, aisecurity.Request{RequestID: "synthetic-http-history", Kind: "tool", ApplicationID: "app", PrincipalID: "principal", ToolID: "tool", IssuedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour)})
+	const privateApproval = "private-legacy-http-history"
+	rawRequest := gatewayHTTPJSON(t, aisecurity.Request{RequestID: privateApproval, Kind: "tool", ApplicationID: "app", PrincipalID: privateApproval, ToolID: privateApproval, Target: privateApproval, IssuedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour)})
 	if _, err := f.pool.Exec(ctx, `INSERT INTO plume.ai_security_approvals(workspace_id,configuration_revision,catalog_digest,request_digest,request_metadata,requested_by,status,expires_at) SELECT $1,1,$2,$2,$3,$4,'proposed',clock_timestamp()+interval '1 hour' FROM generate_series(1,3)`, f.ws.ID, strings.Repeat("a", 64), rawRequest, f.owner.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func TestAISecurityHistoryHTTPPagesDetailsExportsAndVersionProvenance(t *testing
 			t.Fatal("record ID missing")
 		}
 		detail := identityHTTPRequest(t, f.handler, "GET", base+"/"+collection+"/"+strconv.FormatInt(id.ID, 10), "", f.viewerCookie, "", 200)
-		if collection == "evaluations" && (!strings.Contains(detail.Body.String(), "historical-engine") || !strings.Contains(detail.Body.String(), "historical-inspector")) {
+		if collection == "evaluations" && (strings.Contains(detail.Body.String(), "historical-") || !strings.Contains(detail.Body.String(), `"engineVersion":"~`) || !strings.Contains(detail.Body.String(), `"inspectionVersion":"~`)) {
 			t.Fatal("historical versions replaced with current engine")
 		}
 		if collection == "decisions" && strings.Contains(detail.Body.String(), `"engineVersion"`) {
@@ -80,6 +82,20 @@ func TestAISecurityHistoryHTTPPagesDetailsExportsAndVersionProvenance(t *testing
 		identityHTTPRequest(t, f.handler, "GET", base+"/"+collection+"/999999999", "", f.viewerCookie, "", 404)
 		identityHTTPRequest(t, f.handler, "GET", base+"/"+collection+"/0", "", f.viewerCookie, "", 400)
 		exported := identityHTTPRequest(t, f.handler, "GET", base+"/"+collection+"/export?limit=1", "", f.viewerCookie, "", 200)
+		if collection == "evaluations" {
+			for _, body := range []string{first.Body.String(), detail.Body.String(), exported.Body.String()} {
+				if strings.Contains(body, privateEvaluation) || strings.Contains(body, "historical-") || !strings.Contains(body, `"gateEligible":true`) || !strings.Contains(body, `"name":"配置诊断"`) {
+					t.Fatal("evaluation returned private metadata or lost its historical result")
+				}
+			}
+		}
+		if collection == "approvals" {
+			for _, body := range []string{first.Body.String(), detail.Body.String(), exported.Body.String()} {
+				if strings.Contains(body, privateApproval) || !strings.Contains(body, `"requestId":"~`) {
+					t.Fatal("unbound legacy approval metadata returned")
+				}
+			}
+		}
 		var export page
 		if json.Unmarshal(exported.Body.Bytes(), &export) != nil || len(export.Items) != 1 || export.Scope.Mode != "filtered_page" || export.Scope.Snapshot != "re_read_at_export_time" || export.Scope.ReadAt.IsZero() || !export.Scope.HasMore || !strings.Contains(exported.Header().Get("Content-Disposition"), "attachment") {
 			t.Fatal("page export falsely implies full history", collection)
@@ -107,5 +123,42 @@ func TestAISecurityHistoryHTTPPagesDetailsExportsAndVersionProvenance(t *testing
 	}
 	if json.Unmarshal(legacy.Body.Bytes(), &overview) != nil || overview.Scope.Mode != "bounded_preview" || len(overview.Scope.HistoryCoverage) != 3 || overview.Scope.HistoryCoverage["evaluations"].Limit != 30 {
 		t.Fatal("legacy export omits bounded preview scope")
+	}
+}
+
+func TestAISecurityEvaluationComparisonLegacySafeIdentityAndPreciseQuery(t *testing.T) {
+	f := newIdentityHTTPFixture(t)
+	ctx := t.Context()
+	base := "/api/v1/workspaces/" + f.ws.Slug + "/ai-security/evaluations/"
+	const private = "sensitive-comparison-metadata-r21"
+	past := store.AISecurityEvaluation{GateVersion: store.AISecurityRegressionGate, Cases: []store.AISecurityEvaluationCase{
+		{ID: private + "-case", Name: private + "-display", Probe: "identity.unknown_application", DefinitionDigest: private + "-proof", Code: private + "-decision", Actual: "deny", Expected: "deny", Passed: true, Status: "passed"},
+	}, CoverageGaps: []string{private + "-gap"}}
+	ids := make([]int64, 2)
+	for i := range ids {
+		if i == 1 {
+			past.Cases[0].Passed = false
+			past.Cases[0].Status = "failed"
+			past.Cases[0].Actual = "allow"
+		}
+		raw := gatewayHTTPJSON(t, past)
+		if err := f.pool.QueryRow(ctx, `INSERT INTO plume.ai_security_evaluations(workspace_id,actor_id,configuration_revision,catalog_digest,status,result)
+		  VALUES($1,$2,1,$3,$4,$5) RETURNING id`, f.ws.ID, f.owner.ID, strings.Repeat("b", 64), past.Cases[0].Status, raw).Scan(&ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := base + strconv.FormatInt(ids[1], 10) + "/compare?against=" + strconv.FormatInt(ids[0], 10)
+	got := identityHTTPRequest(t, f.handler, "GET", path, "", f.viewerCookie, "", 200)
+	var comparison struct {
+		ChangedCases, Regressions []struct {
+			ID                string
+			DefinitionChanged bool
+		}
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &comparison); err != nil || strings.Contains(got.Body.String(), private) || len(comparison.Regressions) != 1 || len(comparison.ChangedCases) != 1 || !strings.HasPrefix(comparison.Regressions[0].ID, "~") || comparison.Regressions[0].DefinitionChanged {
+		t.Fatal("legacy same-definition regression was lost or exposed private metadata", err)
+	}
+	for _, suffix := range []string{"&against=42", "&extra=true"} {
+		identityHTTPRequest(t, f.handler, "GET", path+suffix, "", f.viewerCookie, "", 400)
 	}
 }

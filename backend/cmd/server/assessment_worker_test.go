@@ -55,7 +55,7 @@ func TestAssessmentWorkerRefreshesDueFacts(t *testing.T) {
 			revision = v.ID
 		}
 	}
-	assessment, err := repo.CreateAssessment(ctx, ws.ID, user.ID, store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: revision, Title: "Periodic fixture", DueAt: time.Now().Add(time.Hour), RefreshMinutes: 5})
+	assessment, err := repo.CreateAssessment(ctx, ws.ID, user.ID, store.AssessmentInput{ActivityID: activity.ID, TemplateRevisionID: revision, DueAt: time.Now().Add(time.Hour), RefreshMinutes: 5})
 	must(err)
 	_, err = pool.Exec(ctx, `UPDATE plume.assessments SET next_refresh_at=clock_timestamp()-interval '1 second',facts_refreshed_at=clock_timestamp()-interval '1 day' WHERE id=$1`, assessment.ID)
 	must(err)

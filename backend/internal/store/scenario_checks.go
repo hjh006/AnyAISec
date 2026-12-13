@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const scenarioCheckEngineVersion = "existing-detectors-adapter-v2"
+const scenarioCheckEngineVersion = "results-v4"
 
 type ScenarioCheckRunFilter struct {
 	Scope      *RuntimeEvidenceScope
@@ -22,6 +22,7 @@ type ScenarioCheckRunFilter struct {
 	ActivityID int64
 }
 type scenarioPostgresSource struct {
+	ObservationID   int64              `json:"observationId"`
 	Inspection      PostgresInspection `json:"inspection"`
 	SourceRevision  *int64             `json:"sourceRevision"`
 	CurrentRevision int64              `json:"currentRevision"`
@@ -32,7 +33,7 @@ type scenarioPostgresSource struct {
 
 func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int64) (*scenarioPostgresSource, error) {
 	var p scenarioPostgresSource
-	e := tx.QueryRow(ctx, `SELECT i.asset_id,i.job_id,r.run_id,r.observed_at,i.inspection,i.classification,i.source_revision,mp.revision,j.source,mp.host,mp.port,mp.database_name,mp.schemas,
+	e := tx.QueryRow(ctx, `SELECT r.id,i.asset_id,i.job_id,r.run_id,r.observed_at,i.inspection,i.classification,i.source_revision,mp.revision,j.source,mp.host,mp.port,mp.database_name,mp.schemas,
  COALESCE(j.revoked_at IS NULL AND mp.enabled AND r.status='success' AND r.id=(SELECT max(id) FROM plume.automation_runs WHERE job_id=j.id)
  AND i.source_revision=mp.revision AND (i.source_host,i.source_port,i.source_database)=(mp.host,mp.port,mp.database_name)
  AND a.source_provider='postgresql' AND a.source=j.source AND a.source_ref=i.inspection->>'sourceRef'
@@ -40,7 +41,7 @@ func readScenarioPostgresSource(ctx context.Context, tx pgx.Tx, ws, assetID int6
  AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=j.workspace_id AND m.user_id=j.actor_id AND m.role IN ('owner','operator')),false)
  FROM plume.postgres_asset_inspections i JOIN plume.assets a ON a.id=i.asset_id AND a.workspace_id=$1
  JOIN plume.automation_jobs j ON j.id=i.job_id AND j.workspace_id=a.workspace_id
- JOIN plume.managed_postgres_jobs mp ON mp.job_id=j.id JOIN plume.automation_runs r ON r.id=i.automation_run_id AND r.job_id=j.id WHERE i.asset_id=$2`, ws, assetID).Scan(&p.Inspection.AssetID, &p.Inspection.JobID, &p.Inspection.RunID, &p.Inspection.ObservedAt, &p.Inspection.Table, &p.Inspection.Classification, &p.SourceRevision, &p.CurrentRevision, &p.Scope.Source, &p.Scope.Host, &p.Scope.Port, &p.Scope.Database, &p.Scope.Schemas, &p.Current)
+ JOIN plume.managed_postgres_jobs mp ON mp.job_id=j.id JOIN plume.automation_runs r ON r.id=i.automation_run_id AND r.job_id=j.id WHERE i.asset_id=$2`, ws, assetID).Scan(&p.ObservationID, &p.Inspection.AssetID, &p.Inspection.JobID, &p.Inspection.RunID, &p.Inspection.ObservedAt, &p.Inspection.Table, &p.Inspection.Classification, &p.SourceRevision, &p.CurrentRevision, &p.Scope.Source, &p.Scope.Host, &p.Scope.Port, &p.Scope.Database, &p.Scope.Schemas, &p.Current)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -57,7 +58,7 @@ func scenarioCheckBasis(ctx context.Context, tx pgx.Tx, code string) (ScenarioCh
 	b.Version = "registered-requirement-v1"
 	return b, e
 }
-func scenarioEvidence(run *ScenarioCheckRun, id, source, record, scope string, observed *time.Time, snapshot any) string {
+func scenarioEvidence(run *ScenarioCheckRun, id, source, record, scope string, observed *time.Time, snapshot scenarioEvidenceResult) string {
 	raw, _ := json.Marshal(snapshot)
 	raw = scenarioCanonicalJSON(raw)
 	run.Evidence = append(run.Evidence, ScenarioCheckEvidence{ID: id, Source: source, Record: record, Scope: scope, ObservedAt: observed, Snapshot: raw, Digest: assessmentDigest(json.RawMessage(raw))})
@@ -122,13 +123,13 @@ func evaluateScenarioFindings(ctx context.Context, tx pgx.Tx, ws int64, run *Sce
 	protection.MissingConditions = []string{"尚缺角色继承与完整有效访问控制验证、数据库静态加密及备份恢复验证。"}
 	protection.Remediation.Advice = "接入相应配置、访问测试或恢复验证证据；勿将未观察到PUBLIC授权当作全部保护措施符合。"
 	if c != nil {
-		ref := scenarioEvidence(run, "classification", "classification_snapshot", fmt.Sprintf("asset:%d/classification:%d", run.AssetID, c.Item.Revision), scope, nil, map[string]any{"record": c.Item.Asset, "revision": c.Item.Revision, "standard": c.Item.Standard, "taxonomy": c.Item.Taxonomy, "manuallyConfirmed": c.ManuallyConfirmed, "usable": c.Usable, "publication": c.Publication})
+		ref := scenarioEvidence(run, "classification", "classification_snapshot", fmt.Sprintf("asset:%d/classification:%d", run.AssetID, c.Item.Revision), scope, nil, scenarioEvidenceResult{Revision: c.Item.Revision, Current: c.Usable, Confirmed: c.ManuallyConfirmed})
 		classify.EvidenceRefs = append(classify.EvidenceRefs, ref)
 		automatic := c.Item.Automatic
 		if automatic != nil {
 			classify.RuleVersion = automatic.Evaluation.Version
 			classify.Observed = fmt.Sprintf("源规则%s，识别比较%s，人工确认=%t，识别快照过期=%t。", automatic.Evaluation.Version, automatic.Comparison, c.ManuallyConfirmed, automatic.Stale)
-			classify.EvidenceRefs = append(classify.EvidenceRefs, scenarioEvidence(run, "classification_engine", "classification_engine", automatic.RunID, scope, &automatic.ObservedAt, automatic))
+			classify.EvidenceRefs = append(classify.EvidenceRefs, scenarioEvidence(run, "classification_engine", "classification_engine", fmt.Sprintf("asset:%d/revision:%d", run.AssetID, c.Item.Revision), scope, &automatic.ObservedAt, scenarioEvidenceResult{Current: !automatic.Stale}))
 			if !automatic.Stale && p != nil && p.Current && automatic.Comparison == "conflict" {
 				classify.Outcome = "non_compliant"
 				classify.Remediation.Advice = "核对本次正向格式信号与人工分类差异，补充真实业务事实并重新确认分类；不自动降低或更改法定类别。"
@@ -140,12 +141,8 @@ func evaluateScenarioFindings(ctx context.Context, tx pgx.Tx, ws int64, run *Sce
 		}
 	}
 	if p != nil {
-		observedRevision := "unknown"
-		if p.SourceRevision != nil {
-			observedRevision = fmt.Sprint(*p.SourceRevision)
-		}
-		record := fmt.Sprintf("postgres-job:%d/run:%s/source-revision:%s/current-source-revision:%d", p.Scope.JobID, p.Inspection.RunID, observedRevision, p.CurrentRevision)
-		ref := scenarioEvidence(run, "postgres_inspection", "postgresql", record, scope, &p.Inspection.ObservedAt, p)
+		record := fmt.Sprintf("postgres-job:%d/run:%d", p.Scope.JobID, p.ObservationID)
+		ref := scenarioEvidence(run, "postgres_inspection", "postgresql", record, scope, &p.Inspection.ObservedAt, scenarioEvidenceResult{ObservationID: p.ObservationID, Revision: p.CurrentRevision, Current: p.Current, Complete: p.Complete})
 		acl.EvidenceRefs = append(acl.EvidenceRefs, ref)
 		protection.EvidenceRefs = append(protection.EvidenceRefs, ref)
 		if p.Current && p.Inspection.Table.Transport != nil {
@@ -221,6 +218,9 @@ func evaluateScenarioFindings(ctx context.Context, tx pgx.Tx, ws int64, run *Sce
 }
 
 func (s *Store) CreateScenarioCheckRun(ctx context.Context, ws, actor int64, input ScenarioCheckRunInput) (ScenarioCheckRun, error) {
+	if input.Scope != nil && (input.Scope.ClientIP != "" || input.Scope.SubjectRef != "" || input.Scope.ValueFingerprint != nil) {
+		return ScenarioCheckRun{}, ErrInvalid
+	}
 	if input.AssetID < 0 || input.ActivityID < 0 || input.Scenario == "" || !validScenarioTask(input.Scenario, input.Task) || input.PreviousRunID != nil && *input.PreviousRunID < 1 {
 		return ScenarioCheckRun{}, ErrInvalid
 	}
@@ -232,6 +232,20 @@ func (s *Store) CreateScenarioCheckRun(ctx context.Context, ws, actor int64, inp
 		}
 		if !checkEditor(role) {
 			return ErrForbidden
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		if input.Scope != nil {
+			raw, err := resolveEvidenceResultScope(ctx, tx, ws, *input.Scope)
+			if err != nil {
+				return err
+			}
+			run.Scope = &raw
+			if e = registeredReportScope(ctx, tx, ws, raw); e != nil {
+				return e
+			}
 		}
 		if input.ActivityID > 0 {
 			activity, e := scanActivity(tx.QueryRow(ctx, activitySelect+` WHERE p.workspace_id=$1 AND p.id=$2`, ws, input.ActivityID))
@@ -252,7 +266,7 @@ func (s *Store) CreateScenarioCheckRun(ctx context.Context, ws, actor int64, inp
 			if e != nil {
 				return e
 			}
-			run.AssetName = c.Item.Asset.Name
+			run.AssetName = fmt.Sprintf("资产 #%d", run.AssetID)
 			run.AssetRevision = c.Item.Revision
 			p, e := readScenarioPostgresSource(ctx, tx, ws, run.AssetID)
 			if e != nil {
@@ -272,7 +286,7 @@ func (s *Store) CreateScenarioCheckRun(ctx context.Context, ws, actor int64, inp
 		if e != nil {
 			return e
 		}
-		if e = tx.QueryRow(ctx, `SELECT username,clock_timestamp() FROM plume.users WHERE id=$1`, actor).Scan(&run.Actor, &run.CreatedAt); e != nil {
+		if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&run.CreatedAt); e != nil {
 			return e
 		}
 		run.Outcome = "compliant"
@@ -292,10 +306,17 @@ func (s *Store) CreateScenarioCheckRun(ctx context.Context, ws, actor int64, inp
 		if run.Counts.NonCompliant > 0 {
 			run.Outcome = "non_compliant"
 		}
+		projectScenarioRuntimeResult(key, &run)
 		if input.PreviousRunID != nil {
 			previous, e := readScenarioCheckRun(ctx, tx, ws, *input.PreviousRunID)
 			if e != nil {
 				return e
+			}
+			if previous.EngineVersion != scenarioCheckEngineVersion {
+				if previous.Scope != nil && (previous.Scope.ClientIP != "" || previous.Scope.SubjectRef != "" || previous.Scope.ValueFingerprint != nil) {
+					return ErrInvalid
+				}
+				projectScenarioRuntimeResult(key, &previous)
 			}
 			if previous.AssetID != run.AssetID || previous.ActivityID != run.ActivityID || previous.Scenario != run.Scenario || previous.Task != run.Task || !sameScenarioRuntimeScope(previous.Scope, run.Scope) {
 				return ErrInvalid
@@ -364,6 +385,21 @@ func readScenarioCheckRun(ctx context.Context, tx pgx.Tx, ws, id int64) (Scenari
 	return r, e
 }
 
+// Legacy frozen snapshots can include full source observations. Keep the stored
+// original for existing internal authorization and serve its result summary.
+func scenarioPublicView(key flowResultKey, r ScenarioCheckRun) ScenarioCheckRun {
+	if r.EngineVersion == scenarioCheckEngineVersion {
+		return r
+	}
+	if r.EngineVersion == "results-v3" {
+		projectScenarioRuntimeResult(key, &r)
+		r.OriginalSnapshotDigest = r.SnapshotDigest
+		r.SnapshotDigest = ScenarioCheckRunSnapshotDigest(r)
+		return r
+	}
+	return ScenarioCheckRun{ID: r.ID, Scenario: r.Scenario, Task: r.Task, AssetID: r.AssetID, ActivityID: r.ActivityID, AssetRevision: r.AssetRevision, ActivityRevision: r.ActivityRevision, Status: r.Status, Outcome: r.Outcome, Mode: r.Mode, EngineVersion: r.EngineVersion, CreatedAt: r.CreatedAt, CreatedBy: r.CreatedBy, Counts: r.Counts, PreviousRunID: r.PreviousRunID, RetestState: r.RetestState, SnapshotDigest: r.SnapshotDigest, OriginalSnapshotDigest: r.OriginalSnapshotDigest, Actions: r.Actions}
+}
+
 func (s *Store) GetScenarioCheckRun(ctx context.Context, ws, actor, id int64) (ScenarioCheckRun, error) {
 	var r ScenarioCheckRun
 	e := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -375,15 +411,24 @@ func (s *Store) GetScenarioCheckRun(ctx context.Context, ws, actor, id int64) (S
 		if e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT l.finding_id,a.id,a.status,a.revision,a.created_at,a.result FROM plume.scenario_check_remediations l JOIN plume.control_actions a ON a.id=l.action_id AND a.workspace_id=l.workspace_id WHERE l.workspace_id=$1 AND l.run_id=$2 ORDER BY a.id`, ws, id)
+		rows, e := tx.Query(ctx, `SELECT l.finding_id,a.id,a.status,a.revision,a.created_at,a.result,a.kind FROM plume.scenario_check_remediations l JOIN plume.control_actions a ON a.id=l.action_id AND a.workspace_id=l.workspace_id WHERE l.workspace_id=$1 AND l.run_id=$2 ORDER BY a.id`, ws, id)
 		if e != nil {
 			return e
 		}
 		r.Actions, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ScenarioCheckActionLink, error) {
 			var l ScenarioCheckActionLink
-			e := row.Scan(&l.FindingID, &l.ActionID, &l.Status, &l.Revision, &l.CreatedAt, &l.Result)
+			var kind string
+			e := row.Scan(&l.FindingID, &l.ActionID, &l.Status, &l.Revision, &l.CreatedAt, &l.Result, &kind)
+			l.Result = controlResultView(kind, l.Result)
 			return l, e
 		})
+		if e != nil {
+			return e
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e == nil {
+			r = scenarioPublicView(key, r)
+		}
 		return e
 	})
 	return r, storeError(e)
@@ -412,10 +457,17 @@ func (s *Store) ListScenarioCheckRuns(ctx context.Context, ws, actor int64, f Sc
 				return ErrInvalid
 			}
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		scoped := RuntimeEvidenceScope{}
 		var from, to any
 		if f.Scope != nil {
-			scoped = *f.Scope
+			scoped, e = resolveEvidenceResultScope(ctx, tx, ws, *f.Scope)
+			if e != nil {
+				return e
+			}
 			normalized, e := normalizeRuntimeEvidenceScope(scoped)
 			if e != nil {
 				return e
@@ -435,15 +487,16 @@ func (s *Store) ListScenarioCheckRuns(ctx context.Context, ws, actor int64, f Sc
 			}
 		}
 		rows, e := tx.Query(ctx, `SELECT snapshot FROM plume.scenario_check_runs WHERE workspace_id=$1 AND ($2::bigint=0 OR asset_id=$2) AND ($3::bigint=0 OR activity_id=$3) AND ($4='' OR scenario=$4) AND ($5='' OR task=$5)
-          AND ($6::bigint=0 OR (snapshot#>>'{scope,sourceId}')::bigint=$6) AND ($7='' OR snapshot#>>'{scope,service}'=$7) AND ($8='' OR snapshot#>>'{scope,method}'=$8) AND ($9='' OR snapshot#>>'{scope,route}'=$9) AND ($10='' OR snapshot#>>'{scope,subjectRef}'=$10) AND ($11='' OR snapshot#>>'{scope,clientIp}'=$11)
+          AND ($6::bigint=0 OR (snapshot#>>'{scope,sourceId}')::bigint=$6) AND ($7='' OR snapshot#>>'{scope,service}'=CASE WHEN snapshot->>'engineVersion'=$16 THEN $14 ELSE $7 END) AND ($8='' OR snapshot#>>'{scope,method}'=$8) AND ($9='' OR snapshot#>>'{scope,route}'=CASE WHEN snapshot->>'engineVersion'=$16 THEN $15 ELSE $9 END) AND ($10='' OR snapshot#>>'{scope,subjectRef}'=$10) AND ($11='' OR snapshot#>>'{scope,clientIp}'=$11)
           AND ($12::timestamptz IS NULL OR COALESCE((snapshot#>>'{scope,to}')::timestamptz,created_at)>=$12) AND ($13::timestamptz IS NULL OR COALESCE((snapshot#>>'{scope,from}')::timestamptz,created_at)<=$13)
-          ORDER BY id DESC LIMIT 50`, ws, f.AssetID, f.ActivityID, f.Scenario, f.Task, scoped.SourceID, scoped.Service, scoped.Method, scoped.Route, scoped.SubjectRef, scoped.ClientIP, from, to)
+          ORDER BY id DESC LIMIT 50`, ws, f.AssetID, f.ActivityID, f.Scenario, f.Task, scoped.SourceID, scoped.Service, scoped.Method, scoped.Route, scoped.SubjectRef, scoped.ClientIP, from, to, key.service(scoped.Service), key.runtimeRoute(scoped.Route), scenarioCheckEngineVersion)
 		if e != nil {
 			return e
 		}
 		items, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ScenarioCheckRun, error) {
 			var r ScenarioCheckRun
 			e := row.Scan(&r)
+			r = scenarioPublicView(key, r)
 			r.Findings = nil
 			r.Evidence = nil
 			r.ReportRequirements = nil

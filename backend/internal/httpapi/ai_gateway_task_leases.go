@@ -3,7 +3,6 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
@@ -51,7 +50,8 @@ func taskLeaseLimit(r *http.Request) (int, error) {
 }
 func taskLeasePageQuery(w http.ResponseWriter, r *http.Request) (int, bool) {
 	n, e := taskLeaseLimit(r)
-	if e != nil || len(r.URL.Query()["before"]) > 1 {
+	_, qerr := exactQuery(r, "limit", "before")
+	if e != nil || qerr != nil {
 		taskLeaseFailure(w, store.ErrInvalid)
 		return 0, false
 	}
@@ -171,7 +171,7 @@ func (s *server) renewGatewayTaskLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in store.TaskLeaseRenewalInput
-	if !readJSONLimit(w, r, &in, 16384) {
+	if !readCustomerJSON(w, r, &in, 16384) {
 		return
 	}
 	out, e := s.store.RenewGatewayTaskCredential(r.Context(), r.PathValue("slug"), hash, r.PathValue("task"), in)
@@ -189,21 +189,23 @@ func (s *server) completeRenewedGatewayTaskStep(w http.ResponseWriter, r *http.R
 	}
 	var in struct {
 		gatewaygovernance.TaskContext
-		Kind        string                         `json:"kind"`
-		ModelID     string                         `json:"modelId"`
-		ToolID      string                         `json:"toolId"`
-		Action      string                         `json:"action"`
-		Target      string                         `json:"target"`
-		DocumentIDs []string                       `json:"documentIds"`
-		Categories  []string                       `json:"categories"`
-		Sources     []gatewaygovernance.TaskSource `json:"sources"`
-		Audit       json.RawMessage                `json:"audit"`
+		Kind         string   `json:"kind"`
+		ModelID      string   `json:"modelId"`
+		ToolID       string   `json:"toolId"`
+		Action       string   `json:"action"`
+		TargetRef    int      `json:"targetRef,omitempty"`
+		DocumentRefs []int    `json:"documentRefs,omitempty"`
+		Categories   []string `json:"categories"`
+		EventID      string   `json:"eventId"`
 	}
-	if !readJSONLimit(w, r, &in, 131072) {
+	if !readCustomerJSON(w, r, &in, 131072) {
 		return
 	}
-	fact := gatewaygovernance.TaskCompleteInput{TaskCheckInput: gatewaygovernance.TaskCheckInput{TaskContext: in.TaskContext, Kind: in.Kind, ModelID: in.ModelID, ToolID: in.ToolID, Action: in.Action, Target: in.Target, DocumentIDs: in.DocumentIDs, Categories: in.Categories}, Sources: in.Sources, Audit: in.Audit}
-	out, e := s.store.CompleteRenewedGatewayTaskStep(r.Context(), r.PathValue("slug"), hash, r.PathValue("task"), fact)
+	fact := gatewaygovernance.TaskResultCompletion{TaskCheckInput: gatewaygovernance.TaskCheckInput{TaskContext: in.TaskContext, Kind: in.Kind, ModelID: in.ModelID, ToolID: in.ToolID, Action: in.Action, TargetRef: in.TargetRef, DocumentRefs: in.DocumentRefs, Categories: in.Categories}, EventID: in.EventID}
+	if !acceptNodeTaskInput(w, fact.TaskCheckInput) {
+		return
+	}
+	out, e := s.store.CompleteRenewedGatewayResultTask(r.Context(), r.PathValue("slug"), hash, r.PathValue("task"), fact)
 	if e != nil {
 		taskLeaseFailure(w, e)
 		return

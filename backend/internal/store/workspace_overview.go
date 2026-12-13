@@ -34,7 +34,7 @@ func (s *Store) OverviewSources(ctx context.Context, workspaceID int64) ([]Overv
 			FROM plume.automation_jobs j
 			LEFT JOIN plume.managed_postgres_jobs mp ON mp.job_id = j.id
 			LEFT JOIN LATERAL (SELECT id, status, observed_at, created_at FROM plume.automation_runs
-			                   WHERE job_id = j.id ORDER BY id DESC LIMIT 1) latest ON true
+			                   WHERE job_id = j.id AND (j.customer_bound_at IS NULL OR created_at >= j.customer_bound_at) ORDER BY id DESC LIMIT 1) latest ON true
 			WHERE j.workspace_id = $1 AND j.revoked_at IS NULL
 			UNION ALL
 			SELECT id, name, kind, 'runtime',

@@ -27,7 +27,7 @@ func TestSourceSecurityInspectionDoesNotChangeBusinessTraffic(t *testing.T) {
 	}))
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
-	telemetry := newObserver("http://127.0.0.1/unused", "fixture")
+	telemetry := newObserver("http://127.0.0.1/unused", "fixture", []byte("synthetic-client-privacy-key-0001"))
 	defer telemetry.client.CloseIdleConnections()
 	transport := directTransport()
 	defer transport.CloseIdleConnections()

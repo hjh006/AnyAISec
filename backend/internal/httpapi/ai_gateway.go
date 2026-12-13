@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -24,19 +26,58 @@ func (s *server) gatewayRoutes(mux *http.ServeMux) {
 		{"GET " + base + "/audit", s.getGatewayAudit}, {"GET " + base + "/audit/export", s.getGatewayAudit},
 		{"GET " + base + "/audit/{sequence}/response-target", s.getGatewayResponseTarget},
 		{"GET " + base + "/reservations", s.getGatewayReservations}, {"POST " + base + "/cache/invalidate", s.invalidateGatewayCache},
+		{"GET " + base + "/usage", s.getGatewayUsage},
+		{"GET " + base + "/results", s.getStructuredResults},
+		{"GET " + base + "/results/retention", s.resultRetention}, {"PUT " + base + "/results/retention", s.resultRetention},
 		{"GET " + base + "/finops", s.getGatewayFinOps},
-		{"PUT " + base + "/finops/{reservationId}/invoice", s.recordGatewayInvoice},
+		{"PUT " + base + "/finops/{reservationId}/invoice", s.retiredGatewayInvoice},
 	} {
 		mux.HandleFunc(route.pattern, s.workspace(false, route.fn))
 	}
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/get", s.getGatewayCache)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/put", s.putGatewayCache)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/resolve", s.resolveGateway)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/authorize", s.authorizeGateway)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/settle", s.settleGateway)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/heartbeat", s.heartbeatGateway)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/events", s.recordGatewayDenied)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/get", retiredGatewayCache)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/put", retiredGatewayCache)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/resolve", privateGatewayNode(s.resolveGateway))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/authorize", privateGatewayNode(s.authorizeGateway))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/settle", retiredGatewayAuditUpload)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/heartbeat", privateGatewayNode(s.heartbeatGateway))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/events", retiredGatewayAuditUpload)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/results", s.receiveGatewayResult)
 	mux.HandleFunc("GET /api/v1/internal/ai-gateway/audit/export", s.exportGatewayMachineAudit)
+}
+
+// Negotiate before parsing anything from a legacy process. A refused
+// resolve prevents that node from proceeding to any content-bearing operation.
+func privateGatewayNode(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scarlet-Node-Protocol") != "results-v1" {
+			fail(w, http.StatusUpgradeRequired, "请升级为仅上报结果的客户侧网关。")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// References are either an existing random node nonce or a workspace HMAC.
+func gatewayOpaqueRef(value string) bool {
+	if len(value) != 32 && len(value) != 64 {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+func validNodeTaskRefs(b gatewaygovernance.TaskContext) bool {
+	return (b.TaskID == "" || len(b.TaskID) == 32 && gatewayOpaqueRef(b.TaskID)) && (b.TaskStepID == "" || gatewayOpaqueRef(b.TaskStepID))
+}
+func acceptNodeTaskInput(w http.ResponseWriter, in gatewaygovernance.TaskCheckInput) bool {
+	if !validNodeTaskRefs(in.TaskContext) || in.RequestID != "" && !gatewayOpaqueRef(in.RequestID) || in.Kind == "tool" && in.TargetRef <= 0 {
+		fail(w, 400, "节点请求引用无效。")
+		return false
+	}
+	return true
 }
 func gatewayFailure(w http.ResponseWriter, err error) {
 	switch {
@@ -103,6 +144,9 @@ func (s *server) getGateway(w http.ResponseWriter, r *http.Request, u store.User
 		gatewayFailure(w, e)
 		return
 	}
+	for i := range out.Config.Applications {
+		out.Config.Applications[i].CachePolicy = store.GatewayCachePolicy{}
+	}
 	out.Runtime.Configured = gatewayControlToken(ws.Slug) != ""
 	respond(w, 200, out)
 }
@@ -117,6 +161,12 @@ func (s *server) saveGateway(w http.ResponseWriter, r *http.Request, u store.Use
 	if !readJSONLimit(w, r, &in, 1<<20) {
 		return
 	}
+	for _, app := range in.Applications {
+		if app.CachePolicy.Enabled {
+			fail(w, 400, "完整回答缓存已关闭。")
+			return
+		}
+	}
 	out, e := s.store.SaveGatewayConfig(r.Context(), ws.ID, u.ID, in.ExpectedRevision, store.GatewayConfig{CatalogDigest: in.CatalogDigest, Enabled: in.Enabled, Applications: in.Applications, Providers: in.Providers})
 	if e != nil {
 		gatewayFailure(w, e)
@@ -125,13 +175,17 @@ func (s *server) saveGateway(w http.ResponseWriter, r *http.Request, u store.Use
 	respond(w, 200, out)
 }
 func (s *server) exportGateway(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	query, err := exactQuery(r, "providerId")
+	if err != nil || (query.Has("providerId") && strings.TrimSpace(query.Get("providerId")) == "") {
+		gatewayFailure(w, store.ErrInvalid)
+		return
+	}
 	out, e := s.store.GatewayOverview(r.Context(), ws.ID, u.ID)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="scarlet-gateway-config.json"`)
-	if id := r.URL.Query().Get("providerId"); id != "" {
+	if id := query.Get("providerId"); id != "" {
 		root := ""
 		routes := map[string]store.GatewayProvider{}
 		for _, p := range out.Config.Providers {
@@ -183,6 +237,10 @@ func (s *server) exportGateway(w http.ResponseWriter, r *http.Request, u store.U
 		out.Config.Applications = apps
 	}
 
+	for i := range out.Config.Applications {
+		out.Config.Applications[i].CachePolicy = store.GatewayCachePolicy{}
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="scarlet-gateway-config.json"`)
 	respond(w, 200, out.Config)
 }
 func (s *server) createGatewayCredential(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
@@ -213,30 +271,59 @@ func (s *server) revokeGatewayCredential(w http.ResponseWriter, r *http.Request,
 	}
 	w.WriteHeader(204)
 }
-func gatewayPagination(r *http.Request) (after int64, limit int, err error) {
-	limit = 100
-	if v := r.URL.Query().Get("after"); v != "" {
-		after, err = strconv.ParseInt(v, 10, 64)
+func gatewayPagination(r *http.Request) (int64, int, error) {
+	return parseAfterLimit(r, 100)
+}
+
+func parseAfterLimit(r *http.Request, defaultLimit int) (after int64, limit int, err error) {
+	limit = defaultLimit
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return
+	}
+	return parseAfterLimitValues(query, defaultLimit)
+}
+
+func parseAfterLimitValues(query url.Values, defaultLimit int) (after int64, limit int, err error) {
+	limit = defaultLimit
+	if values, ok := query["after"]; ok {
+		if len(values) != 1 {
+			return 0, 0, store.ErrInvalid
+		}
+		after, err = strconv.ParseInt(values[0], 10, 64)
 		if err != nil {
 			return
 		}
 	}
-	if v := r.URL.Query().Get("limit"); v != "" {
-		limit, err = strconv.Atoi(v)
+	if values, ok := query["limit"]; ok {
+		if len(values) != 1 {
+			return 0, 0, store.ErrInvalid
+		}
+		limit, err = strconv.Atoi(values[0])
 	}
 	return
 }
 func (s *server) getGatewayAudit(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
-	after, limit, e := gatewayPagination(r)
+	query, e := exactQuery(r, "after", "limit", "providerId")
+	if e != nil || (query.Has("providerId") && strings.TrimSpace(query.Get("providerId")) == "") {
+		gatewayFailure(w, store.ErrInvalid)
+		return
+	}
+	after, limit, e := parseAfterLimitValues(query, 100)
 	if e != nil {
 		gatewayFailure(w, store.ErrInvalid)
 		return
 	}
-	out, e := s.store.GatewayAuditRoute(r.Context(), ws.ID, u.ID, after, limit, r.URL.Query().Get("providerId"))
+	read := s.store.GatewayAuditRoute
+	if strings.HasSuffix(r.URL.Path, "/export") {
+		read = s.store.GatewayAuditRouteExport
+	}
+	out, e := read(r.Context(), ws.ID, u.ID, after, limit, query.Get("providerId"))
 	if e != nil {
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	if strings.HasSuffix(r.URL.Path, "/export") {
 		w.Header().Set("Content-Disposition", `attachment; filename="scarlet-gateway-audit.json"`)
 	}
@@ -257,8 +344,13 @@ func (s *server) getGatewayResponseTarget(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) getGatewayReservations(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	query, err := exactQuery(r, "after", "limit")
+	if err != nil {
+		gatewayFailure(w, err)
+		return
+	}
 	limit := 100
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	if raw := query.Get("limit"); raw != "" {
 		var e error
 		limit, e = strconv.Atoi(raw)
 		if e != nil {
@@ -266,7 +358,7 @@ func (s *server) getGatewayReservations(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	after := r.URL.Query().Get("after")
+	after := query.Get("after")
 	items, e := s.store.GatewayReservations(r.Context(), ws.ID, u.ID, after, limit)
 	if e != nil {
 		gatewayFailure(w, e)
@@ -276,11 +368,12 @@ func (s *server) getGatewayReservations(w http.ResponseWriter, r *http.Request, 
 	if len(items) > 0 {
 		next, _ = items[len(items)-1]["id"].(string)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, map[string]any{"items": items, "nextCursor": next})
 }
 func (s *server) resolveGateway(w http.ResponseWriter, r *http.Request) {
 	var in store.GatewayResolveInput
-	if !readJSONLimit(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
 		return
 	}
 	out, e := s.store.ResolveGateway(r.Context(), in)
@@ -292,9 +385,14 @@ func (s *server) resolveGateway(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) authorizeGateway(w http.ResponseWriter, r *http.Request) {
 	var in store.GatewayAuthorizeInput
-	if !readJSONLimit(w, r, &in, 16384) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 16384) || !gatewayMachine(w, r, in.WorkspaceSlug) {
 		return
 	}
+	if !gatewayOpaqueRef(in.RequestID) || in.ParentRequestID != "" && !gatewayOpaqueRef(in.ParentRequestID) || !validNodeTaskRefs(in.TaskContext) || in.Kind == "tool" && in.TargetRef <= 0 {
+		fail(w, 400, "节点请求引用无效。")
+		return
+	}
+	in.ResultsOnly = true
 	out, e := s.store.AuthorizeGateway(r.Context(), in)
 	if e != nil {
 		gatewayFailure(w, e)
@@ -302,17 +400,7 @@ func (s *server) authorizeGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, out)
 }
-func (s *server) settleGateway(w http.ResponseWriter, r *http.Request) {
-	var in store.GatewaySettlement
-	if !readJSONLimit(w, r, &in, 131072) || !gatewayMachine(w, r, in.WorkspaceSlug) {
-		return
-	}
-	if e := s.store.SettleGateway(r.Context(), in); e != nil {
-		gatewayFailure(w, e)
-		return
-	}
-	respond(w, 200, map[string]bool{"accepted": true})
-}
+
 func (s *server) heartbeatGateway(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		WorkspaceSlug string   `json:"workspaceSlug"`
@@ -322,14 +410,22 @@ func (s *server) heartbeatGateway(w http.ResponseWriter, r *http.Request) {
 		Capabilities  []string `json:"capabilities"`
 		Version       string   `json:"version"`
 	}
-	if !readJSONLimit(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+		return
+	}
+	if len(in.ID) != 64 || !gatewayOpaqueRef(in.ID) || in.Version != "scarlet-gateway-v4" {
+		fail(w, 400, "节点标识或协议无效。")
+		return
+	}
+	nonce, ok := gatewayReceiptChallenge(w, r)
+	if !ok {
 		return
 	}
 	if e := s.store.GatewayHeartbeat(r.Context(), in.WorkspaceSlug, store.GatewayNode{ID: in.ID, Status: in.Status, Failures: in.Failures, Capabilities: in.Capabilities, Version: in.Version}); e != nil {
 		gatewayFailure(w, e)
 		return
 	}
-	respond(w, 200, map[string]bool{"accepted": true})
+	confirmGatewayWrite(w, nonce, in.ID, map[string]bool{"accepted": true})
 }
 
 func (s *server) exportGatewayMachineAudit(w http.ResponseWriter, r *http.Request) {
@@ -347,46 +443,16 @@ func (s *server) exportGatewayMachineAudit(w http.ResponseWriter, r *http.Reques
 		gatewayFailure(w, e)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	respond(w, 200, page)
 }
 
-func (s *server) recordGatewayDenied(w http.ResponseWriter, r *http.Request) {
-	var in store.GatewayDeniedEvent
-	if !readJSONLimit(w, r, &in, 65536) || !gatewayMachine(w, r, in.WorkspaceSlug) {
-		return
-	}
-	out, e := s.store.RecordGatewayDenied(r.Context(), in)
-	if e != nil {
-		gatewayFailure(w, e)
-		return
-	}
-	respond(w, 200, out)
+// A retired node must never supply a body for the controller to parse or persist.
+func retiredGatewayCache(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	fail(w, http.StatusGone, "网关仅接收处理结果，完整回答缓存接口已关闭。")
 }
 
-func (s *server) getGatewayCache(w http.ResponseWriter, r *http.Request) {
-	var in store.GatewayCacheScope
-	if !readJSONLimit(w, r, &in, 16384) || !gatewayMachine(w, r, in.WorkspaceSlug) {
-		return
-	}
-	out, e := s.store.GetGatewayCache(r.Context(), in)
-	if e != nil {
-		gatewayFailure(w, e)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	respond(w, 200, out)
-}
-func (s *server) putGatewayCache(w http.ResponseWriter, r *http.Request) {
-	var in store.GatewayCachePut
-	if !readJSONLimit(w, r, &in, 2<<20) || !gatewayMachine(w, r, in.WorkspaceSlug) {
-		return
-	}
-	if e := s.store.PutGatewayCache(r.Context(), in); e != nil {
-		gatewayFailure(w, e)
-		return
-	}
-	respond(w, 200, map[string]bool{"accepted": true})
-}
 func (s *server) invalidateGatewayCache(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var in struct {
 		ApplicationID string `json:"applicationId"`

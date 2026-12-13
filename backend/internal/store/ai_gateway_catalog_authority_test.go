@@ -222,3 +222,43 @@ func TestGatewayToolSourceClockUsesPersistedAncestorUnionOnly(t *testing.T) {
 		t.Fatal("unused app document blocked a tool without source context", e)
 	}
 }
+
+func TestReviewedCatalogCannotBeReplacedByGatewaySelectingDraft(t *testing.T) {
+	f, in := gatewayTestSetup(t, 1_000_000, 10000, 1_000_000)
+	ctx := t.Context()
+	c := aisecurity.DefaultConfig()
+	c.Policy.AllowedModelRegions = []string{"US"}
+	c.Applications = []aisecurity.Application{{ID: in.ApplicationID, Enabled: true, PrincipalIDs: []string{in.PrincipalID}, ModelIDs: []string{in.ModelID}}}
+	c.Principals = []aisecurity.Principal{{ID: in.PrincipalID, Enabled: true, ApplicationIDs: []string{in.ApplicationID}}}
+	c.Models = []aisecurity.Model{{ID: in.ModelID, Enabled: true, EndpointRef: "model", Provider: "openai", Region: "US", AllowedApplicationIDs: []string{in.ApplicationID}}}
+	saved, err := f.repo.SaveAISecurityConfiguration(ctx, f.ws.ID, f.user.ID, 0, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := aisecurity.ConfigDigest(c)
+	if _, err = f.pool.Exec(ctx, `UPDATE plume.ai_security_configurations SET published_revision=revision,published_configuration=configuration,published_digest=$2,published_by=updated_by,published_at=now() WHERE workspace_id=$1`, f.ws.ID, pub); err != nil {
+		t.Fatal(err)
+	}
+	c.Policy.Version = "unreviewed"
+	if _, err = f.repo.SaveAISecurityConfiguration(ctx, f.ws.ID, f.user.ID, saved.Revision, c); err != nil {
+		t.Fatal(err)
+	}
+	g := gatewayTestConfig(1_000_000, 10000, 1_000_000)
+	g.CatalogDigest = aisecurity.ConfigDigest(c)
+	g.Providers[0].Region = "US"
+	if _, err = f.repo.SaveGatewayConfig(ctx, f.ws.ID, f.user.ID, 1, g); err != nil {
+		t.Fatal(err)
+	}
+	in.CatalogDigest = g.CatalogDigest
+	if _, err = f.repo.AuthorizeGateway(ctx, in); !errors.Is(err, ErrForbidden) {
+		t.Fatal("draft authorized", err)
+	}
+	g.CatalogDigest = pub
+	if _, err = f.repo.SaveGatewayConfig(ctx, f.ws.ID, f.user.ID, 2, g); err != nil {
+		t.Fatal(err)
+	}
+	in.CatalogDigest = pub
+	if _, err = f.repo.AuthorizeGateway(ctx, in); err != nil {
+		t.Fatal("published catalog refused", err)
+	}
+}

@@ -8,10 +8,11 @@ import (
 	"time"
 )
 
-func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor, runID int64, findingID, reason string, duration int) (ControlAction, error) {
+func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor, runID int64, findingID string, duration int) (ControlAction, error) {
 	if s.pool.Config().MaxConns < 2 {
 		return ControlAction{}, ErrConflict
 	}
+	requestedID := findingID
 	var actionID int64
 	var e error
 	for attempt := 0; ; attempt++ {
@@ -22,6 +23,25 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 			}
 			if !checkEditor(role) {
 				return ErrForbidden
+			}
+			run, e := readScenarioCheckRun(ctx, tx, ws, runID)
+			if e != nil {
+				return e
+			}
+			key, e := loadFlowResultKey(ctx, tx, ws)
+			if e != nil {
+				return e
+			}
+			// V3 links are stored under original IDs. Recover the ID only
+			// from this authorized run before locking and looking up retries.
+			findingID = requestedID
+			if run.EngineVersion == "results-v3" {
+				for _, f := range run.Findings {
+					if scenarioFindingRef(key, f.ID) == requestedID {
+						findingID = f.ID
+						break
+					}
+				}
 			}
 			var locked bool
 			if e = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("scenario-remediation:%d:%d:%s", ws, runID, findingID)).Scan(&locked); e != nil {
@@ -35,10 +55,6 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 				return nil
 			}
 			if !errors.Is(e, pgx.ErrNoRows) {
-				return e
-			}
-			run, e := readScenarioCheckRun(ctx, tx, ws, runID)
-			if e != nil {
 				return e
 			}
 			var frozen *ScenarioCheckFinding
@@ -60,6 +76,13 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 				return e
 			}
 			scope := *run.Scope
+			issued := run.EngineVersion == scenarioCheckEngineVersion
+			if issued {
+				scope, e = resolveEvidenceResultScope(ctx, tx, ws, scope)
+				if e != nil {
+					return e
+				}
+			}
 			now := time.Now().UTC()
 			span := scope.To.Sub(scope.From)
 			if span > time.Hour {
@@ -73,7 +96,11 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 			}
 			var latest *ScenarioCheckFinding
 			for i := range current.Findings {
-				if current.Findings[i].ID == findingID {
+				id := current.Findings[i].ID
+				if issued {
+					id = scenarioFindingRef(key, id)
+				}
+				if id == findingID {
 					latest = &current.Findings[i]
 				}
 			}
@@ -81,7 +108,11 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 				return ErrConflict
 			}
 			target := latest.Remediation.Target
-			if target.RuntimeSourceID != old.RuntimeSourceID || target.Method != old.Method || runtimeRoute(target.Route) != runtimeRoute(old.Route) {
+			route := target.Route
+			if issued {
+				route = key.runtimeRoute(route)
+			}
+			if target.RuntimeSourceID != old.RuntimeSourceID || target.Method != old.Method || runtimeRoute(route) != runtimeRoute(old.Route) {
 				return ErrConflict
 			}
 			var checkAsset int64
@@ -91,13 +122,13 @@ func (s *Store) proposeScenarioRuntimeRemediation(ctx context.Context, ws, actor
 				return e
 			}
 			prefix := fmt.Sprintf("场景检查#%d/%s：", runID, findingID)
-			e = tx.QueryRow(ctx, `SELECT id FROM plume.control_actions WHERE workspace_id=$1 AND check_id=$2 AND asset_id=$3 AND kind='block_api' AND runtime_source_id=$4 AND spec->>'service'=$5 AND spec->>'method'=$6 AND spec->>'route'=$7 AND left(reason,char_length($8))=$8 ORDER BY id LIMIT 1`, ws, *frozen.CheckID, checkAsset, target.RuntimeSourceID, service, target.Method, target.Route, prefix).Scan(&actionID)
+			e = tx.QueryRow(ctx, `SELECT id FROM plume.control_actions WHERE workspace_id=$1 AND check_id=$2 AND asset_id=$3 AND kind='block_api' AND runtime_source_id=$4 AND spec->>'service' IN ($5,$9) AND spec->>'method'=$6 AND spec->>'route'=$7 AND left(reason,char_length($8))=$8 ORDER BY id LIMIT 1`, ws, *frozen.CheckID, checkAsset, target.RuntimeSourceID, service, target.Method, target.Route, prefix, key.service(service)).Scan(&actionID)
 			if errors.Is(e, pgx.ErrNoRows) {
 				target.AssetID = checkAsset
 				target.CheckID = *frozen.CheckID
-				target.Reason = prefix + reason
+				target.Reason = "scenario_finding"
 				target.DurationMinutes = duration
-				action, e := s.CreateControlAction(ctx, ws, actor, *target)
+				action, e := s.createControlAction(ctx, ws, actor, *target, prefix)
 				if e != nil {
 					return e
 				}

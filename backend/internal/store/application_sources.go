@@ -2,16 +2,14 @@ package store
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/applicationresult"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -38,6 +36,7 @@ type ApplicationSubmission struct {
 	Items      []ApplicationObservation `json:"items"`
 }
 type ApplicationReceipt struct {
+	BatchID  string `json:"batchId"`
 	ID       int64  `json:"id"`
 	Status   string `json:"status"`
 	Replayed bool   `json:"replayed"`
@@ -45,32 +44,8 @@ type ApplicationReceipt struct {
 
 var applicationFactKeys = []string{"application_name", "application_vendor", "application_model", "application_region", "application_retention", "application_training_use", "application_service_audience", "application_knowledge_bases", "application_tools", "application_data_categories"}
 
-var applicationCredentialValue = regexp.MustCompile(`(?i)(?:\bbearer\s+\S{8,}|(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|passwd|authorization|credential)["']?\s*[:=]\s*\S+|-----BEGIN[^\r\n]*PRIVATE KEY-----|\b(?:sk-(?:proj-|ant-)?|gh[opusr]_|github_pat_|xox[baprs]-|AIza)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`)
-var applicationCloudAccessKey = regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)
-var applicationBasicAuthorization = regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]+={0,2})`)
-var applicationMetadataURL = regexp.MustCompile(`https?://[^\s<>"']+`)
-
-func validApplicationFact(value string) bool {
-	if !validOptionalActivityText(value, 1000) || strings.IndexFunc(value, unicode.IsControl) >= 0 || applicationCredentialValue.MatchString(value) || applicationCloudAccessKey.MatchString(value) {
-		return false
-	}
-	for _, match := range applicationBasicAuthorization.FindAllStringSubmatch(value, -1) {
-		decoded, err := base64.StdEncoding.DecodeString(match[1])
-		if err == nil && strings.ContainsRune(string(decoded), ':') {
-			return false
-		}
-	}
-	for _, raw := range applicationMetadataURL.FindAllString(value, -1) {
-		u, err := url.Parse(raw)
-		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return false
-		}
-	}
-	return true
-}
-
 func validApplicationSubmission(in ApplicationSubmission) bool {
-	if !validCheckText(in.BatchID, 100) || !slices.Contains([]string{"success", "error"}, in.Status) || len(in.Items) > 50 || in.ObservedAt.IsZero() || in.ObservedAt.After(time.Now().Add(5*time.Minute)) || in.Status == "error" && len(in.Items) != 0 {
+	if !applicationresult.ValidBatchID(in.BatchID) || !slices.Contains([]string{"success", "error"}, in.Status) || len(in.Items) > 50 || in.ObservedAt.IsZero() || in.ObservedAt.After(time.Now().Add(5*time.Minute)) || in.Status == "error" && len(in.Items) != 0 {
 		return false
 	}
 	seen := map[int64]bool{}
@@ -80,7 +55,7 @@ func validApplicationSubmission(in ApplicationSubmission) bool {
 		}
 		seen[item.AssetID] = true
 		for key, value := range item.Facts {
-			if !slices.Contains(applicationFactKeys, key) || !validApplicationFact(value) {
+			if !applicationresult.Valid(key, value) {
 				return false
 			}
 		}
@@ -106,7 +81,7 @@ func (s *Store) ListApplicationSources(ctx context.Context, ws, actor int64) ([]
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, applicationSourceSelect+` ORDER BY s.id DESC LIMIT 200`, ws)
+		rows, err := tx.Query(ctx, applicationSourceSelect+` ORDER BY s.revoked_at IS NOT NULL, s.id DESC LIMIT 200`, ws)
 		if err != nil {
 			return err
 		}
@@ -121,7 +96,7 @@ func (s *Store) CreateApplicationSource(ctx context.Context, ws, actor int64, in
 	if in.MaxAgeMinutes == 0 {
 		in.MaxAgeMinutes = 60
 	}
-	if !validCheckText(in.Name, 80) || len(in.AssetIDs) < 1 || len(in.AssetIDs) > 50 || in.MaxAgeMinutes < 5 || in.MaxAgeMinutes > 43200 || !digestPattern.MatchString(digest) {
+	if !validCheckText(in.Name, 80) || dataformat.SensitiveLabel(in.Name) || len(in.AssetIDs) < 1 || len(in.AssetIDs) > 50 || in.MaxAgeMinutes < 5 || in.MaxAgeMinutes > 43200 || !digestPattern.MatchString(digest) {
 		return result, ErrInvalid
 	}
 	seen := map[int64]bool{}
@@ -152,6 +127,9 @@ func (s *Store) CreateApplicationSource(ctx context.Context, ws, actor int64, in
 			return err
 		}
 		result, err = scanApplicationSource(tx.QueryRow(ctx, applicationSourceSelect+` AND s.id=$2`, ws, id))
+		if err == nil {
+			err = queueAssessmentRefresh(ctx, tx, ws, 0, in.AssetIDs)
+		}
 		return err
 	})
 	return result, storeError(err)
@@ -165,14 +143,12 @@ func (s *Store) RevokeApplicationSource(ctx context.Context, ws, actor, id int64
 		if role != "owner" {
 			return ErrForbidden
 		}
-		tag, err := tx.Exec(ctx, `UPDATE plume.application_sources SET revoked_at=COALESCE(revoked_at,now()) WHERE workspace_id=$1 AND id=$2`, ws, id)
+		var affected []int64
+		err = tx.QueryRow(ctx, `UPDATE plume.application_sources SET revoked_at=COALESCE(revoked_at,now()) WHERE workspace_id=$1 AND id=$2 RETURNING asset_ids`, ws, id).Scan(&affected)
 		if err != nil {
-			return err
+			return storeError(err)
 		}
-		if tag.RowsAffected() != 1 {
-			return ErrNotFound
-		}
-		return nil
+		return queueAssessmentRefresh(ctx, tx, ws, 0, affected)
 	}))
 }
 func (s *Store) ReceiveApplicationObservation(ctx context.Context, digest string, in ApplicationSubmission) (ApplicationReceipt, error) {
@@ -204,8 +180,19 @@ func (s *Store) ReceiveApplicationObservation(ctx context.Context, digest string
 		payloadDigest := assessmentDigest(in)
 		if err == nil {
 			if oldDigest != payloadDigest {
-				return ErrConflict
+				// The original digest preserves wire order and the timestamp offset.
+				// Compare stored facts for equivalent batches without rewriting history.
+				var same bool
+				err = tx.QueryRow(ctx, `SELECT status=$2 AND observed_at=$3 AND items @> $4::jsonb AND items <@ $4::jsonb
+					FROM plume.application_batches WHERE id=$1`, result.ID, in.Status, in.ObservedAt, in.Items).Scan(&same)
+				if err != nil {
+					return err
+				}
+				if !same {
+					return ErrConflict
+				}
 			}
+			result.BatchID = in.BatchID
 			result.Replayed = true
 			return nil
 		}
@@ -215,24 +202,30 @@ func (s *Store) ReceiveApplicationObservation(ctx context.Context, digest string
 		if in.ObservedAt.Before(time.Now().Add(-time.Duration(age) * time.Minute)) {
 			return ErrInvalid
 		}
+		changed := true
 		if latest != nil {
 			var at time.Time
-			if err = tx.QueryRow(ctx, `SELECT observed_at FROM plume.application_batches WHERE source_id=$1 AND id=$2`, source, *latest).Scan(&at); err != nil {
+			if err = tx.QueryRow(ctx, `SELECT observed_at, status<>$3 OR observed_at+make_interval(mins=>$4)<now() OR NOT(items @> $5::jsonb AND items <@ $5::jsonb)
+                FROM plume.application_batches WHERE source_id=$1 AND id=$2`, source, *latest, in.Status, age, in.Items).Scan(&at, &changed); err != nil {
 				return err
 			}
 			if in.ObservedAt.Before(at) {
 				return ErrConflict
 			}
 		}
+		assetIDs := make([]int64, 0, len(in.Items))
 		for _, item := range in.Items {
 			if !slices.Contains(scope, item.AssetID) {
 				return ErrForbidden
 			}
-			var exists bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM plume.assets WHERE workspace_id=$1 AND id=$2)`, ws, item.AssetID).Scan(&exists); err != nil {
+			assetIDs = append(assetIDs, item.AssetID)
+		}
+		if len(assetIDs) > 0 {
+			var count int
+			if err = tx.QueryRow(ctx, `SELECT count(*) FROM plume.assets WHERE workspace_id=$1 AND id=ANY($2)`, ws, assetIDs).Scan(&count); err != nil {
 				return err
 			}
-			if !exists {
+			if count != len(assetIDs) {
 				return ErrNotFound
 			}
 		}
@@ -241,7 +234,10 @@ func (s *Store) ReceiveApplicationObservation(ctx context.Context, digest string
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE plume.application_sources SET latest_batch_id=$2 WHERE id=$1`, source, result.ID)
-		result.Status = in.Status
+		result.BatchID, result.Status = in.BatchID, in.Status
+		if err == nil && changed {
+			err = queueAssessmentRefresh(ctx, tx, ws, 0, scope)
+		}
 		return err
 	})
 	return result, storeError(err)
@@ -249,7 +245,7 @@ func (s *Store) ReceiveApplicationObservation(ctx context.Context, digest string
 
 // Application configuration is a source observation, never a legal or contractual conclusion.
 func applicationAssessmentFacts(ctx context.Context, tx pgx.Tx, ws, asset int64) ([]AssessmentFact, error) {
-	rows, err := tx.Query(ctx, `SELECT s.id,s.name,b.status,b.observed_at,b.items,
+	rows, err := tx.Query(ctx, `SELECT s.id,b.id,b.status,b.observed_at,b.items,
  b.observed_at+make_interval(mins=>s.max_age_minutes)>=now()
  FROM plume.application_sources s LEFT JOIN plume.application_batches b ON b.source_id=s.id AND b.id=s.latest_batch_id AND b.workspace_id=s.workspace_id
  WHERE s.workspace_id=$1 AND $2=ANY(s.asset_ids) AND s.revoked_at IS NULL
@@ -259,7 +255,7 @@ func applicationAssessmentFacts(ctx context.Context, tx pgx.Tx, ws, asset int64)
 	}
 	type observation struct {
 		id      int64
-		name    string
+		batchID *int64
 		status  *string
 		at      *time.Time
 		items   []ApplicationObservation
@@ -267,7 +263,7 @@ func applicationAssessmentFacts(ctx context.Context, tx pgx.Tx, ws, asset int64)
 	}
 	observations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
-		err := row.Scan(&o.id, &o.name, &o.status, &o.at, &o.items, &o.current)
+		err := row.Scan(&o.id, &o.batchID, &o.status, &o.at, &o.items, &o.current)
 		return o, err
 	})
 	if err != nil {
@@ -290,11 +286,11 @@ func applicationAssessmentFacts(ctx context.Context, tx pgx.Tx, ws, asset int64)
 		}
 		for _, key := range applicationFactKeys {
 			f := AssessmentFact{Key: key, State: "unknown", Source: "application_api", Record: fmt.Sprintf("application:%d", o.id), ObservedAt: o.at}
-			if selected != nil {
-				if value := strings.TrimSpace(selected.Facts[key]); value != "" && value != "unknown" {
+			if selected != nil && o.batchID != nil && selected.Facts[key] != "" {
+				if value, ok := applicationresult.Project(key, selected.Facts[key]); ok && value != "" && value != "unknown" {
 					f.State = "known"
 					f.Value = value
-					f.Record = fmt.Sprintf("application:%d/config:%s", o.id, assessmentDigest(selected.Facts))
+					f.Record = fmt.Sprintf("application:%d/run:%d", o.id, *o.batchID)
 				}
 			}
 			if f.State == "known" {
@@ -348,11 +344,8 @@ func applicationConfigurationSummary(facts []AssessmentFact, record string) Asse
 				result.Source = "application_api_conflict"
 				return result
 			}
-			if fact.State == "known" {
+			if fact.State == "known" && applicationresult.Valid(key, fact.Value) {
 				known, value = true, fact.Value
-				if runes := []rune(value); len(runes) > 80 {
-					value = string(runes[:80]) + "…（节选，完整值见来源事实）"
-				}
 				if fact.ObservedAt != nil && (result.ObservedAt == nil || fact.ObservedAt.Before(*result.ObservedAt)) {
 					result.ObservedAt = fact.ObservedAt
 				}

@@ -178,6 +178,12 @@ func TestTechnicalScenarioChecksHTTPRemediationAndEvidenceExports(t *testing.T) 
 	if action.Status != "proposed" || action.Kind != "revoke_select" || action.Spec.Role != "PUBLIC" || action.CheckID == nil {
 		t.Fatal("repair bypassed proposal approval or was not bound to a concrete check")
 	}
+	var scenarioNotesSafe bool
+	must(pool.QueryRow(ctx, `SELECT strpos(reason,$2)=0 AND NOT EXISTS(SELECT FROM plume.control_action_events WHERE action_id=$1 AND strpos(note,$2)>0) FROM plume.control_actions WHERE id=$1`, action.ID, proposal["reason"]).Scan(&scenarioNotesSafe))
+	if !scenarioNotesSafe || action.Reason == "Synthetic approved access-control baseline" {
+		t.Fatal("scenario operator note was retained")
+	}
+
 	var duplicate store.ControlAction
 	must(json.Unmarshal(request("POST", remediationPath, proposal, ownerCookie, 201).Body.Bytes(), &duplicate))
 	if duplicate.ID != action.ID {
@@ -204,7 +210,7 @@ func TestTechnicalScenarioChecksHTTPRemediationAndEvidenceExports(t *testing.T) 
 	request("GET", exportPath+"zip", nil, foreignCookie, 404)
 	request("GET", exportPath+"pdf", nil, ownerCookie, 400)
 	html := request("GET", exportPath+"html", nil, viewerCookie, 200)
-	if strings.Contains(html.Body.String(), "<script>fixture()</script>") || !strings.Contains(html.Body.String(), "&lt;script&gt;fixture()&lt;/script&gt;") || !strings.Contains(html.Body.String(), "监管与检查报告要求对照") {
+	if strings.Contains(html.Body.String(), "<script>fixture()</script>") || strings.Contains(html.Body.String(), "fixture()") || !strings.Contains(html.Body.String(), "监管与检查报告要求对照") {
 		t.Fatal("HTML evidence report was unsafe or omitted report requirements")
 	}
 	var report scenarioCheckReport
@@ -215,7 +221,7 @@ func TestTechnicalScenarioChecksHTTPRemediationAndEvidenceExports(t *testing.T) 
 	csvResponse := request("GET", exportPath+"csv", nil, viewerCookie, 200)
 	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(csvResponse.Body.String(), "\ufeff"))).ReadAll()
 	must(err)
-	if len(rows) < 2 || !strings.HasPrefix(rows[1][1], "'=SUM") {
+	if len(rows) < 2 || !strings.Contains(rows[1][1], fmt.Sprint(asset.ID)) || strings.Contains(csvResponse.Body.String(), "=SUM") {
 		t.Fatal("CSV evidence names were interpreted as formulas")
 	}
 	zipResponse := request("GET", exportPath+"zip", nil, viewerCookie, 200)

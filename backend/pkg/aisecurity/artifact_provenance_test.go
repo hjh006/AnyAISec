@@ -37,6 +37,13 @@ func TestArtifactProvenanceRequiresIndependentPublisherPin(t *testing.T) {
 		check[1].Signature != "verified" || check[1].CatalogMatch != "endpoint_observation_required" || !slices.Equal(check[1].ApplicationIDs, []string{"app"}) {
 		t.Fatalf("verification lost signature or dependent application: %+v", check)
 	}
+	for _, malformed := range []string{model.Signature + "!", strings.ToUpper(model.Signature)} {
+		policy.Statements[0].Signature = malformed
+		if ValidateConfig(cfg) == nil || ArtifactProvenanceResults(cfg)[0].Signature != "invalid" {
+			t.Fatal("malformed signature was presented as verified")
+		}
+	}
+	policy.Statements[0].Signature = model.Signature
 	cfg.Models[0].Version = "drifted-version"
 	if check := ArtifactProvenanceResults(cfg)[0]; check.CatalogMatch != "mismatch" || check.Signature != "verified" {
 		t.Fatal("catalog drift was confused with a signature failure")

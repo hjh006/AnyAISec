@@ -49,3 +49,42 @@ func ValidateDiscoveryConnection(c DiscoveryConfig, connection DiscoveryConnecti
 	}
 	return nil
 }
+
+// CheckConnectionSettings performs no dial. In particular, MongoDB SRV names
+// are checked syntactically without asking the driver to resolve the seed list.
+func CheckConnectionSettings(c DiscoveryConfig, connection DiscoveryConnection) error {
+	if e := ValidateDiscoveryConnection(c, connection); e != nil {
+		return e
+	}
+	invalid := errors.New("请检查客户侧连接地址、授权数据库、凭据和 TLS 设置")
+	switch c.Provider {
+	case "postgresql":
+		cfg, e := parsePostgresConfig(connection.DSN, connection.AllowInsecureLoopback, connection.LocalDocker)
+		if e != nil || c.Database != "" && cfg.Database != c.Database {
+			return invalid
+		}
+		if len(c.Scopes) > 0 {
+			return ValidatePostgreSQLSchemas(c.Scopes)
+		}
+	case "openmetadata":
+		if connection.Token == "" || len(connection.Token) > 8192 || strings.ContainsAny(connection.Token, "\r\n") {
+			return invalid
+		}
+		if !connection.LocalDocker {
+			if _, e := metadataURL(connection.DSN, connection.AllowInsecureLoopback); e != nil {
+				return invalid
+			}
+		}
+	case "mongodb":
+		if _, _, e := mongoDiscoveryURI(connection.DSN, c.Database); e != nil {
+			return invalid
+		}
+	case "mysql", "mariadb":
+		if _, e := mysqlDiscoveryConfig(c, connection.DSN, connection.AllowInsecureLoopback, connection.LocalDocker); e != nil {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	return nil
+}

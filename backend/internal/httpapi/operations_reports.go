@@ -25,16 +25,21 @@ func (s *server) operationsReportRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+base+"/operations-report-schedules/{schedule}", s.workspace(false, s.saveOperationsReportSchedule))
 	mux.HandleFunc("POST "+base+"/operations-report-schedules/{schedule}/run", s.workspace(false, s.runOperationsReportSchedule))
 }
-func runtimeEvidenceQuery(w http.ResponseWriter, r *http.Request) (*store.RuntimeEvidenceScope, bool) {
-	q := r.URL.Query()
+func runtimeEvidenceQuery(w http.ResponseWriter, r *http.Request, extra ...string) (*store.RuntimeEvidenceScope, bool) {
+	fields := []string{"sourceId", "service", "method", "route", "subjectRef", "clientIp", "from", "to"}
+	q, err := exactQuery(r, append(fields, extra...)...)
+	if err != nil || q.Has("sourceId") && q.Get("sourceId") == "" {
+		fail(w, http.StatusBadRequest, "请检查范围参数的名称、编码及重复项。")
+		return nil, false
+	}
 	scope := store.RuntimeEvidenceScope{}
 	present := false
-	for _, key := range []string{"sourceId", "service", "method", "route", "subjectRef", "clientIp", "from", "to"} {
-		if len(q[key]) > 1 {
-			fail(w, 400, "范围参数不可重复。")
-			return nil, false
-		}
+	for _, key := range fields {
 		present = present || q.Get(key) != ""
+	}
+	if q.Get("clientIp") != "" {
+		fail(w, 400, "请使用来源、路由代号和时间范围筛选。")
+		return nil, false
 	}
 	if !present {
 		return nil, true
@@ -48,6 +53,10 @@ func runtimeEvidenceQuery(w http.ResponseWriter, r *http.Request) (*store.Runtim
 	scope.Method = q.Get("method")
 	scope.Route = q.Get("route")
 	scope.SubjectRef = q.Get("subjectRef")
+	if scope.SubjectRef != "" && scope.SourceID < 1 {
+		fail(w, 400, "主体引用必须限定来源。")
+		return nil, false
+	}
 	scope.ClientIP = q.Get("clientIp")
 	for key, target := range map[string]*time.Time{"from": &scope.From, "to": &scope.To} {
 		if q.Get(key) != "" {
@@ -69,7 +78,7 @@ func (s *server) runtimeEvidence(w http.ResponseWriter, r *http.Request, u store
 	if scope == nil {
 		scope = &store.RuntimeEvidenceScope{}
 	}
-	item, e := s.store.RuntimeEvidence(r.Context(), ws.ID, u.ID, *scope)
+	item, e := s.store.RuntimeEvidenceResult(r.Context(), ws.ID, u.ID, *scope)
 	if e != nil {
 		operationsFailure(w, e)
 		return
@@ -94,6 +103,10 @@ func (s *server) listOperationsReports(w http.ResponseWriter, r *http.Request, u
 func (s *server) createOperationsReport(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var in store.OperationsReportInput
 	if !readJSONLimit(w, r, &in, 8<<10) {
+		return
+	}
+	if in.Scope.ClientIP != "" || in.Scope.SubjectRef != "" && in.Scope.SourceID < 1 || in.Scope.ValueFingerprint != nil {
+		operationsFailure(w, store.ErrInvalid)
 		return
 	}
 	item, e := s.store.CreateOperationsReport(r.Context(), ws.ID, u.ID, in)

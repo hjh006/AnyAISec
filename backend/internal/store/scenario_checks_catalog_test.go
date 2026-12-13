@@ -72,7 +72,7 @@ func TestScenarioCatalogClassificationPositiveScopeAndInvalidation(t *testing.T)
 				if status == "error" {
 					input.ErrorCode = "collection_failed"
 				}
-				_, err = f.repo.SubmitDiscovery(ctx, token, input)
+				_, err = f.repo.SubmitDiscovery(ctx, token, CatalogFixtureResult(t, claim.Config, input))
 				must(err)
 			}
 			collect("success")
@@ -83,10 +83,10 @@ func TestScenarioCatalogClassificationPositiveScopeAndInvalidation(t *testing.T)
 				if entry.Kind == "table" {
 					tableAsset = entry.AssetID
 				}
-				if entry.Kind == "field" && entry.Field == "email" {
+				if entry.Kind == "field" && entry.Field == CatalogFixtureRef("field", provider, table.Database, table.Schema, table.Name, "email") {
 					emailAsset = entry.AssetID
 				}
-				if entry.Kind == "field" && entry.Field == "department" {
+				if entry.Kind == "field" && entry.Field == CatalogFixtureRef("field", provider, table.Database, table.Schema, table.Name, "department") {
 					departmentAsset = entry.AssetID
 				}
 			}
@@ -127,12 +127,12 @@ func TestScenarioCatalogClassificationPositiveScopeAndInvalidation(t *testing.T)
 					continue
 				}
 				var projected struct {
-					Fields       []collector.DiscoveryField `json:"fields"`
-					Current      bool                       `json:"current"`
-					RulesCurrent bool                       `json:"rulesCurrent"`
+					FieldCount   int  `json:"fieldCount"`
+					Current      bool `json:"current"`
+					RulesCurrent bool `json:"rulesCurrent"`
 				}
 				must(json.Unmarshal(evidence.Snapshot, &projected))
-				if evidence.Source != "discovery" || !projected.Current || !projected.RulesCurrent || len(projected.Fields) != 1 || projected.Fields[0].Name != "email" {
+				if evidence.Source != "discovery" || !projected.Current || !projected.RulesCurrent || projected.FieldCount != 1 || strings.Contains(string(evidence.Snapshot), `"fields"`) {
 					t.Fatalf("field evidence leaked another field or lost provenance: %+v", projected)
 				}
 			}

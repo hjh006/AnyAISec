@@ -195,7 +195,7 @@ func TestMediaOutputSingleInspectionAcrossExecutionPaths(t *testing.T) {
 				if path == "bifrost-envelope" {
 					u, _ := url.Parse(up.URL)
 					port, _ := strconv.Atoi(u.Port())
-					profile := BifrostProfile{Provider: "openai", Region: "CN", EndpointRef: "env:SCARLET_GATEWAY_ENDPOINT", BaseURL: "https://provider.example/v1", APIKeyEnv: "SCARLET_GATEWAY_PROVIDER_KEY", Models: []string{"enterprise", "public"}, Port: port}
+					profile := BifrostProfile{Provider: "openai", Region: "CN", EndpointRef: "env:SCARLET_GATEWAY_ENDPOINT", BaseURL: "https://127.0.0.1/v1", APIKeyEnv: "SCARLET_GATEWAY_PROVIDER_KEY", Models: []string{"enterprise", "public"}, Port: port}
 					for i := range c.Models {
 						c.Models[i].Provider = profile.Provider
 						o.Targets[c.Models[i].EndpointRef] = Target{URL: BifrostRuntimeURL(profile)}

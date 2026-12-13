@@ -37,7 +37,7 @@ type ActivityReference struct {
 }
 
 const activitySelect = `
-	SELECT p.id, p.asset_id, a.name, a.system, p.name, p.kind, p.purpose,
+	SELECT p.id, p.asset_id, ` + eventAssetNameSQL + `, a.system, p.name, p.kind, p.purpose,
 	       p.recipient, p.region, p.retention_policy, p.transfer_path, p.safeguards, p.created_at,p.revision,p.updated_at
 	FROM plume.activities p
 	JOIN plume.assets a ON a.workspace_id = p.workspace_id AND a.id = p.asset_id
@@ -67,6 +67,10 @@ func (s *Store) ListActivities(ctx context.Context, workspaceID int64, kind stri
 	if kind != "" && !validActivityKind(kind) {
 		return nil, ErrInvalid
 	}
+	key, err := loadFlowResultKey(ctx, s.pool, workspaceID)
+	if err != nil {
+		return nil, storeError(err)
+	}
 	rows, err := s.pool.Query(ctx, activitySelect+`
 		WHERE p.workspace_id = $1 AND ($2 = '' OR p.kind = $2)
 		  AND ($3 = 0::bigint OR p.asset_id = $3) AND ($4 = 0::bigint OR p.id < $4)
@@ -81,13 +85,23 @@ func (s *Store) ListActivities(ctx context.Context, workspaceID int64, kind stri
 		if err != nil {
 			return nil, err
 		}
+		activity.ActivityInput = key.activityInput(activity.ActivityInput)
 		activities = append(activities, activity)
 	}
 	return activities, rows.Err()
 }
 
 func (s *Store) Activity(ctx context.Context, workspaceID, id int64) (Activity, error) {
-	return scanActivity(s.pool.QueryRow(ctx, activitySelect+" WHERE p.workspace_id = $1 AND p.id = $2", workspaceID, id))
+	key, err := loadFlowResultKey(ctx, s.pool, workspaceID)
+	if err != nil {
+		return Activity{}, storeError(err)
+	}
+	a, err := scanActivity(s.pool.QueryRow(ctx, activitySelect+" WHERE p.workspace_id = $1 AND p.id = $2", workspaceID, id))
+	if err != nil {
+		return Activity{}, err
+	}
+	a.ActivityInput = key.activityInput(a.ActivityInput)
+	return a, nil
 }
 
 func validActivityInput(input ActivityInput) bool {
@@ -118,6 +132,11 @@ func (s *Store) CreateActivity(ctx context.Context, workspaceID, actorID int64, 
 		if !checkEditor(role) {
 			return ErrForbidden
 		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		input = key.activityInput(input)
 		var id int64
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO plume.activities (workspace_id, asset_id, name, kind, purpose, recipient, region,
@@ -189,6 +208,12 @@ func (s *Store) UpdateActivity(ctx context.Context, workspaceID, actorID, id int
 		if before.AssetID != input.AssetID {
 			return ErrInvalid
 		}
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		input.ActivityInput = key.activityInput(input.ActivityInput)
+		before.ActivityInput = key.activityInput(before.ActivityInput)
 		if before.ActivityInput == input.ActivityInput {
 			result = before
 			return nil
@@ -201,7 +226,7 @@ func (s *Store) UpdateActivity(ctx context.Context, workspaceID, actorID, id int
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO plume.activity_changes(workspace_id,activity_id,revision,actor_id,before_snapshot,after_snapshot)VALUES($1,$2,$3,$4,$5,$6)`, workspaceID, id, result.Revision, actorID, before, result); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO plume.activity_changes(workspace_id,activity_id,revision,actor_id,before_snapshot,after_snapshot)VALUES($1,$2,$3,$4,$5,$6)`, workspaceID, id, result.Revision, actorID, key.activitySnapshot(before), key.activitySnapshot(result)); err != nil {
 			return err
 		}
 		return markAssessmentsStale(ctx, tx, workspaceID, id, actorID)
@@ -220,14 +245,23 @@ func (s *Store) ActivityHistory(ctx context.Context, workspaceID, actorID, activ
 		if _, err := scanActivity(tx.QueryRow(ctx, activitySelect+` WHERE p.workspace_id=$1 AND p.id=$2`, workspaceID, activityID)); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT h.id,h.activity_id,h.revision,u.username,h.created_at,h.before_snapshot,h.after_snapshot FROM plume.activity_changes h JOIN plume.users u ON u.id=h.actor_id WHERE h.workspace_id=$1 AND h.activity_id=$2 AND ($3::bigint=0 OR h.id<$3) ORDER BY h.id DESC LIMIT $4`, workspaceID, activityID, before, limit)
+		key, err := loadFlowResultKey(ctx, tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT h.id,h.activity_id,h.revision,'成员 #' || h.actor_id::text,h.created_at,h.before_snapshot,h.after_snapshot FROM plume.activity_changes h WHERE h.workspace_id=$1 AND h.activity_id=$2 AND ($3::bigint=0 OR h.id<$3) ORDER BY h.id DESC LIMIT $4`, workspaceID, activityID, before, limit)
 		if err != nil {
 			return err
 		}
 		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ActivityChange, error) {
 			var item ActivityChange
 			err := row.Scan(&item.ID, &item.ActivityID, &item.Revision, &item.Actor, &item.CreatedAt, &item.Before, &item.After)
-			return item, err
+			if err != nil {
+				return ActivityChange{}, err
+			}
+			item.Before = key.activitySnapshot(item.Before)
+			item.After = key.activitySnapshot(item.After)
+			return item, nil
 		})
 		return err
 	})

@@ -75,7 +75,7 @@ func readRuntimeEvidenceWindow(ctx context.Context, tx pgx.Tx, ws int64, scope R
 		return out, e
 	}
 	args = append(args, limit)
-	rows, e := tx.Query(ctx, `SELECT a.id,src.id,src.name,src.service,src.kind,COALESCE(src.revoked_at IS NULL AND src.last_seen>now()-interval '1 day' AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=src.workspace_id AND m.user_id=src.actor_id AND m.role='owner'),false),a.observation,a.method,a.route,a.status,a.observed_at FROM plume.runtime_request_audit a JOIN plume.runtime_security_sources src ON src.id=a.source_id`+runtimeEvidenceWhere+` ORDER BY a.observed_at DESC,a.id DESC LIMIT $11`, args...)
+	rows, e := tx.Query(ctx, `SELECT a.id,src.id,src.name,src.service,src.kind,COALESCE(src.revoked_at IS NULL AND src.last_seen>now()-interval '1 day' AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=src.workspace_id AND m.user_id=src.actor_id AND m.role='owner'),false),a.observation,a.gateway_result_verified,a.method,a.route,a.status,a.observed_at FROM plume.runtime_request_audit a JOIN plume.runtime_security_sources src ON src.id=a.source_id`+runtimeEvidenceWhere+` ORDER BY a.observed_at DESC,a.id DESC LIMIT $11`, args...)
 	if e != nil {
 		return out, e
 	}
@@ -84,7 +84,7 @@ func readRuntimeEvidenceWindow(ctx context.Context, tx pgx.Tx, ws int64, scope R
 		var method, route string
 		var status int
 		var at time.Time
-		e := row.Scan(&item.ID, &item.SourceID, &item.Source, &item.Service, &item.Kind, &item.SourceCurrent, &item.Observation, &method, &route, &status, &at)
+		e := row.Scan(&item.ID, &item.SourceID, &item.Source, &item.Service, &item.Kind, &item.SourceCurrent, &item.Observation, &item.Observation.GatewayRouteVerified, &method, &route, &status, &at)
 		if item.Observation.Method == "" {
 			item.Observation.Method = method
 			item.Observation.Route = route
@@ -133,10 +133,14 @@ func (s *Store) SearchRuntimeValueFingerprint(ctx context.Context, ws, actor int
 		if e != nil {
 			return e
 		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		for _, entry := range window.Items {
 			for _, fingerprint := range entry.Observation.ValueFingerprints {
 				if fingerprint.KeyID == token.KeyID && fingerprint.Scope == token.Scope && fingerprint.Version == token.Version && fingerprint.Digest == token.Digest {
-					out = append(out, RuntimeValueMatch{SourceID: entry.SourceID, Source: entry.Source, Service: entry.Service, ObservedAt: entry.Observation.ObservedAt, Method: entry.Observation.Method, Route: entry.Observation.Route, SubjectRef: entry.Observation.SubjectRef, ClientIP: entry.Observation.ClientIP, Locator: fingerprint.Locator, Category: fingerprint.Category, Record: fmt.Sprintf("runtime-audit:%d", entry.ID)})
+					out = append(out, RuntimeValueMatch{SourceID: entry.SourceID, Source: operationsSourceLabel(entry.SourceID), Service: key.service(entry.Service), ObservedAt: entry.Observation.ObservedAt, Method: resultEnum(entry.Observation.Method, "GET", "POST", "PUT", "HEAD", "PATCH", "OPTIONS", "TRACE", "DELETE"), Route: key.runtimeRoute(entry.Observation.Route), Locator: key.ref("field", fingerprint.Locator), Category: resultEnum(fingerprint.Category, "email", "phone", "national_id", "financial_account", "credential", "personal_name", "address", "ip_address"), Record: fmt.Sprintf("runtime-audit:%d", entry.ID)})
 				}
 			}
 		}

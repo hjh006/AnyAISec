@@ -22,7 +22,7 @@ func (s *Store) ProposeScenarioCheckRemediation(ctx context.Context, ws, actor, 
 		return ControlAction{}, ErrInvalid
 	}
 	if findingID != "pg_public_select" {
-		return s.proposeScenarioRuntimeRemediation(ctx, ws, actor, runID, findingID, reason, durationMinutes)
+		return s.proposeScenarioRuntimeRemediation(ctx, ws, actor, runID, findingID, durationMinutes)
 	}
 	// ponytail: existing transaction-owning workflows need two pool connections;
 	// use shared transaction helpers if single-connection support is required.
@@ -101,6 +101,13 @@ func (s *Store) ProposeScenarioCheckRemediation(ctx context.Context, ws, actor, 
 					if e = json.Unmarshal(evidence.Snapshot, &stored); e != nil {
 						return e
 					}
+					var ref scenarioEvidenceResult
+					if e = json.Unmarshal(evidence.Snapshot, &ref); e != nil {
+						return e
+					}
+					if ref.ObservationID > 0 {
+						stored.CurrentRevision = ref.Revision
+					}
 					frozenSource = &stored
 					break
 				}
@@ -169,9 +176,9 @@ func (s *Store) ProposeScenarioCheckRemediation(ctx context.Context, ws, actor, 
 					return ErrConflict
 				}
 				target.CheckID = checkID
-				target.Reason = prefix + reason
+				target.Reason = "scenario_finding"
 				target.DurationMinutes = durationMinutes
-				action, e := s.CreateControlAction(ctx, ws, actor, *target)
+				action, e := s.createControlAction(ctx, ws, actor, *target, prefix)
 				if e != nil {
 					return e
 				}
@@ -205,7 +212,14 @@ func (s *Store) ProposeScenarioCheckRemediation(ctx context.Context, ws, actor, 
 }
 
 func scenarioSamePostgresTarget(frozen, current *scenarioPostgresSource) bool {
-	if frozen == nil || current == nil || !current.Current || frozen.SourceRevision == nil || current.SourceRevision == nil {
+	if frozen == nil || current == nil || !current.Current {
+		return false
+	}
+	// New snapshots bind to the exact database observation row and revision.
+	if frozen.ObservationID != 0 {
+		return frozen.ObservationID == current.ObservationID && frozen.CurrentRevision == current.CurrentRevision
+	}
+	if frozen.SourceRevision == nil || current.SourceRevision == nil {
 		return false
 	}
 	return *frozen.SourceRevision == *current.SourceRevision && frozen.CurrentRevision == current.CurrentRevision && frozen.Scope.JobID == current.Scope.JobID && frozen.Scope.Source == current.Scope.Source && frozen.Scope.Host == current.Scope.Host && frozen.Scope.Port == current.Scope.Port && frozen.Scope.Database == current.Scope.Database && slices.Equal(frozen.Scope.Schemas, current.Scope.Schemas) && frozen.Inspection.Table.Schema == current.Inspection.Table.Schema && frozen.Inspection.Table.Name == current.Inspection.Table.Name && frozen.Inspection.Table.SourceRef == current.Inspection.Table.SourceRef

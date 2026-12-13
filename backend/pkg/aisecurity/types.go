@@ -101,6 +101,7 @@ type Policy struct {
 	ArtifactProvenance             *ArtifactProvenancePolicy `json:"artifactProvenance,omitempty"`
 	Inspection                     *InspectionPolicy         `json:"inspection,omitempty"`
 	RequirePinnedSourceContent     bool                      `json:"requirePinnedSourceContent,omitempty"`
+	RequireZeroRetentionNoTraining bool                      `json:"requireZeroRetentionNoTraining,omitempty"`
 	RequireDataHandling            bool                      `json:"requireDataHandling,omitempty"`
 	RequiredRuntimeProtocolVersion string                    `json:"requiredRuntimeProtocolVersion,omitempty"`
 	RequiredInspectionVersion      string                    `json:"requiredInspectionVersion,omitempty"`

@@ -281,17 +281,24 @@ func (s *Store) CreateGatewayTask(ctx context.Context, ws, actor int64, in Gatew
 		if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_task_execution_leases(workspace_id,task_id,credential_id)VALUES($1,$2,$3)`, ws, out.ID, in.CredentialID); e != nil {
 			return e
 		}
-		if e = identityAudit(ctx, tx, ws, actor, "gateway.task_created", out.ID, map[string]any{"scope": in, "scopeDigest": out.ScopeDigest, "rootTaskId": out.RootTaskID, "depth": out.Depth}); e != nil {
+		if e = identityAudit(ctx, tx, ws, actor, "gateway.task_created", out.ID, gatewayTaskAuditSummary{Version: 1, Status: "active", CredentialID: in.CredentialID, Depth: out.Depth, Revision: 1, ModelCount: len(in.ModelIDs), ToolCount: len(in.ToolIDs), DocumentCount: len(in.DocumentIDs), CategoryCount: len(in.AllowedCategories)}); e != nil {
 			return e
 		}
 		out, e = gatewayTask(ctx, tx, ws, out.ID)
+		if e != nil {
+			return e
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e == nil {
+			out = gatewayTaskResult(key, out, true)
+		}
 		return e
 	})
 	return
 }
 
 func (s *Store) GatewayTasks(ctx context.Context, ws, actor int64, after string, limit int) (out GatewayTaskPage, err error) {
-	if after != "" && !gatewayRuntimeID.MatchString(after) || limit < 1 || limit > 200 {
+	if after != "" && !gatewayReserveID.MatchString(after) || limit < 1 || limit > 200 {
 		return out, ErrInvalid
 	}
 	out.Items = []GatewayTask{}
@@ -299,7 +306,13 @@ func (s *Store) GatewayTasks(ctx context.Context, ws, actor int64, after string,
 		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT `+gatewayTaskColumns+` FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id>$2 ORDER BY id LIMIT $3`, ws, after, limit+1)
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
+		rows, e := tx.Query(ctx, `SELECT `+gatewayTaskColumns+` FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id>$2
+			AND ($2='' OR EXISTS(SELECT 1 FROM plume.ai_gateway_tasks cursor_task WHERE cursor_task.workspace_id=$1 AND cursor_task.id=$2))
+			ORDER BY id LIMIT $3`, ws, after, limit+1)
 		if e != nil {
 			return e
 		}
@@ -313,7 +326,7 @@ func (s *Store) GatewayTasks(ctx context.Context, ws, actor int64, after string,
 				out.HasMore = true
 				break
 			}
-			out.Items = append(out.Items, t)
+			out.Items = append(out.Items, gatewayTaskResult(key, t, false))
 			out.NextCursor = t.ID
 		}
 		if e = rows.Err(); e != nil {
@@ -328,46 +341,35 @@ func (s *Store) GatewayTasks(ctx context.Context, ws, actor int64, after string,
 }
 
 func (s *Store) GatewayTaskDetail(ctx context.Context, ws, actor int64, id string, limit int) (out GatewayTaskDetail, err error) {
-	if !gatewayRuntimeID.MatchString(id) || limit < 1 || limit > 200 {
+	if !gatewayReserveID.MatchString(id) {
+		return out, ErrNotFound
+	}
+	if limit < 1 || limit > 200 {
 		return out, ErrInvalid
 	}
 	out.Steps = []GatewayTaskStep{}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
+		role, e := checkRole(ctx, tx, ws, actor, false)
+		if e != nil {
 			return e
 		}
-		var e error
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e != nil {
+			return e
+		}
 		out.Task, e = gatewayTask(ctx, tx, ws, id)
 		if e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT id,step_id,step_digest,kind,model_id,tool_id,document_ids,categories,status,sources,created_at,completed_at FROM plume.ai_gateway_task_steps WHERE workspace_id=$1 AND task_id=$2 ORDER BY id DESC LIMIT $3`, ws, id, limit+1)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var step GatewayTaskStep
-			var docs, cats, sources []byte
-			if e = rows.Scan(&step.ID, &step.StepID, &step.StepDigest, &step.Kind, &step.ModelID, &step.ToolID, &docs, &cats, &step.Status, &sources, &step.CreatedAt, &step.CompletedAt); e != nil {
-				return e
-			}
-			if json.Unmarshal(docs, &step.DocumentIDs) != nil || json.Unmarshal(cats, &step.Categories) != nil || json.Unmarshal(sources, &step.SourceEvidence) != nil {
-				return ErrInvalid
-			}
-			if len(out.Steps) == limit {
-				out.StepsTruncated = true
-				break
-			}
-			out.Steps = append(out.Steps, step)
-		}
-		return rows.Err()
+		out.Task = gatewayTaskResult(key, out.Task, checkEditor(role))
+		out.Steps, out.StepsTruncated, e = readGatewayTaskSteps(ctx, tx, key, ws, id, 0, limit)
+		return e
 	})
 	return
 }
 
 func (s *Store) SetGatewayTaskStatus(ctx context.Context, ws, actor int64, id string, in GatewayTaskStatusInput) (out GatewayTask, err error) {
-	if !gatewayRuntimeID.MatchString(id) || in.ExpectedRevision < 1 || !slices.Contains([]string{"cancelled", "completed"}, in.Status) || !gatewayText(in.Reason, 240) {
+	if !gatewayRuntimeID.MatchString(id) || in.ExpectedRevision < 1 || !slices.Contains([]string{"cancelled", "completed"}, in.Status) || in.Reason != "" && !gatewayText(in.Reason, 240) {
 		return out, ErrInvalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -395,10 +397,17 @@ func (s *Store) SetGatewayTaskStatus(ctx context.Context, ws, actor int64, id st
 		if _, e = tx.Exec(ctx, `WITH RECURSIVE tree AS(SELECT id FROM plume.ai_gateway_tasks WHERE workspace_id=$1 AND id=$2 UNION ALL SELECT c.id FROM plume.ai_gateway_tasks c JOIN tree p ON c.parent_task_id=p.id WHERE c.workspace_id=$1)UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='task or ancestor terminated' WHERE workspace_id=$1 AND status='proposed' AND path_ids && ARRAY(SELECT id FROM tree)`, ws, id); e != nil {
 			return e
 		}
-		if e = identityAudit(ctx, tx, ws, actor, "gateway.task_"+in.Status, id, map[string]any{"reason": in.Reason, "scopeDigest": t.ScopeDigest, "revision": t.Revision + 1, "descendantsStopped": true, "sideEffectsRolledBack": false}); e != nil {
+		if e = identityAudit(ctx, tx, ws, actor, "gateway.task_"+in.Status, id, gatewayTaskAuditSummary{Version: 1, Status: in.Status, Revision: t.Revision + 1, DescendantsStopped: true}); e != nil {
 			return e
 		}
 		out, e = gatewayTask(ctx, tx, ws, id)
+		if e != nil {
+			return e
+		}
+		key, e := loadFlowResultKey(ctx, tx, ws)
+		if e == nil {
+			out = gatewayTaskResult(key, out, false)
+		}
 		return e
 	})
 	return

@@ -26,7 +26,7 @@ type AIAgentKubernetesSource struct {
 
 func (s *Store) CreateAIAgentKubernetesSource(ctx context.Context, ws, actor int64, in AIAgentKubernetesSourceInput, tokenHash string) (out AIAgentKubernetesSource, err error) {
 	if !gatewayRuntimeID.MatchString(in.SourceID) || len(in.SourceID) > 80-len(agentKubernetesPrefix) ||
-		!aiagentinventory.ValidNamespace(in.Namespace) || !securityHex(tokenHash, 64) {
+		!aiagentinventory.ValidNamespaceRef(in.Namespace) || !securityHex(tokenHash, 64) {
 		return out, ErrInvalid
 	}
 	in.SourceID = agentKubernetesPrefix + in.SourceID
@@ -39,19 +39,19 @@ func (s *Store) CreateAIAgentKubernetesSource(ctx context.Context, ws, actor int
 			return err
 		}
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_agent_kubernetes_sources WHERE workspace_id=$1`, ws).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM plume.ai_agent_kubernetes_sources WHERE workspace_id=$1 AND result_protocol=2 AND revoked_at IS NULL`, ws).Scan(&count); err != nil {
 			return err
 		}
 		if count >= 20 {
 			return ErrInvalid
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO plume.ai_agent_kubernetes_sources(workspace_id,source_id,namespace,created_by,token_hash)
-			VALUES($1,$2,$3,$4,$5) RETURNING created_at`,
+			INSERT INTO plume.ai_agent_kubernetes_sources(workspace_id,source_id,namespace,created_by,token_hash,result_protocol)
+			VALUES($1,$2,$3,$4,$5,2) RETURNING created_at`,
 			ws, in.SourceID, in.Namespace, actor, tokenHash).Scan(&out.CreatedAt); err != nil {
 			return err
 		}
-		return identityAudit(ctx, tx, ws, actor, "agent.inventory_source_created", in.SourceID, map[string]string{"namespace": in.Namespace})
+		return identityAudit(ctx, tx, ws, actor, "agent.inventory_source_created", in.SourceID, map[string]int{"summaryVersion": 1})
 	})
 	return out, storeError(err)
 }
@@ -85,20 +85,28 @@ func (s *Store) ReceiveAIAgentKubernetesObservation(ctx context.Context, tokenHa
 		var id, namespace string
 		var now time.Time
 		var previousCount *int
+		var previousTime *time.Time
 		if err := tx.QueryRow(ctx, `SELECT workspace_id FROM plume.ai_agent_kubernetes_sources WHERE token_hash=$1 AND revoked_at IS NULL`, tokenHash).Scan(&ws); err != nil {
 			return agentKubernetesCredentialError(err)
 		}
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM plume.workspaces WHERE id=$1 FOR UPDATE`, ws).Scan(&now); err != nil {
 			return agentKubernetesCredentialError(err)
 		}
-		if err := tx.QueryRow(ctx, `SELECT k.source_id,k.namespace,k.created_by,k.deployment_count
-			FROM plume.ai_agent_kubernetes_sources k WHERE k.workspace_id=$1 AND k.token_hash=$2 AND k.revoked_at IS NULL
+		if err := tx.QueryRow(ctx, `SELECT k.source_id,k.namespace,k.created_by,k.deployment_count,s.observed_at
+			FROM plume.ai_agent_kubernetes_sources k LEFT JOIN plume.ai_agent_inventory_sources s USING(workspace_id,source_id) WHERE k.workspace_id=$1 AND k.result_protocol=2 AND k.token_hash=$2 AND k.revoked_at IS NULL
 			AND EXISTS (SELECT 1 FROM plume.memberships m WHERE m.workspace_id=k.workspace_id AND m.user_id=k.created_by AND m.role='owner')`,
-			ws, tokenHash).Scan(&id, &namespace, &actor, &previousCount); err != nil {
+			ws, tokenHash).Scan(&id, &namespace, &actor, &previousCount, &previousTime); err != nil {
 			return agentKubernetesCredentialError(err)
 		}
 		if in.Namespace != namespace {
 			return ErrForbidden
+		}
+		// An exact replay still uses its original catalog decision. Older observations
+		// cannot replace the snapshot. Validate new links before any database write.
+		if previousTime == nil || in.ObservedAt.UTC().Truncate(time.Microsecond).After(*previousTime) {
+			if err := validateInventoryApplicationLinks(ctx, tx, ws, in.Assets); err != nil {
+				return err
+			}
 		}
 		saved, err := writeAIAgentInventorySnapshot(ctx, tx, ws, actor,
 			AIAgentInventoryManifest{SourceID: id, ObservedAt: in.ObservedAt, Assets: in.Assets}, now, true)
@@ -125,8 +133,8 @@ func agentKubernetesCredentialError(err error) error {
 }
 
 func aiAgentKubernetesSources(ctx context.Context, tx pgx.Tx, ws int64) ([]AIAgentKubernetesSource, error) {
-	rows, err := tx.Query(ctx, `SELECT k.source_id,k.namespace,k.created_at,s.observed_at,k.deployment_count,
-		k.revoked_at IS NULL AND EXISTS (SELECT 1 FROM plume.memberships m WHERE m.workspace_id=k.workspace_id AND m.user_id=k.created_by AND m.role='owner')
+	rows, err := tx.Query(ctx, `SELECT k.source_id,CASE WHEN k.result_protocol=2 THEN k.namespace ELSE 'legacy' END,k.created_at,s.observed_at,k.deployment_count,
+		k.result_protocol=2 AND k.revoked_at IS NULL AND EXISTS (SELECT 1 FROM plume.memberships m WHERE m.workspace_id=k.workspace_id AND m.user_id=k.created_by AND m.role='owner')
 		FROM plume.ai_agent_kubernetes_sources k LEFT JOIN plume.ai_agent_inventory_sources s
 		ON s.workspace_id=k.workspace_id AND s.source_id=k.source_id
 		WHERE k.workspace_id=$1 ORDER BY k.created_at DESC,k.source_id`, ws)
