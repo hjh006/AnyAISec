@@ -20,7 +20,7 @@ Bifrost OSS 的固定版本与运行命令见[网关接入](docs/ai-gateway-bifr
 
 [AI 安全交付与验收](docs/ai-security-market-delivery.md)说明企业知识库和受管工具的参考链路、文本防护、制品准入与隔离复测。
 
-进入工作区默认显示 AI 安全工作台。侧栏提供 AI 安全、AI 数据安全和应用与接入。每条主线按日常任务提供主要操作及相关入口，功能查找显示匹配操作所在的 AI 工作流。
+进入工作区默认打开[防护中心](docs/ai-defense.md)。侧栏聚焦 AI 安全和 AI 数据安全，接入与运营保留原有入口。客户侧采集器可接收 OTLP、应用事件、文件或抽检指定知识库。预警按来源与链路提供调查证据，支持独立的通知订阅。自动处置默认关闭。负责人可先预演，再为选定的受控网关凭据开启限时隔离或文本脱敏复检。
 
 场景页以技术检查为主：选定真实资产或活动，复用采集观察运行检查，逐项列出符合、不符合、待核实结果及整改建议。首批检查支持多源分类一致性和托管 PostgreSQL 的 PUBLIC 直接 SELECT 技术基线；覆盖不足的保护措施保持待核实。可执行的问题接入受控整改申请、独立审批、来源执行及新采集复查，原检查快照保持不变。[技术检查、整改与报告证据](docs/technical-scenario-checks.md)。
 
@@ -29,6 +29,8 @@ Bifrost OSS 的固定版本与运行命令见[网关接入](docs/ai-gateway-bifr
 ## Go 与 Vue 开发预览
 
 开发预览采用 Go 1.27.3、Vue 3 / TypeScript、Node.js 26 LTS 和 PostgreSQL 18。工作区、资产、处理活动及检查共用身份和证据链，包含发现、风险、运营及专项评估模块。 [架构与迁移](docs/architecture.md)
+
+负责人可以在 **AI 网关 → 组织与节点** 查看组织配额、管理工作区与节点凭据、核对采集回执。共享托管与单机私有化使用同一版本。升级边界、连接预算和历史整理见 [组织、节点与部署](docs/saas-tenants.md)。
 
 ### 本机 Docker
 
@@ -134,7 +136,7 @@ OpenMetadata 连接器通过 `SCARLET_OPENMETADATA_URL` 和 `SCARLET_OPENMETADAT
 
 「分类分级」支持真实资产台账、分类与分级分布、业务分类目录、批量确认和独立评审发布，并提供冻结快照的 CSV/JSON 导出。工作区默认标准及资产逐项选标保存所用等级、条款和取证要求的版本快照。覆盖范围、官方来源及待补条款见 [分类分级标准库](docs/classification-standards.md)。
 
-自有规则识别引擎默认本地运行；「识别引擎与 AI」可由用户自选 HTTPS 模型服务、Chat Completions/Responses 兼容协议及手填模型标识，加密保存密钥。显式授权并预览所选资产的受限元数据后，混合模式允许按次生成 AI 参考建议，仍由人工确认采用。具体模型由部署方配置，两种协议已有隔离 HTTP/TLS 验证；知识检索、本地训练和运营参考分别保留采用范围及人工决策。配置、接口与范围说明见[分类分级工作台](docs/classification-workbench.md)。
+分类分级默认使用本地策略。客户侧采集器综合名称、注释、原值格式、正文片段和整列分布，按证据强度自动分类或交由人工确认。台账可直接发起抽样、核对同列证据及批量采用建议。「AI 增强」支持接入用户选择的 HTTPS 模型服务，兼容 Chat Completions 和 Responses 协议。明确授权和预览后才向模型发送匿名特征，原始样本留在客户环境。配置、接口及升级步骤见[分类分级工作台](docs/classification-workbench.md)。
 
 ### 文件、指纹及识别增强
 
@@ -226,8 +228,9 @@ GitHub Actions 使用临时 PostgreSQL 服务验证迁移和测试。Django 测�
 
 1. 对已有工作区先备份 PostgreSQL，并保留原有的部署密钥及配置。使用具备目标 schema 迁移权限的数据库账号，独立运行当前镜像的 `scarlet-server -mode migrate`。迁移成功后再启动新版本服务。
 2. 首次初始化时，按本机 Docker 一节所列的 `SCARLET_BOOTSTRAP_*` 变量设置负责人和工作区，单独运行 `scarlet-server -mode bootstrap`。部署持续运行的服务时只注入运行所需配置。
-3. 通过镜像入口运行 `scarlet-server -mode serve -addr 0.0.0.0:8080 -web /app/web`，由私有网络内的代理转发到容器端口 `8080`。单机代理与容器同宿主机时，可用 `-p 127.0.0.1:18080:8080` 将端口映射到回环地址，并由宿主机防火墙限制入口。生产服务和迁移使用 PostgreSQL TLS，不传入 `-local-docker`、`-local-docker-https` 或 `-allow-insecure-loopback`。 [Docker 端口映射](https://docs.docker.com/engine/network/port-publishing/)
-4. 内部 `GET /healthz` 返回 `204` 表示 HTTP 服务可响应。再经 HTTPS 入口打开控制台，用已授权账号读取工作区、配置和回执，并检查非代理网络无法直连服务。云上网络、数据库恢复、企业身份与客户侧执行点需要在实际部署环境各自验收。
+3. 托管服务须与迁移账号分开。迁移后按[部署手册](docs/saas-tenants.md#托管服务的数据库身份)运行[服务账号授权脚本](docs/saas-runtime-grants.sql)。切换到受限连接后先执行 `scarlet-server -mode check-runtime-role`，再按需要设置 `SCARLET_SERVICE_ROLE` 为 `api`、`ingest`、`worker` 或 `all`。拆分运行时保留后台任务进程。
+4. 通过镜像入口运行 `scarlet-server -mode serve -addr 0.0.0.0:8080 -web /app/web`，由私有网络内的代理转发到容器端口 `8080`。单机代理与容器同宿主机时，可用 `-p 127.0.0.1:18080:8080` 将端口映射到回环地址，并由宿主机防火墙限制入口。生产服务和迁移使用 PostgreSQL TLS，不传入 `-local-docker`、`-local-docker-https` 或 `-allow-insecure-loopback`。 [Docker 端口映射](https://docs.docker.com/engine/network/port-publishing/)
+5. 内部 `GET /healthz` 返回 `204` 表示 HTTP 服务可响应。`GET /readyz` 返回 `204` 表示可以访问数据库且必需迁移已就绪。再经 HTTPS 入口打开控制台，用已授权账号读取工作区、配置和回执，并检查非代理网络无法直连服务。云上网络、数据库恢复、企业身份与客户侧执行点需要在实际部署环境各自验收。
 
 ### Django 兼容项目
 

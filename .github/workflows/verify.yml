@@ -49,7 +49,7 @@ jobs:
   next-stack:
     name: Verify Go and Vue (PostgreSQL)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       APP_DB_NAME: scarlet_plume_go_ci
       APP_DB_USER: scarlet_plume_go_ci

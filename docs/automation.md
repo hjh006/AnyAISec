@@ -8,6 +8,8 @@
 
 | 要完成的工作 | 运行在客户环境的程序 | 默认行为 |
 | --- | --- | --- |
+| 观测模型、智能体和工具调用，抽检知识库 | [scarlet-ai-observer](ai-defense.md) | 接收 OTLP、事件或文件，按需对指定文本做本地抽样。网关主动控制默认仅监测 |
+| 推送预警或同步 SIEM | [scarlet-ai-observer -relay](ai-defense.md#主动通知) | 单独配置订阅与接收端，接受后才确认，可选持续运行 |
 | 识别数据库、目录和文件 | [scarlet-discovery-agent](discovery.md) | 每 15 秒询问平台。新建来源省略周期时每 15 分钟采集，已明确的周期和暂停状态优先 |
 | 更新 PostgreSQL、OpenMetadata 或 CMDB 资产清单，观察飞书权限 | `scarlet-agent` | 每 15 分钟提交一次清单或权限结果 |
 | 更新应用事实 | [scarlet-application-agent](scenario-data-automation.md) | 每分钟读取已批准的只读快照 |
