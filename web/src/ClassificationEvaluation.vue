@@ -21,11 +21,12 @@ const factLabels: Record<string, string> = {
   format_match: '格式匹配样本行数',
 }
 const sourceLabels: Record<string, string> = {
-  catalog: '数据库系统目录', source_aggregate: '源库聚合', column_name: '字段名称', column_comment: '字段注释',
+  customer_collector_aggregate: '客户侧采集汇总', catalog: '数据库系统目录', source_aggregate: '源库聚合', column_name: '字段名称', column_comment: '字段注释',
 }
 const statutoryLabels: Record<string, string> = { unknown: '待认定', general: '一般数据', important: '重要数据', core: '核心数据' }
 
 function describeCondition(condition: string) {
+  if (condition === 'additional_evidence_required') return '尚需补充业务范围与判定依据。'
   const prefix = ['元数据范围缺口：', '内容范围缺口：'].find(value => condition.startsWith(value))
   if (!prefix) return condition
   const warnings = condition.slice(prefix.length).split(',').filter(Boolean).map(postgresProfileWarning)
@@ -60,7 +61,7 @@ function describeFact(fact: ClassificationFact) {
     <div class="classification-evaluation-version"><span>{{evaluation.standard.code}} · {{evaluation.version}}</span><time :datetime="automatic.observedAt">{{formatDate(automatic.observedAt)}}</time></div>
     <details class="classification-snapshot-meta"><summary>标准、观察范围与批次详情</summary><dl class="classification-evaluation-summary">
       <div><dt>观察时间</dt><dd><time :datetime="automatic.observedAt">{{ formatDate(automatic.observedAt) }}</time></dd></div>
-      <div><dt>来源批次</dt><dd>任务 #{{ automatic.jobId }} · <span class="mono">{{ automatic.runId }}</span></dd></div>
+      <div><dt>来源批次</dt><dd><template v-if="automatic.jobId > 0">任务 #{{ automatic.jobId }} · </template><span class="mono">{{ automatic.runId }}</span></dd></div>
       <div class="classification-adopted-standard"><dt>采用标准</dt><dd>
         <a v-if="documentationUrl(evaluation.standard.url)" class="table-link" :href="documentationUrl(evaluation.standard.url)" target="_blank" rel="noopener noreferrer">
           {{ evaluation.standard.code }} · {{ evaluation.standard.title }}
@@ -73,12 +74,12 @@ function describeFact(fact: ClassificationFact) {
       <div><dt>结果比对</dt><dd>{{ classificationComparisonLabels[automatic.comparison] }} · 对照分类版本 {{ automatic.classificationRevision }}</dd></div>
       <div><dt>规则版本</dt><dd class="mono">{{ evaluation.version }}</dd></div>
     </dl></details>
-    <p class="classification-evaluation-scope" :class="{ applicable: evaluation.autoApplicable }">{{ evaluation.autoApplicable ? '本次事实支持自动应用数据属性分类。' : '本次结果需结合待补条件复核。' }}</p>
+    <p class="classification-evaluation-scope" :class="{ applicable: evaluation.autoApplicable }">{{ automatic.stale ? '此快照已过期，请核对最新采集范围。' : evaluation.autoApplicable ? '本次事实支持自动判定数据属性，已确认的人工结论保持不变。' : '本次结果需结合待补条件复核。' }}</p>
     <ul v-if="automatic.comparisonReasons?.length" class="classification-evaluation-reasons">
       <li v-for="reason in automatic.comparisonReasons" :key="reason">{{ reason }}</li>
     </ul>
     <nav class="classification-evidence-tabs" aria-label="自动判定依据"><button type="button" :class="{active:evidenceTab==='rules'}" :aria-pressed="evidenceTab==='rules'" @click="evidenceTab='rules'">条款判定 <span>{{evaluation.rules?.length??0}}</span></button><button type="button" :class="{active:evidenceTab==='facts'}" :aria-pressed="evidenceTab==='facts'" @click="evidenceTab='facts'">采集事实 <span>{{evaluation.facts?.length??0}}</span></button><button type="button" :class="{active:evidenceTab==='batch'}" :aria-pressed="evidenceTab==='batch'" @click="evidenceTab='batch'">证据批次</button><button type="button" :class="{active:evidenceTab==='missing'}" :aria-pressed="evidenceTab==='missing'" @click="evidenceTab='missing'">缺失条件 <span>{{evaluation.missingConditions?.length??0}}</span></button></nav>
-    <dl v-if="evidenceTab==='batch'" class="classification-evaluation-summary"><div><dt>采集任务</dt><dd>#{{automatic.jobId}}</dd></div><div><dt>观察时间</dt><dd>{{formatDate(automatic.observedAt)}}</dd></div><div class="classification-adopted-standard"><dt>来源运行批次</dt><dd class="mono">{{automatic.runId}}</dd></div><div><dt>规则版本</dt><dd class="mono">{{evaluation.version}}</dd></div><div><dt>对照分类版本</dt><dd>v{{automatic.classificationRevision}}</dd></div><div><dt>快照状态</dt><dd><span class="badge" :class="automatic.stale ? 'status-needs_work' : 'status-verified'">{{automatic.stale?'需更新':'按本次观察范围展示'}}</span></dd></div></dl>
+    <dl v-if="evidenceTab==='batch'" class="classification-evaluation-summary"><div v-if="automatic.jobId > 0"><dt>采集任务</dt><dd>#{{automatic.jobId}}</dd></div><div><dt>观察时间</dt><dd>{{formatDate(automatic.observedAt)}}</dd></div><div class="classification-adopted-standard"><dt>来源运行批次</dt><dd class="mono">{{automatic.runId}}</dd></div><div><dt>规则版本</dt><dd class="mono">{{evaluation.version}}</dd></div><div><dt>对照分类版本</dt><dd>v{{automatic.classificationRevision}}</dd></div><div><dt>快照状态</dt><dd><span class="badge" :class="automatic.stale ? 'status-needs_work' : 'status-verified'">{{automatic.stale?'需更新':'按本次观察范围展示'}}</span></dd></div></dl>
     <details v-show="evidenceTab==='facts'" class="classification-evaluation-details" open>
       <summary>采集事实 · {{ evaluation.facts?.length ?? 0 }} 项</summary>
       <div v-if="evaluation.facts?.length" class="table-scroll" role="region" tabindex="0" aria-label="自动判定所用采集事实">

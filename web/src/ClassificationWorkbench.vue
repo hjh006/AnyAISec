@@ -6,12 +6,18 @@ import { standardsByIndustry, type ClassificationStandards } from './classificat
 import { catalogKinds } from './discovery'
 import { useScenarioContext } from './scenario-context'
 import { productScenarios } from './scenario-navigation'
-import { availableClassificationStandards, classificationCandidateMethodLabel, emptyClassificationFilters, publicationStateLabels, publicationStatusLabels, taxonomyParents, taxonomyPath, type ClassificationPublication, type ClassificationTaxonomy, type ClassificationWorkbenchPage, type WorkbenchItem } from './classification-workbench'
+import { assetDisplayName, availableClassificationStandards, evidenceLabel, sampleRatio, sampleScope, emptyClassificationFilters, publicationStateLabels, publicationStatusLabels, taxonomyParents, taxonomyPath, type ClassificationPublication, type ClassificationTaxonomy, type ClassificationWorkbenchPage, type WorkbenchItem } from './classification-workbench'
 import ClassificationEvaluation from './ClassificationEvaluation.vue'
 import { postgresSensitivityLabel } from './postgresql'
 import Icon from './Icon.vue'
 import ClassificationEngineSettings from './ClassificationEngineSettings.vue'
+import ClassificationDialog from './ClassificationDialog.vue'
+import ClassificationPolicies from './ClassificationPolicies.vue'
+import ClassificationReview from './ClassificationReview.vue'
+import ClassificationSampling from './ClassificationSampling.vue'
+import { activeProfile, hasGrade, type AISuggestion, type EngineState } from './classification-recognition'
 import './governance-workspace.css'
+import './classification-console.css'
 
 const props = defineProps<{ workspace: Workspace }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
@@ -19,10 +25,33 @@ const base = workspacePath(props.workspace.slug) + '/classification'
 const active = new AbortController()
 const canEdit = computed(() => ['owner', 'operator'].includes(props.workspace.role))
 const canReview = computed(() => ['owner', 'reviewer'].includes(props.workspace.role))
+const tabs = [
+  { key: 'ledger', label: '资产台账' }, { key: 'policies', label: '识别策略' },
+  { key: 'engine', label: 'AI 增强' }, { key: 'distribution', label: '分类分布' },
+  { key: 'taxonomy', label: '业务目录' }, { key: 'publications', label: '发布记录' },
+]
 const tab = ref('ledger')
-const tabs = [{ key: 'ledger', label: '资产台账' }, { key: 'distribution', label: '分类与分级分布' }, { key: 'publications', label: '发布记录' }, { key: 'taxonomy', label: '业务分类目录' }, { key: 'engine', label: '识别引擎与 AI' }]
-const initialKind=new URLSearchParams(location.hash.split('?')[1]||'').get('kind')||''
-const filters = reactive({...emptyClassificationFilters(),...(['file','table','field','business','application','database'].includes(initialKind)?{kind:initialKind}:{})})
+const policyKey = ref('')
+const engine = ref<EngineState>()
+const engineError = ref('')
+const moreFilters = ref(false)
+const phone = window.matchMedia('(max-width: 566px)')
+const smallDisplay = ref(phone.matches)
+function adaptSearch() { smallDisplay.value = phone.matches }
+const sampling = ref(false)
+const samplingPending = ref(false)
+const pendingSearch = ref(false)
+const results = ref<HTMLElement>()
+const filters = reactive(emptyClassificationFilters())
+const extraCount = computed(() => [filters.source, filters.system, filters.category, filters.businessLevel,
+  filters.statutoryCategory, filters.taxonomyId, ['changed','unpublished'].includes(filters.status) && filters.status].filter(Boolean).length)
+const filtered = computed(() => Object.values(filters).some(value => value !== ''))
+const toReview = ref<WorkbenchItem[]>([])
+const reviewScope = computed(() => checked.value.length ? selectedItems.value : (page.value?.items ?? []))
+const aiHistory = ref<AISuggestion[]>([])
+let pageRequest: AbortController | undefined
+let searchTimer: number | undefined
+let engineRequest = 0
 const page = ref<ClassificationWorkbenchPage>()
 const pageSize = ref(50)
 const loading = ref(false)
@@ -30,26 +59,32 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const selectedId = ref('')
-const contextDetails = ref<HTMLDetailsElement>()
-const contextHeading = ref<HTMLElement>()
-const selectedTrigger = ref<HTMLElement>()
-
-async function inspectClassification(item: WorkbenchItem, event: Event) {
-  selectedId.value = String(item.asset.id)
-  selectedTrigger.value = event.currentTarget as HTMLElement
-  if (contextDetails.value) contextDetails.value.open = true
-  await nextTick()
-  contextHeading.value?.focus({ preventScroll: true })
-  contextDetails.value?.scrollIntoView({ block: 'start' })
+async function inspectClassification(item: WorkbenchItem) {
+  const id = String(item.asset.id)
+  selectedId.value = id
+  aiHistory.value = []
+  try {
+    const history = await request<{items: AISuggestion[]}>(base + '/ai/suggestions?assetId=' + id, { signal: active.signal })
+    if (selectedId.value === id) aiHistory.value = history.items ?? []
+  } catch (cause) { if (selectedId.value === id) failed(cause) }
 }
-function backToClassification() {
-  const trigger = selectedTrigger.value
-  if (contextDetails.value) contextDetails.value.open = false
-  trigger?.focus({ preventScroll: true })
-  trigger?.scrollIntoView({ block: 'center', inline: 'nearest' })
+function viewPolicy(key: string) {
+  selectedId.value = ''
+  policyKey.value = key
+  tab.value = 'policies'
+}
+function review(items: WorkbenchItem[]) {
+  if (!canEdit.value || !items.length || busy.value || loading.value || pendingSearch.value) return
+  selectedId.value = ''; notice.value = ''
+  toReview.value = [...items]
+}
+async function saved(count: number) {
+  toReview.value = []
+  await load(page.value?.page ?? 1)
+  notice.value = '已按各自的建议确认 ' + count + ' 项，分类历史中可查看采用依据。'
 }
 const checked = ref<string[]>([])
-const selected = computed(() => page.value?.items.find(item => String(item.asset.id) === selectedId.value) ?? page.value?.items[0])
+const selected = computed(() => page.value?.items.find(item => String(item.asset.id) === selectedId.value))
 const selectedItems = computed(() => page.value?.items.filter(item => checked.value.includes(String(item.asset.id))) ?? [])
 const allChecked = computed(() => !!page.value?.items.length && checked.value.length === page.value.items.length)
 const pageCount = computed(() => Math.max(1, Math.ceil((page.value?.total ?? 0) / pageSize.value)))
@@ -68,8 +103,12 @@ const objectKindLabels: Record<string, string> = { asset: '登记资产', ...cat
 const categoryLabels: Record<string, string> = { unknown: '待判定', ...assetCategoryLabels }
 const levelLabels: Record<string, string> = { unknown: '待判定', ...assetBusinessLevelLabels }
 const statutoryLabels: Record<string, string> = { ...assetStatutoryCategoryLabels }
-const statusLabels: Record<string, string> = { pending: '待确认', reviewed: '人工确认', automatic: '自动识别', changed: '发布后有变化', unpublished: '尚未发布' }
-const metrics = [{ key: 'total', label: '登记资产' }, { key: 'pending', label: '待确认' }, { key: 'reviewed', label: '人工确认' }, { key: 'automatic', label: '自动识别' }, { key: 'changed', label: '发布后变化' }, { key: 'unpublished', label: '尚未发布' }] as const
+const statusLabels: Record<string, string> = { needs_review: '需复核', pending: '待确认', reviewed: '人工确认', automatic: '自动识别', changed: '发布后有变化', unpublished: '尚未发布' }
+const metrics = [
+  { key: 'total', value: '', label: '全部资产' }, { key: 'pending', value: 'pending', label: '待确认' },
+  { key: 'automatic', value: 'automatic', label: '自动识别' }, { key: 'reviewed', value: 'reviewed', label: '人工确认' },
+  { key: 'needsReview', value: 'needs_review', label: '需复核' },
+] as const
 const distributionDimensions = [
   { key: 'category', title: '数据属性', labels: categoryLabels },
   { key: 'businessLevel', title: '企业内部敏感级别', labels: levelLabels },
@@ -89,28 +128,71 @@ function failed(cause: unknown) {
   error.value = describeError(cause)
 }
 function clearSelection() { checked.value = []; action.value = '' }
-watch(filters, clearSelection)
+function search() {
+  clearSelection()
+  pendingSearch.value = true
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => void load(), 320)
+}
+async function loadEngine() {
+  const seq = ++engineRequest
+  try {
+    const state = await request<EngineState>(base + '/engine', { signal: active.signal })
+    if (seq === engineRequest) { engine.value = state; engineError.value = '' }
+  } catch (cause) {
+    if (active.signal.aborted || seq !== engineRequest) return
+    if (cause instanceof ApiError && cause.status === 401) emit('sessionExpired')
+    else engineError.value = '模型设置读取失败'
+  }
+}
+function updateEngine(state: EngineState) {
+  engineRequest++
+  engine.value = state
+  engineError.value = ''
+}
 async function load(targetPage = 1) {
-  if (loading.value) return
+  window.clearTimeout(searchTimer)
+  pendingSearch.value = false
+  pageRequest?.abort()
+  const operation = new AbortController()
+  pageRequest = operation
   loading.value = true
   error.value = ''
   clearSelection()
   const query = new URLSearchParams({ page: String(targetPage), pageSize: String(pageSize.value) })
   for (const [key, value] of Object.entries(filters)) if (value.trim()) query.set(key, value.trim())
   try {
-    page.value = await request<ClassificationWorkbenchPage>(base + '/workbench?' + query, { signal: active.signal })
-    selectedTrigger.value = undefined
-    taxonomy.value = page.value.taxonomy ?? []
-    if (!(page.value.items ?? []).some(item => String(item.asset.id) === selectedId.value)) selectedId.value = ''
-  } catch (cause) { page.value = undefined; failed(cause) }
-  finally { loading.value = false }
+    const next = await request<ClassificationWorkbenchPage>(base + '/workbench?' + query, { signal: operation.signal })
+    if (operation.signal.aborted) return
+    if (!next.items.length && next.page > 1) {
+      await load(Math.min(next.page - 1, Math.max(1, Math.ceil(next.total / pageSize.value))))
+      return
+    }
+    page.value = next
+    taxonomy.value = next.taxonomy ?? []
+    selectedId.value = ''
+    if (results.value) results.value.scrollTop = 0
+  } catch (cause) {
+    if (!operation.signal.aborted) { page.value = undefined; failed(cause) }
+  } finally { if (!operation.signal.aborted) loading.value = false }
+}
+async function afterSampling() {
+  if (busy.value || checked.value.length || action.value || toReview.value.length || selectedId.value || pendingSearch.value || tab.value !== 'ledger') {
+    notice.value = '采集状态已更新。当前操作已保留，完成后请刷新台账。'
+    return
+  }
+  await load(page.value?.page)
+  if (!error.value && !sampling.value) notice.value = '采集状态已更新，已刷新台账。'
+}
+function filterStatus(value: string) {
+  if (filters.status !== value) { filters.status = value; void load() }
 }
 function filterBy(key: 'category' | 'businessLevel' | 'statutoryCategory' | 'taxonomyId', value: string) {
   filters[key] = filters[key] === value ? '' : value
   tab.value = 'ledger'
   void load()
 }
-function reset() { Object.assign(filters, emptyClassificationFilters()); void load() }
+function reset() { moreFilters.value = false; Object.assign(filters, emptyClassificationFilters()); void load() }
 function toggleAll() { checked.value = allChecked.value ? [] : (page.value?.items.map(item => String(item.asset.id)) ?? []) }
 function itemPath(item: WorkbenchItem) { return [item.catalog?.database, item.catalog?.schema, item.catalog?.table, item.catalog?.field].filter(Boolean).join(' / ') }
 function kindLabel(item: WorkbenchItem) { return objectKindLabels[item.catalog?.kind ?? ''] || '登记资产' }
@@ -134,7 +216,6 @@ const objectTypes = computed(() => {
 })
 
 const action = ref('')
-const actionHeading = ref<HTMLElement>()
 const standards = ref<ClassificationStandards>()
 const standardsLoading = ref(false)
 const draft = reactive({ category: 'unknown', businessLevel: 'unknown', statutoryCategory: 'unknown', standardId: '', levelCode: '', ruleId: '', taxonomyId: '' })
@@ -156,9 +237,6 @@ const publicationEligible = computed(() => !publicationIssues.value.length && se
 async function openAction(next: string) {
   if (!selectedItems.value.length || busy.value) return
   error.value = ''; notice.value = ''; action.value = next
-  await nextTick()
-  actionHeading.value?.focus({ preventScroll: true })
-  actionHeading.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   if (next === 'review' && !standards.value) {
     standardsLoading.value = true
     try {
@@ -308,67 +386,286 @@ async function reloadTaxonomy() {
   if (current) await editTaxonomy(current)
   else error.value = '当前分类已不可用，请取消编辑并重新选择。'
 }
-watch(tab, next => { selectedTrigger.value = undefined; error.value = ''; if (next === 'publications' && !publicationsLoaded.value) void loadPublications() })
-function applyDeepLinkKind(){const kind=new URLSearchParams(location.hash.split('?')[1]||'').get('kind');if(kind!==null&&['','file','table','field','business','application','database'].includes(kind)&&filters.kind!==kind){filters.kind=kind;clearSelection();void load(1)}}
-onMounted(() => { void load();window.addEventListener('hashchange',applyDeepLinkKind) })
-onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',applyDeepLinkKind)})
+watch(tab, next => {
+  selectedId.value = ''; error.value = ''; action.value = ''; toReview.value = []
+  if (next !== 'policies') policyKey.value = ''
+  if (next === 'publications' && !publicationsLoaded.value) void loadPublications()
+})
+watch([tab, () => filters.kind], ([next]) => {
+  const url = new URL(location.href)
+  const [path, raw] = url.hash.split('?')
+  const query = new URLSearchParams(raw)
+  if (filters.kind) query.set('kind', filters.kind)
+  else query.delete('kind')
+  if (next === 'ledger') query.delete('tab')
+  else query.set('tab', next)
+  url.hash = path + (query.size ? '?' + query : '')
+  history.replaceState(history.state, '', url)
+})
+function readLocation() {
+  const query = new URLSearchParams(location.hash.split('?')[1] ?? '')
+  const kind = query.get('kind') ?? ''
+  const view = query.get('tab') ?? 'ledger'
+  tab.value = tabs.some(item => item.key === view) ? view : 'ledger'
+  if (!kind || kind === 'asset' || Object.hasOwn(catalogKinds, kind)) filters.kind = kind
+}
+function applyLocation() {
+  const before = filters.kind
+  readLocation()
+  if (before !== filters.kind) void load()
+}
+onMounted(() => {
+  readLocation()
+  void load(); void loadEngine()
+  phone.addEventListener('change', adaptSearch)
+  window.addEventListener('hashchange', applyLocation)
+})
+onBeforeUnmount(() => {
+  active.abort(); pageRequest?.abort(); window.clearTimeout(searchTimer)
+  phone.removeEventListener('change', adaptSearch)
+  window.removeEventListener('hashchange', applyLocation)
+})
 </script>
 
 <template>
-  <section class="classification-workbench governance-classification" :aria-busy="loading || busy">
-
-    <nav ref="workspaceTabs" class="workspace-tabs workbench-tabs" aria-label="分类分级工作视图"><button v-for="item in tabs" :key="item.key" type="button" :disabled="busy" :aria-pressed="tab === item.key" :class="{ active: tab === item.key }" @click="tab = item.key">{{ item.label }}</button></nav>
-    <p v-if="error" class="message message-error workbench-message" role="alert">{{ error }}<button v-if="!busy && !loading" type="button" class="table-link" @click="tab === 'publications' ? loadPublications() : load(page?.page ?? 1)">重新读取</button></p>
-    <p v-if="notice" class="message message-success workbench-message" role="status">{{ notice }}</p>
-
+  <section class="classification-workbench governance-classification cl-console" :aria-busy="loading || busy">
+    <header class="cl-mast">
+      <div class="cl-mark" aria-hidden="true">
+        <svg viewBox="0 0 56 56" fill="none">
+          <path class="cl-plane cl-plane-base" d="M5 35 28 23 51 35 28 48Z"/>
+          <path class="cl-plane cl-plane-mid" d="M5 27 28 15 51 27 28 40Z"/>
+          <path class="cl-plane cl-plane-top" d="M5 19 28 7 51 19 28 32Z"/>
+          <path d="m17 20 7 4 14-8" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="cl-title">
+        <h1>分类分级</h1>
+        <p>结合名称、注释和原值抽样自动分类定级，法定类别由人工认定。</p>
+      </div>
+      <div class="cl-actions">
+        <a class="button button-secondary" :href="link('classification/standards')"><Icon name="templates"/>标准库</a>
+        <a class="button button-secondary" :href="link('classification/tools')">辅助工具</a>
+        <button class="button button-secondary" type="button" :disabled="busy" @click="sampling = true"><Icon name="automation"/>{{ samplingPending ? '采集中…' : '抽样识别' }}</button>
+      </div>
+    </header>
+    <ClassificationSampling v-if="sampling || samplingPending" :visible="sampling" :workspace="workspace" :source-url="link('discovery')" :runs-url="link('discovery?tab=runs')"
+      @session-expired="emit('sessionExpired')" @close="sampling = false" @refresh="afterSampling" @pending="samplingPending = $event" @interrupted="error = $event"/>
+    <nav ref="workspaceTabs" class="workspace-tabs workbench-tabs cl-tabs" aria-label="分类分级工作视图">
+      <button v-for="item in tabs" :key="item.key" type="button" :disabled="busy" :aria-pressed="tab === item.key"
+              :class="{ active: tab === item.key }" @click="tab = item.key">
+        {{ item.label }}
+        <span v-if="item.key === 'policies' && engine" class="cl-tab-count">{{ engine.local.policyCount }}</span>
+        <span v-if="item.key === 'engine' && activeProfile(engine)" class="cl-ai-dot" aria-label="已开启"/>
+      </button>
+    </nav>
+    <p v-if="error && !action && !selected" class="message message-error workbench-message" role="alert">
+      {{ error }}<button v-if="!busy && !loading" type="button" class="cl-link" @click="tab === 'publications' ? loadPublications() : load(page?.page ?? 1)">重新读取</button>
+    </p>
+    <p v-if="notice" class="message message-success workbench-message" role="status">
+      {{ notice }}<button type="button" class="cl-icon-button" aria-label="关闭提示" @click="notice = ''"><Icon name="close"/></button>
+    </p>
     <template v-if="tab === 'ledger'">
-      <form class="panel workbench-filters" @submit.prevent="load()">
-        <div class="workbench-search">
-          <label for="classification-q">搜索台账<input id="classification-q" v-model="filters.q" type="search" autocomplete="off" :disabled="loading || busy" maxlength="100" placeholder="资产名、来源或库表字段"></label>
-          <label for="classification-kind" class="workbench-object-type">对象类型
-            <select id="classification-kind" v-model="filters.kind" :disabled="loading || busy">
-              <option value="">全部对象</option>
+      <section class="cl-surface cl-ledger" aria-label="分类资产台账">
+        <div class="cl-summary">
+          <div class="cl-status-tabs" role="group" aria-label="按状态筛选，数字为工作区总数">
+            <button v-for="metric in metrics" :key="metric.key" type="button" :disabled="busy" :aria-pressed="filters.status === metric.value"
+                    @click="filterStatus(metric.value)">{{ metric.label }} <b :title="page?.counts[metric.key]?.toLocaleString('zh-CN')">{{ page?.counts[metric.key]?.toLocaleString('zh-CN') ?? '–' }}</b></button>
+          </div>
+          <button class="cl-mode" type="button" @click="tab = 'engine'">
+            <i :class="{ 'is-on': activeProfile(engine) }"/>{{ engineError || (activeProfile(engine) ? '本地 + AI' : '本地识别') }}<Icon name="chevron"/>
+          </button>
+        </div>
+
+        <form class="cl-filters" @submit.prevent="load()">
+          <div class="cl-toolbar">
+            <input id="classification-q" v-model="filters.q" type="search" autocomplete="off"
+                   :placeholder="smallDisplay ? '搜索资产' : '搜索资产、来源或库表字段'" title="搜索资产、来源或库表字段"
+                   aria-label="搜索资产、来源或库表字段" maxlength="100" :disabled="busy" @input="search"/>
+            <select id="classification-kind" v-model="filters.kind" aria-label="对象类型" :disabled="busy" @change="load()">
+              <option value="">{{ smallDisplay ? '全部' : '全部对象' }}</option>
               <option v-for="entry in objectTypes" :key="entry.key" :value="entry.key">{{ objectKindLabels[entry.key] || entry.key }}（{{ entry.count }}）</option>
             </select>
-          </label>
-          <div class="page-actions"><button class="button button-secondary" :disabled="loading || busy">查询</button><button class="button button-secondary" type="button" :disabled="loading || busy" @click="reset">重置</button></div>
-        </div>
-        <details class="governance-filter-options"><summary>筛选来源、分类与发布状态</summary>        <fieldset class="workbench-filter-grid" :disabled="loading || busy"><legend class="visually-hidden">分类台账筛选条件</legend>
-          <label>来源<select v-model="filters.source"><option value="">全部来源</option><option v-for="entry in facet('source')" :key="entry.key" :value="entry.key">{{ entry.key || '未记录' }}（{{ entry.count }}）</option></select></label>
+            <button type="button" class="button button-secondary" :aria-expanded="moreFilters" aria-controls="cl-filter-options" @click="moreFilters = !moreFilters">
+              <Icon name="filter"/>筛选{{ extraCount ? ' ' + extraCount : '' }}
+            </button>
+            <button v-if="filtered" type="button" class="cl-link" :disabled="busy" @click="reset">重置</button>
+            <button type="button" class="cl-icon-button" aria-label="刷新台账" title="刷新台账" :disabled="loading || busy" @click="load(page?.page ?? 1); loadEngine()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6.4M20 5v6h-6"/></svg>
+            </button>
+            <button v-if="canEdit" type="button" class="button button-primary cl-launch" :disabled="busy || loading || pendingSearch || !reviewScope.length" @click="review(reviewScope)">
+              <Icon name="checks"/>{{ checked.length ? '复核所选 ' + checked.length + ' 项' : '复核本页建议' }}
+            </button>
+          </div>
+          <fieldset v-show="moreFilters" id="cl-filter-options" class="workbench-filter-grid" :disabled="busy" aria-label="更多筛选条件" @change="load()">
+            <label>来源<select v-model="filters.source"><option value="">全部来源</option><option v-for="entry in facet('source')" :key="entry.key" :value="entry.key">{{ entry.key || '未记录' }}（{{ entry.count }}）</option></select></label>
           <label>系统<select v-model="filters.system"><option value="">全部系统</option><option v-for="entry in facet('system')" :key="entry.key" :value="entry.key">{{ entry.key || '未记录' }}（{{ entry.count }}）</option></select></label>
           <label>数据属性<select v-model="filters.category"><option value="">全部属性</option><option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ label }}</option></select></label>
           <label>内部敏感级别<select v-model="filters.businessLevel"><option value="">全部级别</option><option v-for="(label, key) in levelLabels" :key="key" :value="key">{{ label }}</option></select></label>
           <label>法定类别<select v-model="filters.statutoryCategory"><option value="">全部类别</option><option v-for="(label, key) in statutoryLabels" :key="key" :value="key">{{ label }}</option></select></label>
           <label>确认与发布<select v-model="filters.status"><option value="">全部状态</option><option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option></select></label>
           <label>业务分类<select v-model="filters.taxonomyId"><option value="">全部业务分类</option><option v-for="node in taxonomy" :key="node.id" :value="String(node.id)">{{ taxonomyPath(node) }}{{ node.enabled ? '' : '（已停用）' }}</option></select></label>
-        </fieldset></details>
-      </form>
-      <div class="workbench-body">
-        <section class="panel workbench-ledger" aria-labelledby="workbench-ledger-title">
-          <div class="panel-heading"><div><h2 id="workbench-ledger-title">分类分级资产台账</h2><p>{{ page ? '本次条件共 ' + page.total.toLocaleString('zh-CN') + ' 项 · 当前页 ' + page.items.length.toLocaleString('zh-CN') + ' 项' : '按来源与对象逐项核对分类结果' }}</p></div><button class="button button-secondary" type="button" :disabled="loading || busy" @click="load(page?.page ?? 1)"><Icon name="automation"/>刷新</button></div>
-          <div class="workbench-selection"><span>当前页已选 <strong>{{ checked.length.toLocaleString('zh-CN') }}</strong> 项</span><div v-if="canEdit" class="workbench-inline-actions"><button class="button button-secondary" type="button" :disabled="!checked.length || busy || loading" @click="openAction('review')">批量确认</button><button class="button button-secondary" type="button" :disabled="!checked.length || busy || loading" @click="openAction('publish')">提交发布</button></div><span v-else class="field-hint">当前角色可查看{{ canReview ? '与独立复核' : '' }}</span></div>
-          <p v-if="loading && !page" class="empty-state" role="status">正在读取分类台账…</p>
-          <div v-else-if="page?.items.length" class="table-scroll workbench-ledger-scroll" role="region" tabindex="0" aria-label="分类台账明细表">
-            <table class="data-table workbench-table governance-classification-table"><thead><tr><th scope="col" class="check-cell"><input type="checkbox" :checked="allChecked" aria-label="选择当前页全部资产" :disabled="busy||loading" @change="toggleAll"></th><th scope="col">资产 / 来源</th><th scope="col">识别候选</th><th scope="col">确认属性</th><th scope="col">当前来源</th><th scope="col">发布采用</th><th scope="col" class="table-actions">操作</th></tr></thead><tbody><tr v-for="item in page.items" :key="item.asset.id" :class="{selected:selected?.asset.id===item.asset.id}"><td class="check-cell"><input v-model="checked" type="checkbox" :value="String(item.asset.id)" :aria-label="'选择'+item.asset.name" :disabled="busy||loading"></td><th scope="row"><button class="workbench-select" type="button" :aria-pressed="selected?.asset.id===item.asset.id" aria-controls="classification-context" @click="inspectClassification(item, $event)"><Icon :name="item.catalog?.kind==='application'?'api-security':'assets'"/>{{item.asset.name}}</button><span class="table-secondary">{{kindLabel(item)}} · {{item.catalog?.source||item.asset.source||'来源未记录'}}</span><span class="table-secondary">{{taxonomyPath(item.taxonomy)}}</span></th><td><span class="badge" :class="item.candidateCount?'status-in_review':'status-draft'">{{(item.candidateCount ?? 0).toLocaleString('zh-CN')}} 项识别线索</span><span class="table-secondary">{{(item.candidates ?? []).slice(0,2).map(candidate=>categoryLabels[candidate.category]||postgresSensitivityLabel(candidate.category)).join('、')||'尚无可采用候选'}}</span><span class="table-secondary mono"><template v-for="(segment, index) in (itemPath(item) || item.asset.sourceRef || '对象路径未记录').split(/(?<=[./])/)" :key="index"><wbr v-if="index">{{ segment }}</template></span></td><td><span class="badge" :class="item.revision&&item.origin==='manual'?'status-verified':'status-draft'">{{originLabel(item)}} · v{{item.revision}}</span><span class="table-secondary">{{categoryLabels[item.asset.category||'unknown']||'待判定'}} · {{levelLabels[item.asset.businessLevel||'unknown']||'待分级'}}</span><span class="table-secondary">法定类别：{{statutoryLabels[item.asset.statutoryCategory||'unknown']||'待认定'}}</span></td><td><span class="badge" :class="reviewReasons(item).length?'status-needs_work':'status-draft'">{{reviewReasons(item).length?'来源或采用需复核':item.catalog?.current?'当前批次记录':'当前性待核实'}}</span><span class="table-secondary table-date">{{item.catalog?.observedAt?formatDate(item.catalog.observedAt):'未取得来源观察时间'}}</span><span v-if="item.taxonomyStale" class="table-secondary">业务目录已调整</span></td><td><span class="badge" :class="item.publicationState==='changed'?'status-needs_work':'status-draft'">{{publicationStateLabels[item.publicationState] || item.publicationState || '未发布'}}</span><span class="table-secondary">标准：<span class="workbench-std-code">{{item.standard?.code||'尚未采用'}}</span></span></td><td class="table-actions"><a class="table-link" :href="link('classification/'+item.asset.id)">{{canEdit?'确认 / 依据':'查看依据'}}<Icon name="chevron"/></a></td></tr></tbody></table>
-          </div><p v-else-if="!loading" class="empty-state">当前条件下没有分类资产。调整筛选，或先完成来源采集。</p>
-          <PaginationBar v-if="page" label="分类资产分页"
+          </fieldset>
+        </form>
+        <div v-if="canEdit && checked.length" class="cl-selection">
+          <span role="status">已选 <strong>{{ checked.length }}</strong> 项</span>
+          <button type="button" class="cl-link" @click="clearSelection">取消选择</button>
+          <div class="cl-actions">
+            <button class="button button-primary cl-review-shortcut" type="button" :disabled="busy || loading" @click="review(reviewScope)">复核建议</button>
+            <button class="button button-secondary" type="button" :disabled="busy || loading" @click="openAction('review')">统一分类</button>
+            <button class="button button-secondary" type="button" :disabled="busy || loading" @click="openAction('publish')">提交发布</button>
+          </div>
+        </div>
+        <p v-if="loading && !page" class="empty-state" role="status">正在读取分类台账…</p>
+        <div v-else-if="page?.items.length" ref="results" :inert="loading || pendingSearch" class="cl-scroll" role="region" tabindex="0" aria-label="分类台账结果">
+          <table class="cl-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th v-if="canEdit" scope="col" class="cl-select" role="columnheader"><input type="checkbox" aria-label="选择本页全部资产"
+                  :checked="allChecked" :indeterminate="!!checked.length && !allChecked" :disabled="busy || loading || pendingSearch" @change="toggleAll"/></th>
+                <th scope="col" role="columnheader">资产与来源</th>
+                <th scope="col" role="columnheader" class="cl-col-signal">本地识别</th>
+                <th scope="col" role="columnheader" class="cl-col-grade">当前分类与级别</th>
+                <th scope="col" role="columnheader" class="cl-col-status">确认与发布</th>
+                <th scope="col" role="columnheader" class="cl-col-action">操作</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              <tr v-for="item in page.items" :key="item.asset.id" role="row" :class="{ 'is-checked': checked.includes(String(item.asset.id)) }">
+                <td v-if="canEdit" class="cl-select" role="cell"><input v-model="checked" type="checkbox" :value="String(item.asset.id)"
+                  :aria-label="'选择 ' + item.asset.name" :disabled="busy || loading || pendingSearch"/></td>
+                <th role="rowheader" scope="row" class="cl-name">
+                  <button type="button" class="cl-asset" :title="item.asset.name" @click="inspectClassification(item)">{{ assetDisplayName(item) }}</button>
+                  <small :title="itemPath(item) || item.asset.sourceRef">{{ assetDisplayName(item) === item.asset.name ? kindLabel(item) + ' · ' : '' }}{{ item.catalog?.source || item.asset.source || item.asset.system || '未记录来源' }}</small>
+                </th>
+                <td role="cell" class="cl-signal">
+                  <button v-if="item.candidates?.length" type="button" class="cl-signal-name" @click="inspectClassification(item)">
+                    <span>{{ item.candidates[0].policyName || item.candidates[0].name }}</span>
+                    <b v-if="item.candidateCount > 1">+{{ item.candidateCount - 1 }}</b>
+                  </button>
+                  <span v-else-if="item.automatic?.evaluation.autoApplicable">采集格式命中</span>
+                  <span v-else class="cl-muted">未命中</span>
+                  <small v-if="item.recommendation?.blocked === 'stale'" class="cl-warn">需更新依据</small>
+                  <small v-else-if="item.origin === 'automatic' && item.revision && sampleRatio(item.candidates?.[0]) && item.recommendation?.category === item.asset.category && item.recommendation?.businessLevel === item.asset.businessLevel"
+                    :class="{ 'cl-auto': item.candidates[0].corroborated }">{{ item.candidates[0].corroborated ? '同列印证' : evidenceLabel(item.candidates[0]) }} · {{ sampleRatio(item.candidates[0]) }}</small>
+                  <small v-else-if="hasGrade(item.recommendation)" class="cl-proposal">建议 {{ categoryLabels[item.recommendation?.category || ''] }} · {{ levelLabels[item.recommendation?.businessLevel || ''] }}</small>
+                  <small v-else>{{ item.candidateCount ? '待核对线索' : sampleScope(item) || '待补充依据' }}</small>
+                </td>
+                <td role="cell" class="cl-grade">
+                  <span v-if="item.asset.category && item.asset.category !== 'unknown'">{{ categoryLabels[item.asset.category] }} <em v-if="item.asset.businessLevel && item.asset.businessLevel !== 'unknown'" :class="{ 'cl-warn': item.asset.businessLevel === 'confidential' }">{{ levelLabels[item.asset.businessLevel] }}</em></span>
+                  <span v-else class="cl-muted">{{ item.asset.businessLevel && item.asset.businessLevel !== 'unknown' ? '待判定 · ' + levelLabels[item.asset.businessLevel] : '待判定' }}</span>
+                  <small v-if="item.asset.statutoryCategory && item.asset.statutoryCategory !== 'unknown'">{{ statutoryLabels[item.asset.statutoryCategory] }}</small>
+                  <small v-else-if="item.taxonomy">{{ taxonomyPath(item.taxonomy) }}</small>
+                  <small v-else-if="item.standard">{{ item.standard.code }}</small>
+                </td>
+                <td role="cell" class="cl-status">
+                  <span :class="['cl-state', item.needsReview ? 'is-alert' : item.revision ? item.origin : 'pending']">
+                    {{ item.needsReview ? '需复核' : originLabel(item) }}
+                  </span>
+                  <small>{{ item.revision ? 'v' + item.revision + ' · ' : '' }}{{ item.publicationState === 'published' ? '已发布' : publicationStateLabels[item.publicationState] }}</small>
+                </td>
+                <td role="cell" class="cl-row-actions">
+                  <button class="cl-link" type="button" @click="inspectClassification(item)">依据</button>
+                  <button v-if="canEdit && item.recommendation && !item.recommendation.blocked" type="button" class="cl-link" :disabled="busy || loading || pendingSearch" @click="review([item])">复核</button>
+                  <a v-else class="cl-link" :href="link('classification/' + item.asset.id)">{{ canEdit ? '调整' : '详情' }}</a>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="!loading && page" class="cl-empty">
+          <Icon name="assets"/>
+          <h2>{{ filtered ? '没有符合条件的资产' : '先接入需要识别的数据' }}</h2>
+          <p>{{ filtered ? '换个关键词，或清空当前筛选。' : '登记资产后可按名称识别。接入数据源后，按授权范围抽样检查原值、正文片段和跨行分布。' }}</p>
+          <button v-if="filtered" class="button button-secondary" @click="reset">清空筛选</button>
+          <a v-else class="button button-primary" :href="link('discovery')">前往数据发现</a>
+        </div>
+        <PaginationBar v-if="page && page.total > 0" label="分类资产分页"
             :previous-disabled="page.page <= 1 || loading || busy" :next-disabled="page.page >= pageCount || loading || busy"
             @previous="load(page.page - 1)" @next="load(page.page + 1)">
             <strong>第 {{ (page.page ?? 1).toLocaleString('zh-CN') }} / {{ pageCount.toLocaleString('zh-CN') }} 页</strong> · 共 {{ (page.total ?? 0).toLocaleString('zh-CN') }} 项
             <template #size><label class="pagination-size-label">每页<select v-model.number="pageSize" :disabled="loading || busy" @change="load()"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option></select>项</label></template>
           </PaginationBar>
-        </section>
-
+      </section>
+      <div class="cl-related">
+        <a :href="link('assets')">数据资产</a>
+        <a :href="scopedHref('discovery?tab=rules')">数据来源与自定义规则</a>
+        <a :href="scopedHref('capabilities?tab=files')">文件识别</a>
+        <a :href="scopedHref('capabilities?tab=delivery')">快照交付</a>
       </div>
-
-      <section v-if="selected" class="panel governance-adoption-chain"><div class="panel-heading"><div><h2>采用链路 · {{selected.asset.name}}</h2><p>候选、确认与发布是独立记录；此处不以阶段位置表示已完成。</p></div><a class="table-link" :href="link('classification/'+selected.asset.id)">查看真实修订历史</a></div><div class="governance-adoption-cards"><article><h3><Icon name="classification"/>识别候选</h3><strong>{{ (selected.candidateCount ?? 0).toLocaleString('zh-CN') }} 项来源线索</strong><p>{{selected.candidates[0]?.name||'尚无识别候选'}}</p><small>{{selected.candidates[0]?.observedAt?formatDate(selected.candidates[0].observedAt):'来源时点未取得'}}</small></article><Icon name="arrow"/><article><h3><Icon name="checks"/>分类确认</h3><strong>{{originLabel(selected)}} · v{{selected.revision}}</strong><p>{{selected.standard?.title||'采用标准未确认'}}</p><small>{{selected.standard?.ruleClause||'适用规则待核实'}} · {{categoryLabels[selected.asset.category||'unknown']||'待判定'}}</small></article><Icon name="arrow"/><article><h3><Icon name="reports"/>独立发布</h3><strong>{{publicationStateLabels[selected.publicationState]}}</strong><p>分类修订与冻结发布分别保存。</p><button class="table-link" type="button" @click="tab='publications'">核对发布记录与采用快照</button></article></div></section>
-    <details class="panel governance-secondary"><summary>工作区分类计数与能力入口</summary>    <dl class="workbench-metrics" aria-label="工作区分类统计"><div v-for="metric in metrics" :key="metric.key" class="glass-spotlight"><dt>{{ metric.label }}</dt><dd>{{ page?.counts[metric.key] != null ? page.counts[metric.key].toLocaleString('zh-CN') : '—' }}</dd></div></dl>
-    <p class="workbench-capability-link"><a :href="scopedHref('discovery')">数据来源与识别规则</a> · <a :href="scopedHref('capabilities?tab=files')">文件识别</a> · <a :href="scopedHref('capabilities?tab=delivery')">已发布快照交付</a></p>
-</details>
-<details id="classification-context" ref="contextDetails" class="panel governance-secondary"><summary>所选资产的完整来源、判定与场景入口</summary>        <aside class="context-rail workbench-context"><section class="panel"><div class="panel-heading"><div><h2 ref="contextHeading" tabindex="-1">判定与来源</h2><p>核对本次采用的依据</p></div>
-          <button v-if="selectedTrigger?.isConnected" type="button" class="table-link" @click="backToClassification">返回所选行</button>
-        </div><template v-if="selected"><div class="workbench-context-body"><h3>{{ selected.asset.name }}</h3><dl class="workbench-defs"><div><dt>资产身份</dt><dd>#{{ selected.asset.id }} · {{ kindLabel(selected) }}</dd></div><div><dt>来源</dt><dd>{{ selected.catalog?.source || selected.asset.source || '未记录' }}</dd></div><div><dt>对象路径</dt><dd>{{ itemPath(selected) || selected.asset.sourceRef || '未记录' }}</dd></div><div v-if="selected.catalog"><dt>来源批次</dt><dd>{{ selected.catalog.sourceId ? (selected.catalog.current ? '当前来源观察' : '历史 / 未观察') : '业务目录登记，未关联自动采集' }}<span class="table-secondary">{{ formatDate(selected.catalog.observedAt) }}<template v-if="selected.catalog.runId"> · 运行 #{{ selected.catalog.runId }}</template></span></dd></div><div><dt>采用标准</dt><dd>{{ selected.standard?.code || '尚未确认' }}<span v-if="selected.standard" class="table-secondary">{{ selected.standard.title }}</span></dd></div><div v-if="selected.standard?.ruleTitle"><dt>采用规则</dt><dd>{{ selected.standard.ruleClause }} · {{ selected.standard.ruleTitle }}</dd></div><div><dt>业务分类</dt><dd>{{ taxonomyPath(selected.taxonomy) }}<span v-if="selected.taxonomyStale" class="table-secondary workbench-changed">目录已调整，需核对采用版本</span></dd></div><div><dt>发布状态</dt><dd>{{ publicationStateLabels[selected.publicationState] }}</dd></div><div v-if="reviewReasons(selected).length"><dt>需重新核对</dt><dd><ul class="workbench-review-reasons"><li v-for="reason in reviewReasons(selected)" :key="reason">{{ reason }}</li></ul></dd></div></dl><a class="button button-primary" :href="link('classification/' + selected.asset.id)">查看判定与变更历史</a><div class="workbench-scenario-actions"><h4>按所选资产进入场景检查</h4><a v-for="scene in connectedScenarios" :key="scene.id" class="table-link" :href="scopedHref('scenarios/' + scene.id, { assetId: String(selected.asset.id), activityId: scenarioContext.assetId === String(selected.asset.id) ? scenarioContext.activityId : '' })">{{ scene.label }} <Icon name="chevron"/></a></div><details v-if="selected.automatic" class="workbench-evidence"><summary>自动判定、采集事实与缺口</summary><ClassificationEvaluation :automatic="selected.automatic" compact/></details><details v-if="selected.candidates?.length" class="workbench-evidence"><summary>识别线索（{{ selected.candidateCount }}）</summary><ul><li v-for="(candidate, index) in selected.candidates" :key="index"><strong>{{ candidate.name }}</strong><span>{{ categoryLabels[candidate.category] || postgresSensitivityLabel(candidate.category) }} · {{ providerLabel(candidate.source) }}<template v-if="candidate.sourceId != null"> · 来源 #{{ candidate.sourceId }}</template></span><span v-if="candidate.ruleKey">{{ candidate.ruleKey }}<template v-if="candidate.ruleVersion != null"> · v{{ candidate.ruleVersion }}</template></span><span v-if="candidate.method">{{ classificationCandidateMethodLabel(candidate.method) }}</span><span v-if="candidate.matchCount != null || candidate.scannedCount != null">命中 {{ candidate.matchCount ?? '—' }} / 已观察 {{ candidate.scannedCount ?? '—' }}</span><span v-if="candidate.current === false">历史线索，需重新采集</span><span v-if="candidate.runId" class="mono">运行 {{ candidate.runId }}</span><time>{{ formatDate(candidate.observedAt) }}</time></li></ul></details></div></template><p v-else class="empty-state">读取台账后，选择一项资产。</p></section><section class="panel workbench-context-note"><h3>三个独立维度</h3><p>数据属性、内部敏感级别与法定类别分别确认。来源规则命中是判定线索；重要与核心数据需要适用条款和业务事实。</p><a class="table-link" :href="link('discovery')">核对来源与识别规则 <Icon name="chevron"/></a></section></aside></details>
-      <section v-if="action" class="panel workbench-action" aria-labelledby="classification-batch-title"><div class="panel-heading"><div><h2 id="classification-batch-title" ref="actionHeading" tabindex="-1">{{ action === 'review' ? '批量确认当前所选资产' : '提交分类发布快照' }}</h2><p>当前页 {{ selectedItems.length.toLocaleString('zh-CN') }} 项：{{ selectedItems.slice(0, 3).map(item => item.asset.name).join('、') }}{{ selectedItems.length > 3 ? '等' : '' }}</p></div><button class="button button-secondary" type="button" :disabled="busy" @click="action = ''">取消</button></div>
+      <ClassificationReview v-if="toReview.length" :base="base" :engine="engine" :items="toReview" :link="link"
+         @session-expired="emit('sessionExpired')" @saved="saved" @close="toReview = []" @configure="toReview = []; tab = 'engine'"/>
+      <ClassificationDialog v-if="selected" :title="assetDisplayName(selected)" :subtitle="(assetDisplayName(selected) === selected.asset.name ? '资产 #' + selected.asset.id + ' · ' + kindLabel(selected) : selected.catalog?.source) + ' · ' + originLabel(selected)"
+         @close="selectedId = ''">
+        <div class="workbench-context-body">
+          <p v-if="error" role="alert" class="message message-error">{{ error }}</p>
+          <div v-if="reviewReasons(selected).length" class="cl-warning">{{ reviewReasons(selected).join('，') }}</div>
+          <h3>识别依据</h3>
+          <p v-if="hasGrade(selected.recommendation) && selected.recommendation?.blocked !== 'stale'" class="cl-proposal">
+            本地建议为{{ categoryLabels[selected.recommendation?.category || ''] }} · {{ levelLabels[selected.recommendation?.businessLevel || ''] }}
+          </p>
+          <p v-if="sampleScope(selected)" class="cl-scope-note">{{ sampleScope(selected) }}。<template v-if="selected.catalog?.sampled">命中比例按每条策略的检查范围计算，同一样本可命中多条策略。</template></p>
+          <details v-if="selected.catalog?.sourceId" class="cl-detail cl-provenance">
+            <summary>来源 #{{ selected.catalog.sourceId }} · {{ formatDate(selected.catalog.observedAt) }}</summary>
+            <p>资产别名　{{ selected.asset.name }}</p>
+            <p v-if="selected.candidates?.[0]?.runId">采集批次　{{ selected.candidates[0].runId }}</p>
+          </details>
+          <p v-if="!selected.candidates?.length && !selected.automatic" class="cl-muted">尚无命中线索，可核对采集范围或手动补充判断。</p>
+          <ul v-else-if="selected.candidates?.length" class="cl-sources">
+            <li v-for="(c, index) in selected.candidates" :key="index">
+              <strong>{{ c.policyName || c.name }}</strong>
+              <span>{{ c.family || categoryLabels[c.category] || postgresSensitivityLabel(c.category) }} · {{ evidenceLabel(c) || providerLabel(c.source) }}</span>
+              <small v-if="c.policyName && c.name !== c.policyName && c.name !== selected.asset.name && c.name !== 'text'">{{ c.name }}</small>
+              <div v-if="sampleRatio(c)" class="cl-ratio">
+                <meter min="0" :max="c.scannedCount" :value="c.matchCount" aria-label="样本命中比例"/>
+                <span>命中 {{ sampleRatio(c) }}</span>
+                <strong v-if="c.corroborated" class="cl-auto">{{ selected.catalog?.kind === 'file' ? '有表头或键名印证' : '与同列名称或注释一致' }}</strong>
+              </div>
+              <small v-if="c.sourceId && (!selected.catalog?.sourceId || c.current === false)">来源 #{{ c.sourceId }}<template v-if="c.runId"> · 运行 {{ c.runId }}</template></small>
+              <small v-if="c.current === false" class="cl-warn">历史线索，需重新采集</small>
+              <small v-if="c.observedAt && !selected.catalog?.sourceId">{{ formatDate(c.observedAt) }}</small>
+              <button v-if="c.ruleKey && c.policyName" type="button" class="cl-link" @click="viewPolicy(c.ruleKey)">查看策略 · {{ c.ruleKey }} v{{ c.ruleVersion }}</button>
+              <small v-else-if="c.ruleKey">{{ c.ruleKey }} v{{ c.ruleVersion }}</small>
+            </li>
+          </ul>
+          <p v-if="selected.candidateCount > selected.candidates?.length" class="cl-muted">显示 {{ selected.candidates.length }} / {{ selected.candidateCount }} 条，判定已计入全部有效线索。</p>
+          <details v-if="selected.automatic" class="workbench-evidence"><summary>自动判定与采集事实</summary><ClassificationEvaluation :automatic="selected.automatic" compact/></details>
+          <details v-if="aiHistory.length" class="workbench-evidence">
+            <summary>历史 AI 建议（{{ aiHistory.length }}）</summary>
+            <ul><li v-for="entry in aiHistory" :key="entry.id">
+              <strong>{{ categoryLabels[entry.category] }} · {{ levelLabels[entry.businessLevel] }}</strong>
+              <small>模型 #{{ entry.profileId }} v{{ entry.profileRevision }} · 资产 v{{ entry.assetRevision }} · {{ formatDate(entry.createdAt) }}</small>
+            </li></ul>
+          </details>
+          <h3>当前结论与来源</h3>
+          <dl class="workbench-defs">
+            <div><dt>当前分类</dt><dd>{{ categoryLabels[selected.asset.category || 'unknown'] }} · {{ levelLabels[selected.asset.businessLevel || 'unknown'] }} · 法定类别{{ statutoryLabels[selected.asset.statutoryCategory || 'unknown'] }}</dd></div>
+            <div><dt>业务系统</dt><dd>{{ selected.catalog?.system || selected.asset.system || '未记录' }}</dd></div>
+            <div><dt>来源</dt><dd>{{ selected.catalog?.source || selected.asset.source || (selected.asset.sourceProvider ? providerLabel(selected.asset.sourceProvider) : '资产登记') }}</dd></div>
+            <div v-if="itemPath(selected) || selected.asset.sourceRef"><dt>对象路径</dt><dd>{{ itemPath(selected) || selected.asset.sourceRef || '未记录' }}</dd></div>
+            <div v-if="selected.catalog"><dt>来源批次</dt><dd>{{ selected.catalog.sourceId ? (selected.catalog.current ? '当前来源观察' : '历史 / 未观察') : '业务目录登记，未关联自动采集' }}<span class="table-secondary">{{ formatDate(selected.catalog.observedAt) }}<template v-if="selected.catalog.runId"> · 运行 #{{ selected.catalog.runId }}</template></span></dd></div>
+            <div><dt>采用标准</dt><dd>{{ selected.standard?.code || '尚未确认' }}<span v-if="selected.standard" class="table-secondary">{{ selected.standard.title }}</span></dd></div>
+            <div v-if="selected.standard?.ruleTitle"><dt>采用规则</dt><dd>{{ selected.standard.ruleClause }} · {{ selected.standard.ruleTitle }}</dd></div>
+            <div><dt>业务分类</dt><dd>{{ taxonomyPath(selected.taxonomy) }}<span v-if="selected.taxonomyStale" class="table-secondary workbench-changed">目录已调整，需核对采用版本</span></dd></div>
+            <div><dt>发布状态</dt><dd>{{ publicationStateLabels[selected.publicationState] }}</dd></div>
+          </dl>
+          <button type="button" class="cl-link" @click="tab = 'publications'">核对发布记录与采用快照 <Icon name="chevron"/></button>
+          <details class="workbench-evidence">
+            <summary>按此资产进入场景检查</summary>
+            <div class="workbench-scenario-actions">
+              <a v-for="scene in connectedScenarios" :key="scene.id" class="cl-link" :href="scopedHref('scenarios/' + scene.id, { assetId: String(selected.asset.id), activityId: scenarioContext.assetId === String(selected.asset.id) ? scenarioContext.activityId : '' })">{{ scene.label }} <Icon name="chevron"/></a>
+            </div>
+          </details>
+        </div>
+        <template #footer>
+          <a class="button button-secondary" :href="link('classification/' + selected.asset.id)">判定与变更历史</a>
+          <button v-if="canEdit && selected.recommendation && !selected.recommendation.blocked" type="button" class="button button-primary" @click="review([selected])">复核建议</button>
+          <a v-else-if="canEdit" class="button button-primary" :href="link('classification/' + selected.asset.id)">单独复核</a>
+        </template>
+      </ClassificationDialog>
+      <ClassificationDialog v-if="action" :title="action === 'review' ? '统一分类' : '提交分类发布快照'" :busy="busy" wide
+        :subtitle="'已选 ' + selectedItems.length + ' 项 · ' + selectedItems.slice(0, 3).map(item => item.asset.name).join('、') + (selectedItems.length > 3 ? '等' : '')"
+        @close="action = ''; error = ''">
+        <p v-if="error" role="alert" class="message message-error">{{ error }}</p>
         <form v-if="action === 'review'" class="workbench-action-form" @submit.prevent="batchReview"><p class="workbench-form-note">所选资产将采用相同的分类和标准。若其中一项资产的版本已变化，整批修改均不会保存。</p><p v-if="standardsLoading" role="status">正在读取可采用标准…</p><div class="workbench-form-grid"><label>采用标准<select v-model="draft.standardId" required :disabled="standardsLoading || busy" @change="draft.levelCode = ''; draft.ruleId = ''"><option value="" disabled>请选择</option><optgroup v-for="[industry, entries] in standardGroups" :key="industry" :label="industry"><option v-for="standard in entries" :key="standard.id" :value="standard.id">{{ standard.code }} · {{ standard.title }}</option></optgroup></select></label><label>标准等级<select v-model="draft.levelCode" :disabled="busy || !selectedStandard?.levels.length" @change="draft.ruleId = ''"><option value="">未选择 / 不适用</option><option v-for="level in selectedStandard?.levels" :key="level.code" :value="level.code">{{ level.label }}</option></select></label><label>采用规则<select v-model="draft.ruleId" :required="!!rules.length" :disabled="busy || !rules.length"><option value="">请选择 / 不适用</option><option v-for="rule in rules" :key="rule.id" :value="rule.id">{{ rule.clause }} · {{ rule.title }}</option></select></label><label>数据属性<select v-model="draft.category" :disabled="busy"><option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ label }}</option></select></label><label>企业内部敏感级别<select v-model="draft.businessLevel" :disabled="busy"><option v-for="(label, key) in levelLabels" :key="key" :value="key">{{ label }}</option></select></label><label>法定类别<select v-model="statutorySelection" :disabled="busy || !!selectedLevel?.statutoryCategory"><option v-for="(label, key) in statutoryLabels" :key="key" :value="key">{{ label }}</option></select><span v-if="selectedLevel?.statutoryCategory" class="field-hint">随标准等级自动选择</span></label><label class="workbench-form-wide">业务分类<select v-model="draft.taxonomyId" :disabled="busy"><option value="">保留各资产当前业务分类</option><option value="0">清除所选资产业务分类</option><option v-for="node in activeTaxonomy" :key="node.id" :value="String(node.id)">{{ taxonomyPath(node) }}</option></select></label></div>
           <div v-if="selectedStandard" class="workbench-form-note">
             <strong>{{ selectedStandard.code }} · {{ selectedStandard.title }}</strong>
@@ -385,8 +682,10 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
           </label>
           <div class="workbench-form-actions"><button class="button button-primary" :disabled="busy || standardsLoading || !validStandard || !confirmed">{{ busy ? '正在保存…' : '确认所选 ' + selectedItems.length + ' 项资产' }}</button></div></form>
         <form v-else class="workbench-action-form" @submit.prevent="submitPublication"><p class="workbench-form-note">冻结所选资产的分类值、标准、业务分类与来源快照，提交给独立人员复核。发布通过后可导出 CSV 或 JSON 交付下游。</p><p v-if="!publicationEligible" class="message message-warning">所选资产须全部完成人工确认，并具有已知数据属性、内部级别和采用标准，来源与采用目录须仍有效。请先核对分类。</p><p v-if="publicationIssues.length" class="field-hint">来源、自动判定或业务目录需更新：{{ publicationIssues.join('、') }}</p><label v-if="publicationEligible" class="decision-confirm"><input v-model="confirmed" type="checkbox" required :disabled="busy">已核对本次 {{ selectedItems.length }} 项资产及其修订，确认冻结分类结果并提交独立复核。</label><div class="workbench-form-actions"><button class="button button-primary" :disabled="busy || !publicationEligible || !confirmed">{{ busy ? '正在提交…' : '提交独立复核' }}</button></div></form>
-      </section>
+      </ClassificationDialog>
     </template>
+    <ClassificationPolicies v-else-if="tab === 'policies'" :base="base" :discovery-url="link('discovery?tab=rules')" :initial-key="policyKey" @session-expired="emit('sessionExpired')"/>
+    <ClassificationEngineSettings v-else-if="tab === 'engine'" :workspace="workspace" :initial="engine" @updated="updateEngine" @session-expired="emit('sessionExpired')" @select-asset="tab = 'ledger'"/>
 
     <section v-else-if="tab === 'distribution'" class="panel"><div class="panel-heading"><div><h2>工作区分类与分级分布</h2><p>按全部登记资产统计，点击一项进入对应筛选台账。各维度独立展示。</p></div></div><div class="workbench-distributions"><section v-for="dimension in distributionDimensions" :key="dimension.key"><h3>{{ dimension.title }}</h3><button v-for="entry in facet(dimension.key)" :key="entry.key" class="workbench-distribution-row" type="button" @click="filterBy(dimension.key, entry.key)"><span>{{ dimension.labels[entry.key] || entry.key }}</span><strong>{{ entry.count.toLocaleString('zh-CN') }}</strong><span class="workbench-bar-track"><span :style="{ width: Math.max(1, entry.count / Math.max(1, page?.counts.total ?? 0) * 100) + '%' }"></span></span></button><p v-if="!facet(dimension.key).length" class="empty-state">暂无登记分布。</p></section></div><div class="workbench-distribution-note"><strong>重要与核心数据 {{ page?.counts.importantOrCore != null ? page.counts.importantOrCore.toLocaleString('zh-CN') : '—' }} 项</strong><span>以已登记法定类别为准。格式命中数不作为重要或核心数据的自动认定数量。</span></div></section>
 
@@ -394,7 +693,6 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
       <section class="panel workbench-publication-detail"><template v-if="publication"><div class="panel-heading"><div><h2>{{ publication.title }}</h2><p>快照 #{{ publication.id }} · {{ publicationStatusLabels[publication.status] }}</p></div><div v-if="publication.status === 'published'" class="workbench-inline-actions"><button class="button button-secondary" type="button" :disabled="busy" @click="exportPublication('csv')">导出 CSV</button><button class="button button-secondary" type="button" :disabled="busy" @click="exportPublication('json')">导出 JSON</button></div></div><div class="workbench-publication-meta"><dl class="workbench-defs"><div><dt>提交人</dt><dd>{{ publication.creator }} · {{ formatDate(publication.createdAt) }}</dd></div><div><dt>发布说明</dt><dd>{{ publication.note || '未填写' }}</dd></div><div><dt>快照摘要</dt><dd class="mono">{{ publication.snapshotDigest }}</dd></div><div v-if="publication.reviewer"><dt>独立复核</dt><dd>{{ publication.reviewer }} · {{ publication.reviewedAt ? formatDate(publication.reviewedAt) : '' }}</dd></div><div v-if="publication.reviewNote"><dt>复核结论</dt><dd>{{ publication.status === 'published' ? '已发布' : publication.status === 'rejected' ? '已退回' : '待复核' }}</dd></div></dl><p class="field-hint">下列内容固定为提交时版本。后续采集或分类变更在资产台账单独显示；导出提供已发布快照，供下游校验和导入。</p></div><div v-if="publication.items?.length" class="table-scroll" role="region" tabindex="0" aria-label="发布快照资产"><table class="data-table workbench-snapshot-table"><thead><tr><th scope="col">资产</th><th scope="col">分类与级别</th><th scope="col">采用标准 / 版本</th><th scope="col">业务分类</th></tr></thead><tbody><tr v-for="item in publication.items" :key="item.asset.id"><th scope="row">{{ item.asset.name }}<span class="table-secondary">#{{ item.asset.id }} · {{ item.asset.system }}</span></th><td>{{ categoryLabels[item.asset.category || 'unknown'] }}<span class="table-secondary">{{ levelLabels[item.asset.businessLevel || 'unknown'] }} · {{ statutoryLabels[item.asset.statutoryCategory || 'unknown'] }}</span></td><td>{{ item.standard?.code || '未记录' }}<span class="table-secondary">分类 v{{ item.revision }}</span></td><td>{{ taxonomyPath(item.taxonomy) }}</td></tr></tbody></table></div><form v-if="publication.status === 'submitted' && canReview" class="workbench-review-form" @submit.prevent="reviewPublication('publish')"><h3>独立复核</h3><p class="field-hint">复核人须独立于提交人及所选资产的人工分类确认人，服务端将核验。</p><label class="decision-confirm"><input v-model="reviewConfirmed" type="checkbox" required :disabled="busy">我已核对冻结快照和适用范围，且未参与本次提交和分类确认。</label><div class="workbench-form-actions"><button class="button button-secondary" type="button" :disabled="busy || !reviewConfirmed" @click="reviewPublication('reject')">退回复核</button><button class="button button-primary" :disabled="busy || !reviewConfirmed">{{ busy ? '处理中…' : '通过复核并发布' }}</button></div></form><p v-else-if="publication.status === 'submitted'" class="workbench-publication-meta field-hint">等待有复核权限且未参与本次分类确认的人员审核。</p></template><p v-else class="empty-state">选择一份快照，查看固定版本与复核记录。</p></section>
     </div>
 
-    <ClassificationEngineSettings v-else-if="tab === 'engine'" :workspace="workspace" :asset="selected" @session-expired="emit('sessionExpired')" @select-asset="tab = 'ledger'" />
 
     <div v-else-if="tab === 'taxonomy'" class="workbench-taxonomy" :class="{ 'editing-taxonomy': taxonomyForm }">
       <section class="panel taxonomy-directory">
@@ -487,72 +785,13 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
 
 <style scoped>
 .classification-workbench { display: grid; gap: 16px; min-width: 0; }
-.workbench-scope { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: var(--type-caption); color: var(--secondary); }
-.workbench-scope strong { margin-left: 10px; color: var(--ink); font-weight: 600; }
-.workbench-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 0; }
-.workbench-metrics > div {
-  position: relative;
-  overflow: hidden;
-  padding: 14px 16px;
-  border: 1px solid var(--card-border);
-  border-radius: 13px;
-  background:
-    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat,
-    var(--surface-solid);
-  box-shadow: var(--card-specular), var(--card-shadow);
-  transition: transform 180ms var(--ease-apple), border-color 180ms var(--ease-apple), box-shadow 180ms var(--ease-apple);
-}
-.workbench-metrics > div:hover { transform: translateY(-2px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow-hover); }
-.workbench-metrics > div:nth-child(2) { background: linear-gradient(90deg, var(--warning), color-mix(in srgb, var(--warning) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, var(--surface-solid); }
-.workbench-metrics > div:nth-child(3) { background: linear-gradient(90deg, var(--teal), color-mix(in srgb, var(--teal) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, var(--surface-solid); }
-.workbench-metrics > div:nth-child(4) { background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--teal) 36%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, var(--surface-solid); }
-.workbench-metrics > div:nth-child(5) { background: linear-gradient(90deg, var(--violet), color-mix(in srgb, var(--violet) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, var(--surface-solid); }
-.workbench-metrics > div:nth-child(6) { background: linear-gradient(90deg, var(--secondary), color-mix(in srgb, var(--secondary) 24%, transparent)) top 0 left 14px / calc(100% - 28px) 2px no-repeat, var(--surface-solid); }
-.workbench-metrics dt { font-size: var(--type-caption); font-weight: 560; color: var(--secondary); }
-.workbench-metrics dd { margin: 6px 0 0; color: var(--ink); font-size: var(--type-metric); font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; font-variant-numeric: tabular-nums; }
-.workbench-metrics > div:nth-child(2) dd { color: var(--warning); }
-.workbench-metrics > div:nth-child(3) dd { color: var(--teal); }
-.workbench-metrics > div:nth-child(5) dd { color: var(--violet); }
 .workbench-message { margin: 0 0 16px; display: flex; justify-content: space-between; gap: 16px; }
 .workbench-message .table-link { flex-shrink: 0; }
-.workbench-filters { padding: 16px; display: grid; gap: 14px; }
-.workbench-search { display: flex; align-items: end; flex-wrap: wrap; gap: var(--filter-gap); }
-.workbench-search > label { flex: 1 1 15rem; max-width: 32rem; font-weight: 650; }
-.workbench-search > .workbench-object-type { flex-basis: 12rem; max-width: 16rem; }
 .workbench-filter-grid { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.classification-workbench label:not(.workbench-checkbox, .pagination-size-label) { display: grid; gap: 6px; font-size: 12.5px; font-weight: 580; color: var(--secondary); min-width: 0; }
+.classification-workbench :is(.workbench-filter-grid,.workbench-action-form) label:not(.workbench-checkbox, .decision-confirm) { display: grid; gap: 6px; font-size: 12.5px; font-weight: 580; color: var(--secondary); min-width: 0; }
 .classification-workbench :is(input:not([type=checkbox]), select, textarea) { min-width: 0; max-width: 100%; }
 .classification-workbench textarea { width: 100%; resize: vertical; }
-.workbench-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.workbench-body > * { min-width: 0; }
-.workbench-ledger .panel-heading { align-items: center; }
-.workbench-selection { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px var(--card-inline); border-block: 1px solid var(--line); font-size: 13px; background: color-mix(in srgb, var(--surface-subtle) 58%, transparent); }
-.workbench-selection strong { color: var(--accent); margin-inline: 4px; }
-.workbench-inline-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.workbench-ledger-scroll { overflow-x: auto; }
-.workbench-table { min-width: 940px; table-layout: fixed; }
-.workbench-table .check-cell { width: 44px; padding-inline: 12px; }
-.workbench-table th:nth-child(2) { width: 21%; }
-.workbench-table th:nth-child(3) { width: 18%; }
-.workbench-table th:nth-child(4) { width: 17%; }
-.workbench-table th:nth-child(5) { width: 16%; }
-.workbench-table th:nth-child(6) { width: 17%; }
-.workbench-table th:last-child { width: 11%; }
-.workbench-std-code { white-space: nowrap; }
-.workbench-table :is(th, td) { overflow-wrap: anywhere; vertical-align: top; }
-.workbench-table .table-actions > .table-link { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.workbench-table .table-actions > .table-link .icon { width: 13px; height: 13px; }
-.workbench-table tbody th { background: transparent; }
-.workbench-table tr.selected { background: var(--accent-soft); }
-.workbench-table tr.selected > td:first-child { box-shadow: inset 3px 0 var(--accent); }
-.workbench-table input[type=checkbox] { cursor: pointer; }
-.workbench-select { border: 0; background: none; text-align: left; padding: 0; font: inherit; font-weight: 650; color: var(--ink); cursor: pointer; overflow-wrap: anywhere; transition: color 150ms var(--ease-apple); }
-.workbench-select:hover { color: var(--accent); }
-.workbench-path { font-size: var(--type-caption); }
 .workbench-changed { color: var(--violet); }
-.workbench-review-reasons { margin: 0; padding-left: 15px; color: var(--warning); line-height: 1.8; }
-.workbench-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: var(--type-caption); color: var(--secondary); }
-.workbench-context { display: grid; gap: 16px; min-width: 0; }
 .workbench-context-body { padding: 16px; min-width: 0; }
 .workbench-context-body h3 { font-size: var(--type-card-title); overflow-wrap: anywhere; }
 .workbench-defs { display: grid; margin: 10px 0 16px; font-size: var(--type-caption); }
@@ -570,7 +809,6 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
 .workbench-evidence ul { margin: 10px 0; padding: 0; list-style: none; display: grid; gap: 10px; }
 .workbench-evidence li { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .workbench-evidence li span, .workbench-evidence time { color: var(--secondary); }
-.workbench-action, #classification-context { scroll-margin-top: calc(var(--sticky-offset, 76px) + 12px); }
 .workbench-action-form { display: grid; gap: 16px; padding: 20px; }
 .workbench-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .workbench-form-grid > label { min-width: 0; align-content: start; align-self: start; }
@@ -725,39 +963,31 @@ onBeforeUnmount(() => {active.abort();window.removeEventListener('hashchange',ap
 .workbench-checkbox { display: flex; align-items: center; gap: 8px; font-size: var(--type-meta); }
 .classification-workbench button.table-link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; font-size: var(--type-meta); }
 .classification-workbench .table-secondary { font-size: var(--type-caption); }
-.workbench-ledger .panel-heading p, .workbench-context .panel-heading p { font-size: var(--type-meta); }
-.workbench-action .panel-heading p { overflow-wrap: anywhere; }
 .workbench-scenario-actions { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; font-size: var(--type-caption); }
 .workbench-scenario-actions h4 { font-size: var(--type-caption); color: var(--secondary); font-weight: 600; }
 .workbench-scenario-actions a { display: flex; justify-content: space-between; align-items: center; }
 .workbench-scenario-actions .icon { width: 14px; height: 14px; }
 
 @media (max-width: 1399px) {
-  .workbench-metrics > div { padding: 13px; }
   .workbench-publications { grid-template-columns: 270px minmax(0, 1fr); }
 }
 @media (max-width: 1099px) {
-  .workbench-context { grid-template-columns: minmax(0, 1fr) 270px; }
   .workbench-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .workbench-taxonomy { grid-template-columns: minmax(0, 1fr) 280px; }
   .workbench-publications { grid-template-columns: 240px minmax(0, 1fr); }
 }
 @media (max-width: 767px) {
-  .workbench-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workbench-taxonomy-editor { position: static; max-height: none; overflow: visible; }
   .editing-taxonomy > .taxonomy-directory { display: none; }
   .workbench-tabs { scroll-margin-block-start: var(--topbar-height, 60px); }
   .classification-workbench:has(.editing-taxonomy) { min-height: calc(100svh - var(--topbar-height, 60px)); }
   .workbench-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workbench-context, .workbench-publications, .workbench-taxonomy, .workbench-distributions { grid-template-columns: minmax(0, 1fr); }
+  .workbench-publications, .workbench-taxonomy, .workbench-distributions { grid-template-columns: minmax(0, 1fr); }
   .workbench-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workbench-publication-list { max-height: 300px; }
-  .workbench-selection { flex-wrap: wrap; }
   .workbench-distributions { gap: 16px; }
-  .workbench-pagination { align-items: flex-start; }
 }
 @media (max-width: 650px) {
-  .workbench-search > .workbench-object-type { max-width: none; }
   .workbench-form-grid { grid-template-columns: minmax(0, 1fr); }
   .workbench-action-form { padding: var(--card-inline); }
 }

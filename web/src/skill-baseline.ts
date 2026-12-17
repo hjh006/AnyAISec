@@ -16,11 +16,20 @@ type Observation = Omit<SkillTarget, 'current'|'runtime'|'skillRef'|'markerDiges
 
 export const baselineLimit = 4096
 const fields = ['deviceRef', 'runtime', 'skillRef', 'expectedMarkerRef', 'statementRef', 'catalogDigest']
-const runtimes = ['agents', 'claude', 'codex', 'cursor', 'gemini', 'opencode']
+// The same result protocol allowlist is used for display, selection and baseline imports.
+export const skillRuntimeNames: Record<string, string> = {
+  agents: '共享 Skills', claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI',
+  opencode: 'OpenCode', openclaw: 'OpenClaw', copilot: 'GitHub Copilot', windsurf: 'Windsurf',
+  antigravity: 'Antigravity', kiro: 'Kiro', qwen: 'Qwen Code', qoder: 'Qoder', 'qoder-cn': 'Qoder CN',
+  trae: 'TRAE', 'trae-cn': 'TRAE CN', codebuddy: 'CodeBuddy', 'tongyi-lingma': '通义灵码', continue: 'Continue',
+  'roo-code': 'Roo Code', kilocode: 'Kilo Code', augment: 'Augment', tabnine: 'Tabnine', factory: 'Factory Droid',
+  goose: 'Goose', hermes: 'Hermes Agent', openhands: 'OpenHands', deepagents: 'Deep Agents',
+  'mistral-vibe': 'Mistral Vibe', iflow: 'iFlow CLI', junie: 'Junie', minimax: 'MiniMax Code',
+}
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 function validKey(item: Record<string, unknown>) {
   return digest(item.deviceRef) && typeof item.skillRef === 'string' && /^skill-[0-9a-f]{32}$/.test(item.skillRef)
-    && typeof item.runtime === 'string' && runtimes.includes(item.runtime)
+    && typeof item.runtime === 'string' && Object.hasOwn(skillRuntimeNames, item.runtime)
 }
 
 export function readBaseline(text: string): Baseline | undefined {

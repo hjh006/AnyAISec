@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { roleLabels, type Workspace } from './api'
+import DefenseInbox from './DefenseInbox.vue'
 import Brand from './Brand.vue'
 import Icon from './Icon.vue'
 import {
@@ -47,7 +48,7 @@ interface RenderDomain {
 const DOMAIN_META: Record<string, DomainMetaConfig> = {
   security: {
     tone: 'blue',
-    subtitle: '运行防护与资产',
+    subtitle: '模型、Agent 与工具权限',
     sections: [
       {
         id: 'security-assets',
@@ -62,6 +63,7 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
       {
         id: 'security-runtime',
         label: '执行点与主机防护',
+        drawer: true,
         paths: [
           'ai-security?section=applications',
           'ai-security?tab=evidence',
@@ -74,7 +76,7 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
   },
   data: {
     tone: 'cyan',
-    subtitle: '知识授权与分类',
+    subtitle: '数据分级与知识库权限',
     sections: [
       {
         id: 'data-rag',
@@ -133,6 +135,7 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
         label: '观测与企业治理',
         paths: [
           'ai-gateway?tab=nodes',
+          'tenant',
           'ai-gateway?tab=audit',
           'ai-gateway?tab=results',
           'ai-gateway?tab=usage',
@@ -172,6 +175,7 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
       {
         id: 'ops-api',
         label: '应用 API 防护',
+        drawer: true,
         paths: [
           'api-security',
           'api-security/runtime',
@@ -652,17 +656,18 @@ onUnmounted(() => {
               </span>
               <span class="domain-copy">
                 <strong>{{ entry.label }}</strong>
-                <small>{{ entry.path === 'overview' ? '全局态势与快捷入口' : '运行待办与 AI 巡检' }}</small>
+                <small v-if="entry.path === 'ai-defense'">预警与自动处置</small>
               </span>
+              <DefenseInbox v-if="entry.path === 'ai-defense' && !routePath.startsWith('ai-defense')" :key="workspace.slug" :slug="workspace.slug" />
             </a>
           </div>
 
           <div class="nav-divider-label" aria-hidden="true"><span>安全能力域</span></div>
 
           <ul class="workspace-nav-groups">
+            <template v-for="domain in domains" :key="domain.id">
+            <li v-if="domain.id === 'gateway'" class="nav-divider-label" aria-hidden="true"><span>接入与运营</span></li>
             <li
-              v-for="domain in domains"
-              :key="domain.id"
               class="workspace-nav-group"
               :data-tone="domain.tone"
               :class="{
@@ -773,6 +778,7 @@ onUnmounted(() => {
                 </div>
               </div>
             </li>
+            </template>
           </ul>
         </template>
       </div>
@@ -1110,7 +1116,7 @@ onUnmounted(() => {
   color: var(--accent);
 }
 
-.workspace-nav-symbol > .icon { width: 18px; height: 18px; }
+.workspace-nav-symbol > .icon { display: inline-grid; width: 18px; height: 18px; }
 :is(.is-current-group > .workspace-domain-card, .workspace-nav-overview[aria-current]) .workspace-nav-symbol {
   background: var(--surface-solid);
 }

@@ -27,9 +27,24 @@ interface GuideInfo {
 }
 
 const pageGuides: Record<string, GuideInfo> = {
+  'ai-defense': {
+    headline: '从预警找到需要处置的调用',
+    summary: '防护中心汇总 AI 安全、AI 数据安全和采集缺口。首次接入时，先验证一条已授权的测试记录。',
+    steps: [
+      '在「采集接入」创建来源，下载采集器。可接收 OTLP 和事件文件，或在客户侧只读抽检知识库。',
+      '收到通知后，输入预警编号或选择 P1。打开「调查」核对来源、调用链、同类数据和阻断结果。关联线索需要在客户侧复核。',
+      '负责人可手动隔离已核验的网关凭据，或在「自动处置」先模拟再发布。通过「响应记录」核对结果或提前解除隔离。',
+    ],
+    tip: '仅监测会保留原有网关策略。第三方来源报告的拒绝与赤翎网关阻断分别计数，外部日志无法直接隔离凭据。',
+    links: [
+      { label: '采集接入', path: 'ai-defense?tab=collection' },
+      { label: '预演自动处置', path: 'ai-defense?tab=policy' },
+      { label: '配置告警通知', path: 'ai-defense?tab=alerts' },
+    ],
+  },
   overview: {
     headline: '一眼掌握全局安全态势与待办重点',
-    summary: '这里是工作区首页，汇总最近 7/30 天的 AI 运行决策、拒绝拦截、安全事件与应用接入覆盖率。',
+    summary: '工作区概览汇总最近 7/30 天的 AI 运行决策、拒绝拦截、安全事件与应用接入覆盖率。',
     steps: [
       '点击右上角「近 7 天 / 近 30 天」切换统计周期，或在趋势图右上角切换「柱状 / 曲线」视图。',
       '点击任意顶部指标卡或「AI 应用运行覆盖」环形图，可直接下钻到对应的明细台账。',
@@ -162,15 +177,19 @@ const pageGuides: Record<string, GuideInfo> = {
     ],
   },
   classification: {
-    headline: '核对自动分类识别结果，确认并发布数据分级',
-    summary: '结合自动识别规则与人工复核，给数据库表/字段和文件资产打上准确的数据类别与安全级别。',
+    headline: '从自动识别到人工确认',
+    summary: '结合字段名、注释、原始内容和样本分布自动分类定级。法定类别由人工认定。',
     steps: [
-      '使用顶部筛选栏缩小到「待确认」或特定数据源，点击资产行即可查看字段级命中证据。',
-      '选中采用相同标准和规则的资产后，可批量确认。发布快照需要另一位有权限的成员复核。',
-      '可在标准库核对规则，在「分类辅助工具」查看字段映射和分类建议。',
+      '在“识别策略”中打开“识别演示”，对比不同线索的作用。“抽样识别”可查看授权范围，负责人可立即发起采集。',
+      '在台账中筛选“待确认”或“需复核”，点“依据”查看命中的策略、观察范围和来源版本。',
+      '选择资产后点“复核所选”，可按各自的建议确认。若所选资产适用完全相同的结果，使用“统一分类”。',
+      '负责人可在“AI 增强”接入模型。复核时先预览匿名特征，授权后才请求模型，建议由你逐项选择。',
+      '确认完成后可提交发布，需由另一位未参与分类确认的授权成员独立复核。',
     ],
-    tip: '自动识别结果会保留判定快照，人工确认后不会覆盖原始来源观察记录。',
+    tip: '未命中不代表没有风险。请核对采集范围和字段用途，尤其是受限采样或仅有元数据的来源。',
     links: [
+      { label: '内置识别策略', path: 'classification?tab=policies' },
+      { label: '接入 AI 模型', path: 'classification?tab=engine' },
       { label: '多源自动发现', path: 'discovery' },
       { label: '分类分级标准库', path: 'classification/standards' },
       { label: '数据流转图谱', path: 'data-flows' },
@@ -527,6 +546,7 @@ const quickStartSteps = [
     title: '接入来源与登记 AI 资产',
     desc: '选择已授权的数据库或文件来源，登记使用中的 AI 应用、模型与工具。',
     actions: [
+      { label: '采集接入', path: 'ai-defense?tab=collection' },
       { label: '多源自动发现', path: 'discovery' },
       { label: 'AI 资产目录', path: 'ai-security/inventory' },
       { label: '接入 AI 网关', path: 'ai-gateway?tab=applications' },
@@ -546,12 +566,12 @@ const quickStartSteps = [
   {
     step: '03',
     tone: 'violet',
-    title: '核验拦截回执与复测结果',
+    title: '调查预警并验证处置效果',
     desc: '核对策略判定和回执，对发现的风险记录整改结果，再用新的来源观测复测。',
     actions: [
       { label: '核对运行回执', path: 'ai-security?tab=evidence&evidenceScope=workspace' },
-      { label: '安全检查台账', path: 'checks' },
-      { label: '按场景检查', path: 'scenarios' },
+      { label: '风险预警', path: 'ai-defense' },
+      { label: '模拟处置', path: 'ai-defense?tab=policy' },
     ],
   },
 ] as const

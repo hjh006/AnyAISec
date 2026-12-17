@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref, watch, type AsyncComponentLoader, type Component } from 'vue'
-import { ApiError, describeError, request, roleLabels, sessionPath, type Session } from './api'
+import { ApiError, describeError, request, roleLabels, sessionPath, type Session, type Workspace } from './api'
 import { consoleTheme, toggleTheme } from './appearance'
 import { aiWorkflows, type AIWorkflowKind } from './ai-workflows'
 import Brand from './Brand.vue'
@@ -64,6 +64,7 @@ function loadPage<T extends Component>(loader: AsyncComponentLoader<T>, label: s
 
 const ScenarioView = loadPage(() => import('./ScenarioView.vue'), '场景检查')
 const CapabilityToolsView = loadPage(() => import('./CapabilityToolsView.vue'), '能力接入')
+const AIDefense = loadPage(() => import('./AIDefense.vue'), '防护中心')
 const AIWorkspaceOverview = loadPage(() => import('./AIWorkspaceOverview.vue'), '概览')
 const AIWorkflowView = loadPage(() => import('./AIWorkflowView.vue'), 'AI 工作流')
 const WorkspaceView = loadPage(() => import('./WorkspaceView.vue'), '工作区概览')
@@ -94,6 +95,7 @@ const AIAssetInventory = loadPage(() => import('./AIAssetInventory.vue'), 'AI �
 const AIEndpointInventory = loadPage(() => import('./AIEndpointInventory.vue'), '端侧发现')
 const AISecurityHostProtection = loadPage(() => import('./AISecurityHostProtection.vue'), 'Linux 主机防护')
 const AISecurityPlatform = loadPage(() => import('./AISecurityPlatform.vue'), '数据风险与证据')
+const TenantConsole = loadPage(() => import('./TenantConsole.vue'), '组织与节点')
 const AIGatewayView = loadPage(() => import('./AIGatewayView.vue'), 'AI 网关')
 const GovernanceOperationsView = loadPage(() => import('./GovernanceOperationsView.vue'), 'AI 事件报告')
 
@@ -109,7 +111,7 @@ const workflowNavigation: NavigationEntry[] = (['security', 'data'] as const).fl
     icon: section.icon, keywords: `${section.description} ${action.keywords ?? ''}`, workflow,
   }))),
 )
-const defaultNavigation: NavigationEntry[] = [...productNavigation, { ...auditNavigation, workflow: 'security' }]
+const defaultNavigation: NavigationEntry[] = [{ path: 'ai-defense', label: '防护中心', icon: 'shield', group: '概览', keywords: '预警 阻断 自动响应' }, ...productNavigation, { ...auditNavigation, workflow: 'security' }]
 const allNavigation = mergeNavigationEntries([
   ...defaultNavigation,
   ...workspaceNavigationGroups.flatMap(workspaceNavigationEntries),
@@ -136,7 +138,7 @@ function readRoute() {
   } catch {
     slug = ''
   }
-  const page = pages.find(page => page.id === requestedPage)?.id || 'overview'
+  const page = pages.find(page => page.id === requestedPage)?.id || 'ai-defense'
   const runtimeScope = new URLSearchParams([...parameters].filter(([name]) => name === 'applicationId' || name === 'catalogDigest')).toString()
   return {
     slug, page, recordId, contextId, sceneId: parameters.get('scene') || '', explicitScene: parameters.has('scene'),
@@ -183,7 +185,7 @@ function productHref(page: string) {
   return scopedHref(route.value.workflow ? withAIWorkflow(page, '') : page)
 }
 function navigationHref(item: NavigationEntry) {
-  if (productNavigation.some(link => link.path === item.path)) return productHref(item.path)
+  if (item.path.startsWith('ai-defense') || productNavigation.some(link => link.path === item.path)) return productHref(item.path)
   let path = item.destination ?? item.path
   if (path === 'ai-security?tab=evidence') {
     const options = route.value.runtimeScope
@@ -211,7 +213,7 @@ const activeScenario = computed(() => {
 const landingWorkflow = computed(() => workflowLanding(route.value))
 const returnWorkflow = computed(() => {
   const workflow = route.value.workflow
-  return workflow && !landingWorkflow.value && route.value.page !== 'overview' ? workflow : ''
+  return workflow && !landingWorkflow.value && !['overview', 'ai-defense'].includes(route.value.page) ? workflow : ''
 })
 const activeMenuEntry = computed(() => activeWorkspaceNavigation(route.value.navigationPath, workspace.value?.role || ''))
 const activePage = computed(() => {
@@ -310,7 +312,7 @@ function syncRoute() {
   if (next.slug !== previous.slug) {
     for (const key of ['assetId', 'activityId', 'task']) scopeParameters.delete(key)
   } else {
-    if (previous.workflow && !scopeParameters.has('workflow') && !workflowLanding(next) && next.page !== 'overview') {
+    if (previous.workflow && !scopeParameters.has('workflow') && !workflowLanding(next) && !['overview', 'ai-defense'].includes(next.page)) {
       scopeParameters.set('workflow', previous.workflow)
       next.workflow = previous.workflow
     }
@@ -334,12 +336,12 @@ function syncRoute() {
   next.scopeAssetId = navigationContext.value.assetId
   next.scopeActivityId = navigationContext.value.activityId
   if (previous.page === 'scenarios' && previous.slug === next.slug && scenarios.some(item => item.id === previous.recordId)
-    && toolPages.some(item => item.id === next.page) && next.page !== 'overview'
+    && toolPages.some(item => item.id === next.page) && !['overview', 'ai-defense'].includes(next.page)
     && !workflowLanding(next) && !next.workflow
     && (!requestedScene || next.sceneId === previous.recordId)) {
     const scene = scenarios.find(item => item.id === previous.recordId)!
     scenarioReturn.value = { slug: previous.slug, sceneId: scene.id, path: `scenarios/${scene.id}${previous.contextId ? '/' + previous.contextId : ''}`, label: scene.id === 'ai' ? 'AI 数据安全检查' : scene.label }
-  } else if (next.slug !== previous.slug || workflowLanding(next) || ['overview', 'scenarios'].includes(next.page)
+  } else if (next.slug !== previous.slug || workflowLanding(next) || ['overview', 'ai-defense', 'scenarios'].includes(next.page)
     || requestedScene && scenarioReturn.value && next.sceneId !== scenarioReturn.value.sceneId) {
     scenarioReturn.value = null
   }
@@ -349,8 +351,13 @@ function syncRoute() {
 
 function routeToWorkspace(current: Session) {
   if (!route.value.slug && current.workspaces.length === 1) {
-    window.location.hash = `#/${encodeURIComponent(current.workspaces[0].slug)}/overview`
+    window.location.hash = `#/${encodeURIComponent(current.workspaces[0].slug)}/ai-defense`
   }
+}
+
+function addWorkspace(created: Workspace) {
+  const items = session.value?.workspaces
+  if (items && !items.some(item => item.slug === created.slug)) items.push(created)
 }
 
 async function loadSession() {
@@ -480,14 +487,14 @@ onUnmounted(() => {
   <a class="skip-link" href="#main-content" @click.prevent="focusMain">跳至主要内容</a>
   <div v-if="session && workspace" class="app-shell desktop-design" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <WorkspaceSidebar :workspace="workspace" :username="session.username" :route-path="route.navigationPath"
-                      :home="productHref('overview')" :collapsed="sidebarCollapsed && !compactHeader" :href="navigationHref"
+                      :home="productHref('ai-defense')" :collapsed="sidebarCollapsed && !compactHeader" :href="navigationHref"
                       @activate-current="focusMain" @toggle-collapse="toggleSidebar" />
     <div class="workspace-shell">
       <header class="topbar">
         <nav class="workspace-name" aria-label="当前位置">
           <a class="workspace-switcher" href="#/">工作区</a>
           <span class="breadcrumb-divider" aria-hidden="true">/</span>
-          <a class="workspace-crumb workspace-crumb-link" :href="productHref('overview')" title="返回工作区概览">{{ workspace.name }}</a>
+          <a class="workspace-crumb workspace-crumb-link" :href="productHref('ai-defense')" title="返回防护中心">{{ workspace.name }}</a>
           <span class="breadcrumb-divider" aria-hidden="true">/</span>
           <span class="page-crumb">{{ activeGroup }}</span><span class="breadcrumb-divider" aria-hidden="true">/</span><strong class="page-crumb-current" :title="activePage" aria-current="page">{{ activePage }}</strong>
         </nav>
@@ -531,7 +538,8 @@ onUnmounted(() => {
         <p v-if="actionError" class="message message-error page-feedback" role="alert">{{ actionError }}</p>
         <a v-if="returnWorkflow" class="scenario-return" :href="productHref(aiWorkflowPaths[returnWorkflow])"><Icon name="back" />返回 {{ aiWorkflows[returnWorkflow].title }}</a>
         <a v-else-if="scenarioReturn && scenarioReturn.slug === workspace.slug" class="scenario-return" :href="scopedHref(scenarioReturn.path)"><Icon name="back" />返回 {{ scenarioReturn.label }}</a>
-        <AIWorkspaceOverview v-if="route.page === 'overview'" :key="workspace.slug" :workspace="workspace" @session-expired="sessionExpired" />
+        <AIDefense v-if="route.page === 'ai-defense'" :key="workspace.slug" :workspace="workspace" :tab="route.capabilityTab" :record-id="route.recordId" :context-id="route.contextId" @session-expired="sessionExpired" />
+        <AIWorkspaceOverview v-else-if="route.page === 'overview'" :key="workspace.slug" :workspace="workspace" @session-expired="sessionExpired" />
         <AIWorkflowView v-else-if="landingWorkflow" :key="workspace.slug + '/' + landingWorkflow" :workspace="workspace" :kind="landingWorkflow" @session-expired="sessionExpired" />
         <ScenarioView v-else-if="route.page === 'scenarios'" :key="`${workspace.slug}/scenarios/${route.recordId}/${route.contextId}`" :workspace="workspace" :scenario-id="route.recordId" :task-id="route.contextId" @session-expired="sessionExpired" />
         <AISecurityPlatform v-else-if="route.page === 'security-platform'" :key="workspace.slug" :initial-tab="route.capabilityTab" :workspace="workspace" @session-expired="sessionExpired" />
@@ -546,6 +554,8 @@ onUnmounted(() => {
           :key="`${workspace.slug}/${route.runtimeScope}/${route.capabilityTab === 'evidence' && !route.workspaceEvidence && Boolean(route.scopeActivityId || route.scopeAssetId)}`"
           :initial-tab="route.capabilityTab" :initial-section="route.securitySection" :runtime-scope="route.runtimeScope"
           :business-scope="!route.workspaceEvidence && Boolean(route.scopeActivityId || route.scopeAssetId)" :workspace="workspace" @session-expired="sessionExpired" />
+        <TenantConsole v-else-if="route.page === 'tenant'" :key="workspace.slug" :workspace="workspace" :tab="route.capabilityTab"
+                       @created="addWorkspace" @session-expired="sessionExpired" />
         <AIGatewayView v-else-if="route.page === 'ai-gateway'" :key="workspace.slug" :initial-tab="route.capabilityTab" :result-kind="route.securitySection" :workspace="workspace" @session-expired="sessionExpired" />
         <GovernanceOperationsView v-else-if="route.page === 'governance-ops' && route.scopeActivityId" :key="`${workspace.slug}/${route.scopeActivityId}/${route.recordId}`" :workspace="workspace" initial-kind="incident" :initial-record-id="route.recordId" @session-expired="sessionExpired" />
         <CapabilityToolsView v-else-if="route.page === 'capabilities'" :key="`${workspace.slug}/${route.scopeAssetId}/${route.scopeActivityId}`" :workspace="workspace" @session-expired="sessionExpired" />
@@ -643,7 +653,7 @@ onUnmounted(() => {
         <p v-if="actionError" class="message message-error page-feedback" role="alert">{{ actionError }}</p>
         <p v-else-if="route.slug" class="message message-warning page-feedback" role="alert">此链接中的工作区不可访问。</p>
         <div class="panel workspace-list">
-          <a v-for="access in session.workspaces" :key="access.slug" :href="`#/${encodeURIComponent(access.slug)}/overview`" class="workspace-row glass-spotlight">
+          <a v-for="access in session.workspaces" :key="access.slug" :href="`#/${encodeURIComponent(access.slug)}/ai-defense`" class="workspace-row glass-spotlight">
             <span class="workspace-symbol"><Icon name="workspace" /></span>
             <span class="workspace-row-name"><strong>{{ access.name }}</strong><small>{{ access.slug }}</small></span>
             <span class="badge" :class="access.role === 'owner' ? 'status-verified' : access.role === 'reviewer' ? 'status-in_review' : access.role === 'operator' ? 'status-in_progress' : 'status-draft'">{{ roleLabels[access.role] || access.role }}</span><Icon name="arrow" />

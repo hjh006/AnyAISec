@@ -42,6 +42,8 @@ test('grouped sidebar covers public tool roots and scenarios with one canonical 
   for (const { path } of productNavigation) assert.ok(paths.has(path), path)
   for (const { id } of toolPages.filter(item => !['governance-ops', 'reports'].includes(item.id))) assert.ok(entries.some(item => item.path.split(/[/?]/)[0] === id), id)
   assert.deepEqual(workspaceNavigationGroups.map(group => group.id), ['workspace','security','data','gateway','operations'])
+  assert.deepEqual(workspaceNavigationEntries(workspaceNavigationGroups[0]).map(item => item.path),
+    ['overview', 'automation-center', 'ai-defense'])
   assert.ok(!paths.has('scenarios'))
   for (const { id } of scenarios) assert.ok(paths.has(`scenarios/${id}`), id)
   assert.ok(!workspaceNavigationGroups.some(group => group.id === 'governance'))
@@ -136,6 +138,8 @@ test('sidebar selects exact subviews, compatible aliases, and the location of en
     ['scenarios/ai/data', 'scenarios/ai'],
   ]) assert.equal(activeWorkspaceNavigation(path, 'owner')?.item.path, expected, path)
   assert.equal(activeWorkspaceNavigation('ai-gateway?tab=identity', 'viewer'), undefined)
+  assert.equal(activeWorkspaceNavigation('tenant?tab=storage', 'owner')?.item.label, '组织与节点')
+  for (const role of ['viewer', 'reviewer', 'operator']) assert.equal(activeWorkspaceNavigation('tenant', role), undefined)
 })
 
 test('inventory and endpoint views share entries while retaining deep links', () => {
@@ -277,7 +281,9 @@ test('工作区搜索保留各页签路径，角色权限和父级菜单高亮�
     assert.ok(activeWorkspaceNavigation(shortcut.path, 'owner'), shortcut.path)
     assert.equal(canOpenNavigationEntry(match, 'owner'), true)
     for (const role of ['operator', 'reviewer', 'viewer']) {
-      assert.equal(canOpenNavigationEntry(match, role), !['回执登记','网关接入','端侧技能与基线'].includes(shortcut.label))
+      const restricted = ['回执登记','网关接入','端侧技能与基线'].includes(shortcut.label) ||
+        (shortcut.path === 'ai-defense?tab=landscape' && role === 'viewer')
+      assert.equal(canOpenNavigationEntry(match, role), !restricted, role + ' ' + shortcut.path)
     }
   }
   for (const tab of ['network', 'changes', 'snapshots']) {

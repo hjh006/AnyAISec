@@ -5,12 +5,14 @@ import type { ClassificationRecord, ClassificationStandard, ClassificationStanda
 import CapabilityAssetPicker from './CapabilityAssetPicker.vue'
 interface Doc {id:number;name:string;sourceUrl:string;content:string;enabled:boolean;allowAi:boolean;revision:number;digest:string;updatedAt:string}
 interface Reference {id:number;name:string;sourceUrl:string;revision:number;digest:string;excerpt:string;score:number}
-interface Profile {id:number;name:string;model:string;enabled:boolean;allowMetadata:boolean;revision:number}
+interface Profile {baseUrl:string;id:number;name:string;model:string;enabled:boolean;allowMetadata:boolean;revision:number}
 const props=defineProps<{workspace:Workspace}>();const emit=defineEmits<{sessionExpired:[]}>();const base=workspacePath(props.workspace.slug)+'/classification',owner=computed(()=>props.workspace.role==='owner'),editor=computed(()=>['owner','operator'].includes(props.workspace.role))
 const docs=ref<Doc[]>([]),editing=ref<Doc|null>(null),showForm=ref(false),form=reactive({standardId:'',enabled:true,allowAi:false}),busy=ref(false),error=ref(''),notice=ref(''),asset=ref<ClassificationRecord>(),references=ref<Reference[]>([]),checked=ref<number[]>([]),profileId=ref(''),profiles=ref<Profile[]>([]),hybrid=ref(false),sending=ref(false),authorized=ref(false),suggestion=ref<{category:string;rationale:string;model:string;createdAt:string;assetRevision:number}|null>(null),metadata=ref<unknown>();const active=new AbortController();let searchSequence=0
 const selectedProfile=computed(()=>profiles.value.find(p=>String(p.id)===profileId.value)),selectedRefs=computed(()=>references.value.filter(r=>checked.value.includes(r.id)))
 function failed(e:unknown){if(active.signal.aborted)return;if(e instanceof ApiError&&e.status===401)emit('sessionExpired');else error.value=e instanceof Error&&!(e instanceof ApiError)&&!(e instanceof TypeError)?e.message:describeError(e)}
 const standards = ref<ClassificationStandard[]>([])
+const inputDigest = ref('')
+const engineRevision = ref(0)
 async function load() {
   try {
     const opts = {signal:active.signal}
@@ -21,9 +23,10 @@ async function load() {
     docs.value = data.items || []
     standards.value = directory.items || []
     if (editor.value) {
-      const engine = await request<{settings:{mode:string}; profiles:Profile[]}>(base+'/engine',opts)
+      const engine = await request<{settings:{mode:string;revision:number}; profiles:Profile[]}>(base+'/engine',opts)
       profiles.value = (engine.profiles || []).filter(p=>p.enabled && p.allowMetadata)
       hybrid.value = engine.settings.mode === 'hybrid'
+      engineRevision.value = engine.settings.revision
     }
   } catch(e) { failed(e) }
 }
@@ -54,8 +57,49 @@ async function save() {
     await load()
   } catch(e) { failed(e) } finally { busy.value = false }
 }
-async function retrieve(){if(!asset.value||!editor.value)return;const seq=++searchSequence,current={id:asset.value.asset.id,revision:asset.value.revision};busy.value=true;error.value='';references.value=[];checked.value=[];authorized.value=false;suggestion.value=null;metadata.value=undefined;try{const [r,m]=await Promise.all([request<{references:Reference[]}>(base+'/knowledge/search',{method:'POST',body:JSON.stringify({assetId:Number(current.id),revision:current.revision}),signal:active.signal}),request<{metadata:unknown}>(base+'/ai/input?assetId='+current.id+'&revision='+current.revision,{signal:active.signal})]);if(seq!==searchSequence)return;references.value=r.references;metadata.value=m.metadata;notice.value='本地词项检索已完成，尚未调用外部模型。请选择可发送的知识摘录。'}catch(e){if(seq===searchSequence)failed(e)}finally{if(seq===searchSequence)busy.value=false}}
-async function suggest(){if(!asset.value||!hybrid.value||!selectedProfile.value||!selectedRefs.value.length||!authorized.value||sending.value)return;const seq=searchSequence;sending.value=true;error.value='';try{const result=await request<typeof suggestion.value>(base+'/knowledge/suggest',{method:'POST',body:JSON.stringify({assetId:Number(asset.value.asset.id),revision:asset.value.revision,profileId:Number(profileId.value),allowKnowledge:true,references:selectedRefs.value.map(r=>({id:r.id,revision:r.revision,digest:r.digest}))}),signal:active.signal});if(seq===searchSequence)suggestion.value=result}catch(e){if(seq===searchSequence)failed(e)}finally{sending.value=false}}
+async function retrieve() {
+  if (!asset.value || !editor.value || sending.value) return
+  const seq = ++searchSequence
+  const current = {assetId:Number(asset.value.asset.id), revision:asset.value.revision}
+  busy.value = true
+  error.value = ''
+  references.value = []
+  checked.value = []
+  authorized.value = false
+  suggestion.value = null
+  metadata.value = undefined
+  inputDigest.value = ''
+  try {
+    const [r,m] = await Promise.all([
+      request<{references:Reference[]}>(base+'/knowledge/search', {method:'POST',body:JSON.stringify(current),signal:active.signal}),
+      request<{metadata:unknown; inputDigest:string}>(base+'/ai/input?assetId='+current.assetId+'&revision='+current.revision, {signal:active.signal}),
+    ])
+    if (seq !== searchSequence) return
+    references.value = r.references
+    metadata.value = m.metadata
+    inputDigest.value = m.inputDigest
+    notice.value = '本地检索已完成，尚未调用模型。可选择允许发送的摘录。'
+  } catch(e) { if (seq === searchSequence) failed(e) }
+  finally { if (seq === searchSequence) busy.value = false }
+}
+async function suggest() {
+  const profile = selectedProfile.value
+  if (!asset.value || !hybrid.value || !profile || !inputDigest.value || !selectedRefs.value.length || !authorized.value || sending.value) return
+  const seq = searchSequence
+  sending.value = true
+  error.value = ''
+  suggestion.value = null
+  authorized.value = false
+  try {
+    const result = await request<typeof suggestion.value>(base+'/knowledge/suggest', {method:'POST',signal:active.signal,body:JSON.stringify({
+      assetId:Number(asset.value.asset.id),revision:asset.value.revision,
+      profileId:profile.id, profileRevision:profile.revision, engineRevision:engineRevision.value, inputDigest:inputDigest.value,
+      allowKnowledge:true, references:selectedRefs.value.map(r=>({id:r.id,revision:r.revision,digest:r.digest})),
+    })})
+    if (seq === searchSequence) suggestion.value = result
+  } catch(e) { if (seq === searchSequence) failed(e) }
+  finally { sending.value = false }
+}
 watch(asset,()=>{searchSequence++;references.value=[];checked.value=[];metadata.value=undefined;suggestion.value=null;authorized.value=false;busy.value=false})
 watch([profileId,checked],()=>{authorized.value=false;suggestion.value=null},{deep:true})
 onMounted(load);onBeforeUnmount(()=>{active.abort();metadata.value=undefined})
@@ -75,8 +119,8 @@ onMounted(load);onBeforeUnmount(()=>{active.abort();metadata.value=undefined})
   </div>
 </form>
 <section class="panel"><div class="panel-heading"><h3>标准引用 · {{docs.length.toLocaleString('zh-CN')}} 份</h3></div><p v-if="!docs.length" class="message">尚未选择参考标准。负责人可从标准库添加引用。</p><div v-else class="table-wrap table-scroll" role="region" tabindex="0" aria-label="分类知识文档台账"><table class="data-table knowledge-docs-table"><thead><tr><th scope="col">文档 / 修订</th><th scope="col">本地检索</th><th scope="col">AI 摘录权限</th><th scope="col" class="table-date">更新</th><th scope="col" class="table-actions">操作</th></tr></thead><tbody><tr v-for="doc in docs" :key="doc.id"><th scope="row">{{doc.name}}<small>修订{{doc.revision}} · <span class="mono">{{doc.digest.slice(0,12)}}…</span></small></th><td><span class="badge" :class="doc.enabled ? 'status-verified' : 'status-draft'">{{doc.enabled?'已启用':'已暂停'}}</span></td><td><span class="badge" :class="doc.allowAi ? 'status-in_review' : 'status-draft'">{{doc.allowAi?'仍需逐次确认':'仅本地'}}</span></td><td class="table-date">{{formatDate(doc.updatedAt)}}</td><td class="table-actions"><button v-if="owner" class="button button-secondary" @click="edit(doc)">修订</button><details class="knowledge-inline-preview"><summary>查看正文</summary><pre data-copy-enhanced="true">{{doc.content}}</pre></details></td></tr></tbody></table></div></section>
-<section class="panel knowledge-form"><h3>为实际资产检索参考</h3><CapabilityAssetPicker :workspace="workspace" @change="asset=$event" @session-expired="emit('sessionExpired')"/><p v-if="asset">当前资产 #{{asset.asset.id}} · {{asset.asset.name}} · 分类修订{{asset.revision}}</p><button class="button button-secondary" :disabled="!asset||!editor||busy" @click="retrieve">{{busy?'本地检索中…':'本地检索知识'}}</button><p v-if="!editor">当前角色可查看配置，知识检索与参考建议需操作员或负责人权限。</p>
-<template v-if="metadata!==undefined"><details class="knowledge-disclosure"><summary>查看实际资产元数据预览</summary><pre data-copy-enhanced="true">{{JSON.stringify(metadata,null,2)}}</pre></details><p v-if="!references.length">没有匹配到已启用的知识摘录。该结果不代表不存在适用规定。</p><article v-for="reference in references" :key="reference.id" class="knowledge-ref"><label class="check"><input v-model="checked" type="checkbox" :value="reference.id" :disabled="!docs.find(d=>d.id===reference.id)?.allowAi">{{reference.name}} · 修订{{reference.revision}}</label><p>{{reference.excerpt}}</p><small>摘录摘要 <span class="mono">{{reference.digest}}</span> · {{docs.find(d=>d.id===reference.id)?.allowAi?'可选择发送':'该文档未授权AI发送'}}</small></article><label>选择AI配置<select v-model="profileId"><option value="">请选择已授权的模型配置</option><option v-for="p in profiles" :key="p.id" :value="String(p.id)">{{p.name}} · {{p.model}}</option></select></label><p v-if="!hybrid">当前为本地模式。请先在“识别引擎与AI”配置中明确启用混合模式。</p><label class="check"><input v-model="authorized" type="checkbox" :disabled="!selectedRefs.length||!hybrid">允许发送预览中的资产名称、系统、字段名与类型，以及所选{{ selectedRefs.length.toLocaleString('zh-CN') }} 份知识摘录（不含原始记录或注释）</label><button class="button button-primary" :disabled="!editor||!hybrid||!selectedProfile||!selectedRefs.length||!authorized||sending" @click="suggest">{{sending?'生成中…':'生成知识增强参考建议（可能产生模型费用）'}}</button></template>
+<section class="panel knowledge-form"><h3>为实际资产检索参考</h3><CapabilityAssetPicker :workspace="workspace" @change="asset=$event" @session-expired="emit('sessionExpired')"/><p v-if="asset">当前资产 #{{asset.asset.id}} · {{asset.asset.name}} · 分类修订{{asset.revision}}</p><button class="button button-secondary" :disabled="!asset||!editor||busy||sending" @click="retrieve">{{busy?'本地检索中…':'本地检索知识'}}</button><p v-if="!editor">当前角色可查看配置，知识检索与参考建议需操作员或负责人权限。</p>
+<template v-if="metadata!==undefined"><details class="knowledge-disclosure"><summary>预览将发送的匿名特征</summary><pre data-copy-enhanced="true">{{JSON.stringify(metadata,null,2)}}</pre></details><p v-if="!references.length">没有匹配到已启用的知识摘录。该结果不代表不存在适用规定。</p><article v-for="reference in references" :key="reference.id" class="knowledge-ref"><label class="check"><input v-model="checked" type="checkbox" :value="reference.id" :disabled="sending||!docs.find(d=>d.id===reference.id)?.allowAi">{{reference.name}} · 修订{{reference.revision}}</label><p>{{reference.excerpt}}</p><small>摘录摘要 <span class="mono">{{reference.digest}}</span> · {{docs.find(d=>d.id===reference.id)?.allowAi?'可选择发送':'该文档未授权AI发送'}}</small></article><label>选择AI配置<select v-model="profileId" :disabled="sending"><option value="">请选择已授权的模型配置</option><option v-for="p in profiles" :key="p.id" :value="String(p.id)">{{p.name}} · {{p.model}}</option></select></label><p v-if="!hybrid">当前为本地模式。请先在“AI 增强”中启用模型辅助。</p><label class="check"><input v-model="authorized" type="checkbox" :disabled="!selectedRefs.length||!hybrid||!selectedProfile||!inputDigest||sending">允许向 {{ selectedProfile?.baseUrl || "选定的模型" }} 发送预览中的匿名特征及所选{{ selectedRefs.length.toLocaleString('zh-CN') }} 份知识摘录及其标题、来源和版本信息。资产原名、字段原名、原始记录与注释留在本地。</label><button class="button button-primary" :disabled="!editor||!hybrid||!selectedProfile||!selectedRefs.length||!authorized||sending" @click="suggest">{{sending?'生成中…':'生成知识增强参考建议（可能产生模型费用）'}}</button></template>
 <article v-if="suggestion" class="knowledge-ref knowledge-suggestion"><h3>AI参考建议 · {{assetCategoryLabels[suggestion.category]||suggestion.category}}</h3><p>{{suggestion.rationale}}</p><small>{{suggestion.model}} · {{formatDate(suggestion.createdAt)}} · 资产修订{{suggestion.assetRevision}}</small><p>只作为人工核对参考，不自动采用，不认定重要数据或核心数据。</p></article></section></section></template>
 <style scoped>
 .knowledge-panel { display: grid; gap: 18px; min-width: 0; }

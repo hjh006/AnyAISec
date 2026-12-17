@@ -51,7 +51,7 @@ export const aiWorkflows: Record<AIWorkflowKind, AIWorkflow> = {
         icon: 'integrations',
         actions: [
           { path: 'ai-security/inventory', label: '盘点 AI 应用和工具', keywords: 'AI 资产盘点 Agent MCP 模型 运行覆盖 发布目录' },
-          { path: 'ai-security/inventory?tab=endpoints', label: '核对端侧影子 AI 和 Skills', keywords: '终端 AI 工具 客户端 进程 技能 资产发现' },
+          { path: 'ai-security/inventory?tab=endpoints', label: '核对端侧影子 AI 和 Skills', keywords: '终端 AI 工具 客户端 进程 技能 资产发现 Agent 扩展 本地模型 默认模型配置' },
         ],
         related: [
           { path: 'ai-security?tab=deploy', label: '部署客户侧安全执行点' },

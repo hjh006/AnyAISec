@@ -3,12 +3,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, describeError, formatDate, request, workspacePath, type Workspace } from './api'
 import Icon from './Icon.vue'
 import SkillBaseline from './SkillBaseline.vue'
-import { skillTargets, targetPath } from './skill-baseline'
+import { skillRuntimeNames, skillTargets, targetPath } from './skill-baseline'
+import {
+  assetCounts, assetFindings, categoryLabels, evidenceLabels, matchesFinding, matchesTool, scanIncomplete, sourceLabels, toolTitle,
+  type EndpointAssets, type EndpointTool, type Evidence, type ScanStatus,
+} from './endpoint-discovery'
 import AIArtifactProvenance from './AIArtifactProvenance.vue'
 import { useScenarioContext, withAIWorkflow } from './scenario-context'
 import './workbench-heading.css'
 
-type ScanStatus = 'complete' | 'partial' | 'unavailable'
 type Management = 'registered' | 'unmanaged' | 'unverified'
 type ReviewStatus = 'approved' | 'risk' | 'exception'
 interface EndpointReview {
@@ -20,7 +23,7 @@ interface EndpointReview {
   exceptionUntil?: string
   staleReason?: 'marker_changed' | 'exception_expired'
 }
-interface ToolObservation { id: string; name?: string; management: Management; review?: EndpointReview }
+interface ToolObservation extends EndpointTool { management: Management; review?: EndpointReview }
 interface SkillObservation {
   runtime: string
   name: string
@@ -42,6 +45,7 @@ interface EndpointObservation {
   skillScans: { runtime: string; status: ScanStatus }[]
   tools: ToolObservation[]
   skills: SkillObservation[]
+  assets?: EndpointAssets
 }
 interface EndpointInventory {
   items: EndpointObservation[]
@@ -66,6 +70,11 @@ const data = ref<EndpointInventory>()
 const loading = ref(true)
 const error = ref('')
 const management = ref<Management | ''>('')
+const evidence = ref<Evidence | ''>('')
+const domesticOnly = ref(false)
+const showProcesses = computed(() => !evidence.value || evidence.value === 'process')
+const expandedDevices = ref(new Set<string>())
+const devicePageSize = 8
 const runtime = ref('')
 const reviewFilter = ref<'' | 'pending' | ReviewStatus | 'changed' | 'changes_pending'>('')
 const reviewForm = ref<HTMLFormElement>()
@@ -103,7 +112,7 @@ const reviewLabels: Record<ReviewStatus, string> = { approved: '已批准', risk
 const reviewStyles: Record<ReviewStatus, string> = { approved: 'status-verified', risk: 'status-critical', exception: 'status-needs_work' }
 const scanLabels: Record<ScanStatus, string> = { complete: '完成', partial: '部分完成', unavailable: '无法采集' }
 const runtimes: Record<string, string> = {
-  agents: '共享 Skills', codex: 'Codex', claude: 'Claude Code', claude_code: 'Claude Code', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', mcp_local: '本地 MCP',
+  ...skillRuntimeNames, claude_code: 'Claude Code', mcp_local: '本地 MCP',
 }
 function shortRef(value: string) {
   return value.length > 16 ? value.slice(0, 14) + '…' : value
@@ -122,7 +131,8 @@ function inspectSkill(item: EndpointObservation, skill: SkillObservation) {
 const current = computed(() => items.value.filter(item => item.sourceActive && item.fresh))
 const considered = computed(() => includeHistory.value ? items.value : current.value)
 const search = computed(() => query.value.trim().toLowerCase())
-const hasFilter = computed(() => Boolean(search.value || reviewFilter.value || (isSkills.value ? runtime.value : management.value)))
+const hasFilter = computed(() => Boolean(search.value || reviewFilter.value ||
+  (isSkills.value ? runtime.value : management.value || evidence.value || domesticOnly.value)))
 
 function matches(item: EndpointObservation, ...fields: string[]) {
   return !search.value || [item.sourceName, item.deviceRef, ...fields].some(field => field.toLowerCase().includes(search.value))
@@ -154,11 +164,35 @@ const toolCount = computed(() => current.value.reduce((total, item) => total + i
 const clueCount = computed(() => current.value.reduce((total, item) =>
   total + item.tools.filter(tool => tool.management === 'unmanaged').length, 0))
 const processScanCount = computed(() => current.value.filter(item => item.processScan !== 'unavailable').length)
-const toolRows = computed(() => considered.value.map(item => ({
-  item,
-  tools: item.tools.filter(tool => (!management.value || tool.management === management.value) &&
-    matchesReview(tool.review) && matches(item, tool.id, tool.name ?? '')),
-})).filter(row => row.tools.length))
+const hasAssets = computed(() => current.value.some(item => item.assets))
+const counts = computed(() => assetCounts(current.value))
+const incompleteCount = computed(() => considered.value.filter(item => scanIncomplete(item.processScan, item.assets)).length)
+const deviceFindings = computed(() => considered.value.map(item => ({ item, findings: assetFindings(item.assets) })))
+const toolRows = computed(() => deviceFindings.value.map(({ item, findings }) => {
+  const term = matches(item) ? '' : search.value
+  const tools = !showProcesses.value ? [] : item.tools.filter(tool =>
+    (!management.value || tool.management === management.value) && matchesReview(tool.review) &&
+    matchesTool(tool, term, domesticOnly.value))
+  // Only process observations have a catalog match and can be reviewed.
+  const assets = management.value || reviewFilter.value ? [] : findings.filter(row => matchesFinding(row, evidence.value, term, domesticOnly.value))
+  return { item, tools, assets }
+}).filter(row => row.tools.length || row.assets.length))
+function changeEvidence() {
+  if (!showProcesses.value) {
+    management.value = ''
+    reviewFilter.value = ''
+  }
+}
+function resetFilters() {
+  query.value = ''
+  runtime.value = ''
+  management.value = ''
+  evidence.value = ''
+  domesticOnly.value = false
+  reviewFilter.value = ''
+  skillLimit.value = skillPageSize
+}
+watch([search, evidence, domesticOnly, management, reviewFilter, includeHistory, data], () => expandedDevices.value.clear())
 
 const currentSkills = computed(() => current.value.flatMap(item => item.skills ?? []))
 const pendingSkillChanges = computed(() =>
@@ -258,12 +292,10 @@ function changeSkillScope() {
 }
 
 watch(() => props.view, () => {
-  query.value = ''
-  reviewFilter.value = ''
+  resetFilters()
   reviewDraft.value = undefined
   reviewError.value = ''
   reviewNotice.value = ''
-  skillLimit.value = skillPageSize
 })
 
 onMounted(() => { void load() })
@@ -296,9 +328,9 @@ onBeforeUnmount(() => controller.abort())
     <header class="workbench-masthead">
       <div>
         <h1>端侧 AI 发现</h1>
-        <p>核对设备扫描、未纳管的 AI 工具和本地 Skills 变更。</p>
+        <p>核对设备上的 AI 工具、Agent 扩展、模型线索和本地 Skills 变更。</p>
       </div>
-      <button type="button" class="button button-secondary" :disabled="loading || savingReview" @click="load">刷新扫描</button>
+      <button type="button" class="button button-secondary" :disabled="loading || savingReview" @click="load">刷新结果</button>
     </header>
 
     <nav class="workspace-tabs inventory-tabs endpoint-views" aria-label="端侧发现视图">
@@ -309,6 +341,8 @@ onBeforeUnmount(() => controller.abort())
       <summary>下载端侧采集器</summary>
       <div class="endpoint-setup-content">
         <p>按设备系统和架构下载，在获准的用户会话中采集。云端或客户内网部署都使用工作区的安全事件来源。</p>
+        <p>命令行使用 <code>-ai-discovery</code> 扫描进程名和基础 Skills 目录。经授权加上 <code>-ai-discovery-assets</code> 可检查应用、扩展、更多 Skills 目录及本地模型线索。读取默认模型配置还需另行授权并加上 <code>-ai-discovery-model-settings</code>。</p>
+        <p>登记前可加上 <code>-ai-discovery-preview</code> 离线预览。资产扫描不上传本机路径、配置文件或对话原文。模型显示已识别的系列、型号和设备专属代号。</p>
         <dl class="endpoint-downloads">
           <div v-for="{platform, target, suffix, builds} in endpointDownloads" :key="target">
             <dt>{{ platform }}</dt>
@@ -328,21 +362,21 @@ onBeforeUnmount(() => controller.abort())
           <a class="table-link" href="/downloads/scarlet-windows-ai-discovery.zip" download>下载 Windows 员工端与 AD 部署包</a>
           <a class="table-link" :href="sourcesHref">查看安全事件来源</a>
           <a class="table-link" href="/downloads/endpoint-channel-enforcement.md" download>采集接入说明</a>
+          <a class="table-link" href="/downloads/endpoint-ai-discovery.md" download>采集范围与离线验收</a>
           <a class="table-link" href="/downloads/endpoint-agent-sha256.txt" download>下载 SHA-256 校验清单</a>
         </div>
       </div>
     </details>
-    <p v-if="loading" class="message" role="status">{{ isSkills ? '正在读取 Skills 扫描…' : '正在读取 AI 进程扫描…' }}</p>
+    <p v-if="loading" class="message" role="status">{{ isSkills ? '正在读取 Skills 扫描…' : '正在读取端侧 AI 观测…' }}</p>
     <p v-if="error" class="message message-error" role="alert">{{ error }}<span v-if="data"> 下方保留上次读取结果。</span></p>
     <SkillBaseline v-if="isSkills && data && workspace.role === 'owner'" ref="baseline" :targets="targets"
       :path="inventoryPath" :published="data.publishedCatalog" @session-expired="emit('sessionExpired')" @saved="baselineVersion++" />
     <section v-if="data" class="panel endpoint-inventory" :aria-busy="loading" aria-labelledby="endpoint-inventory-title">
       <div class="panel-heading">
         <div>
-          <h2 id="endpoint-inventory-title">{{ isSkills ? '已发现的 Skills' : 'AI 工具观测' }}</h2>
+          <h2 id="endpoint-inventory-title">{{ isSkills ? '已发现的 Skills' : 'AI 工具与模型观测' }}</h2>
           <p v-if="isSkills">按运行环境和名称汇总。同一记录可追溯至多个采集来源。</p>
-          <p v-else-if="data.publishedCatalog">按设备和来源核对进程观测、应用目录匹配及采集时间。</p>
-          <p v-else>当前工作区尚无已发布的应用目录，工具观测标记为待核对。</p>
+          <p v-else>进程名、目录、缓存和配置仅提供识别线索。品牌及配置提供方无法证明模型已加载、实际调用了哪家服务或数据是否留在境内。<template v-if="!data.publishedCatalog">应用目录尚未发布，进程匹配结果待核对。</template></p>
         </div>
       </div>
       <div v-if="!items.length" class="endpoint-empty">
@@ -352,8 +386,8 @@ onBeforeUnmount(() => controller.abort())
           <p>端点代理向已启用的安全事件来源上报 Skill 标记和运行环境后，此处会显示技能清单与扫描覆盖。</p>
         </div>
         <div v-else>
-          <strong>暂无 AI 进程扫描</strong>
-          <p>端点代理向已启用的安全事件来源上报进程扫描后，此处会显示观测到的工具和目录匹配结果。</p>
+          <strong>暂无端侧 AI 观测</strong>
+          <p>采集器向已启用的安全事件来源上报后，此处会显示进程和已授权的资产线索。</p>
         </div>
         <a class="table-link" :href="sourcesHref">查看安全事件来源</a>
       </div>
@@ -367,14 +401,17 @@ onBeforeUnmount(() => controller.abort())
           <div class="glass-spotlight"><dt>识别运行环境</dt><dd>{{ recognizedRuntimes.toLocaleString('zh-CN') }}</dd></div>
           <div class="glass-spotlight"><dt>近期目录扫描</dt><dd>{{ skillScanCount.toLocaleString('zh-CN') }}</dd></div>
         </dl>
-        <dl v-else class="endpoint-metrics" aria-label="近期影子 AI 识别统计">
-          <div class="glass-spotlight"><dt>AI 工具观测</dt><dd>{{ toolCount.toLocaleString('zh-CN') }}</dd></div>
+        <dl v-else class="endpoint-metrics" :class="{ 'has-assets': hasAssets }" aria-label="近期影子 AI 识别统计">
+          <div class="glass-spotlight"><dt>AI 进程观测</dt><dd>{{ toolCount.toLocaleString('zh-CN') }}</dd></div>
           <div class="glass-spotlight"><dt>未纳管线索</dt><dd>{{ clueCount.toLocaleString('zh-CN') }}</dd></div>
           <div class="glass-spotlight"><dt>近期进程扫描</dt><dd>{{ processScanCount.toLocaleString('zh-CN') }}</dd></div>
+          <div v-if="hasAssets" class="glass-spotlight"><dt>应用与扩展线索</dt><dd>{{ counts.agents?.toLocaleString('zh-CN') ?? '未采集' }}</dd></div>
+          <div v-if="hasAssets" class="glass-spotlight"><dt>模型线索</dt><dd>{{ counts.models?.toLocaleString('zh-CN') ?? '未采集' }}</dd></div>
         </dl>
         <div class="filter-bar endpoint-controls">
-          <label class="field endpoint-search">{{ isSkills ? '搜索 Skills' : '搜索 AI 工具' }}
-            <input v-model="query" type="search" autocomplete="off" :placeholder="isSkills ? '名称、运行环境、来源或设备' : '工具名称、标识、来源或设备'" @input="skillLimit = skillPageSize">
+          <label class="field endpoint-search">{{ isSkills ? '搜索 Skills' : '搜索工具与模型' }}
+            <input v-model="query" type="search" autocomplete="off" :placeholder="isSkills ? '名称、运行环境、来源或设备' : '名称、别名或提供方'"
+              :title="isSkills ? undefined : '可搜索中英文名称、别名、型号、提供方、来源或设备'" @input="skillLimit = skillPageSize">
           </label>
           <label v-if="isSkills" class="field">运行环境
             <select v-model="runtime" @change="skillLimit = skillPageSize">
@@ -382,10 +419,16 @@ onBeforeUnmount(() => controller.abort())
               <option v-for="key in runtimeOptions" :key="key" :value="key">{{ runtimes[key] || key }}</option>
             </select>
           </label>
-          <label v-else class="field">目录匹配
+          <label v-else class="field">观测依据
+            <select v-model="evidence" @change="changeEvidence">
+              <option value="">全部依据</option>
+              <option v-for="(label, key) in evidenceLabels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label v-if="!isSkills && showProcesses" class="field">进程目录匹配
             <select v-model="management"><option value="">全部状态</option><option v-for="(label, state) in managementLabels" :key="state" :value="state">{{ label }}</option></select>
           </label>
-          <label class="field">复核与变更
+          <label v-if="isSkills || showProcesses" class="field">{{ isSkills ? '复核与变更' : '进程复核' }}
             <select v-model="reviewFilter" @change="skillLimit = skillPageSize">
               <option value="">全部记录</option>
               <option value="pending">待复核</option>
@@ -394,11 +437,14 @@ onBeforeUnmount(() => controller.abort())
               <option v-for="(label, state) in reviewLabels" :key="state" :value="state">{{ label }}</option>
             </select>
           </label>
+          <label v-if="!isSkills" class="filter-check"><input v-model="domesticOnly" type="checkbox">仅国产工具与模型</label>
           <label class="filter-check endpoint-history"><input v-model="includeHistory" type="checkbox" @change="changeSkillScope">包含历史和失效来源</label>
-          <button v-if="hasFilter" type="button" class="button button-secondary" @click="query = ''; runtime = ''; management = ''; reviewFilter = ''; skillLimit = skillPageSize">重置筛选</button>
+          <button v-if="hasFilter" type="button" class="button button-secondary" @click="resetFilters">重置筛选</button>
         </div>
         <p class="endpoint-note">
-          {{ isSkills ? '结果来自已扫描目录中的 Skill 标记。统计按近期有效来源中的名称与运行环境去重。' : '同一工具出现在不同来源或设备时分别计入观测。未纳管线索供人工核对。' }}
+          {{ isSkills ? '结果来自已扫描目录中的 Skill 标记。统计按近期有效来源中的名称与运行环境去重。' : '统计来自近期有效的扫描，同一工具或模型在不同设备、来源和目录中分别计数。' }}
+          <template v-if="!isSkills && (management || reviewFilter)">当前目录或复核筛选仅显示进程记录。</template>
+          <template v-if="!isSkills && domesticOnly">仅显示目录已标注的国产品牌。旧版服务端可能缺少标记，可取消勾选后按名称或提供方查找。</template>
         </p>
         <p v-if="reviewError" class="message message-error endpoint-review-message" role="alert">{{ reviewError }}</p>
         <p v-if="reviewNotice" class="message message-success endpoint-review-message" role="status">{{ reviewNotice }}</p>
@@ -476,35 +522,58 @@ onBeforeUnmount(() => controller.abort())
         </template>
         <template v-else>
           <ul v-if="toolRows.length" id="endpoint-tools-results" class="endpoint-results">
-            <li v-for="{item, tools} in toolRows" :key="reportKey(item)" class="endpoint-device-observations">
+            <li v-for="{item, tools, assets} in toolRows" :key="reportKey(item)" class="endpoint-device-observations">
               <header class="endpoint-device-heading">
                 <strong>{{ item.sourceName }} <span class="table-secondary">#{{ item.sourceId }}</span></strong>
+                <span v-if="scanIncomplete(item.processScan, item.assets)" class="badge status-needs_work">扫描不完整</span>
                 <span class="badge" :class="isCurrent(item) ? 'status-verified' : 'status-draft'">{{ sourceStatus(item) }}</span>
                 <p>{{ osLabels[item.os] || item.os }} · 设备 <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code> · {{ formatDate(item.observedAt) }}</p>
               </header>
               <ul class="endpoint-findings">
                 <li v-for="tool in tools" :key="tool.id">
-                  <span><strong>{{ tool.name || tool.id }}</strong><code v-if="tool.name && tool.name !== tool.id">{{ tool.id }}</code></span>
-                  <span class="badge" :class="managementStyles[tool.management]">{{ managementLabels[tool.management] || tool.management || '待核对' }}</span>
-                  <span class="badge" :class="reviewClass(tool.review)">{{ reviewLabel(tool.review) }}</span>
-                  <button v-if="data.canReview && isCurrent(item)" type="button" class="button button-secondary" @click="startReview(item, 'tool', tool.id, tool.name || tool.id, tool.review)">复核观测</button>
+                  <span><strong>{{ toolTitle(tool) }}</strong><code v-if="toolTitle(tool) !== tool.id">{{ tool.id }}</code></span>
+                  <span>进程名称<template v-if="tool.category && categoryLabels[tool.category]"> · {{ categoryLabels[tool.category] }}</template></span>
+                  <span class="finding-review">
+                    <span class="badge" :class="managementStyles[tool.management]">{{ managementLabels[tool.management] || tool.management || '待核对' }}</span>
+                    <span class="badge" :class="reviewClass(tool.review)">{{ reviewLabel(tool.review) }}</span>
+                    <button v-if="data.canReview && isCurrent(item)" type="button" class="button button-secondary" @click="startReview(item, 'tool', tool.id, toolTitle(tool), tool.review)">复核观测</button>
+                  </span>
                   <span v-if="tool.review" class="endpoint-review-fact table-secondary">{{ tool.review.owner || '原办理账号' }} · {{ tool.review.reason }}<template v-if="tool.review.exceptionUntil"> · 截止 {{ formatDate(tool.review.exceptionUntil) }}</template></span>
                 </li>
+                <li v-for="row in expandedDevices.has(reportKey(item)) ? assets : assets.slice(0, devicePageSize)" :key="row.key" class="asset-finding">
+                  <span><strong>{{ row.title }}</strong><code :title="row.reference" :aria-label="row.reference">{{ shortRef(row.reference) }}</code></span>
+                  <span>{{ row.source }}</span>
+                  <span class="table-secondary">{{ row.detail }}</span>
+                </li>
               </ul>
+              <button v-if="assets.length > devicePageSize" type="button" class="button button-secondary endpoint-more"
+                :aria-expanded="expandedDevices.has(reportKey(item))"
+                @click="expandedDevices.has(reportKey(item)) ? expandedDevices.delete(reportKey(item)) : expandedDevices.add(reportKey(item))">
+                {{ expandedDevices.has(reportKey(item)) ? '收起资产线索' : '显示全部 ' + assets.length + ' 条资产线索' }}
+              </button>
             </li>
           </ul>
           <p v-else class="empty-state">
-            <template v-if="hasFilter">没有符合当前筛选条件的 AI 工具。</template>
-            <template v-else-if="!considered.length">没有近期有效的 AI 进程扫描。可勾选历史和失效来源查看已留存的记录。</template>
-            <template v-else>当前范围暂无 AI 工具观测。可展开进程扫描覆盖核对采集结果。</template>
+            <template v-if="!considered.length">没有近期有效的 AI 观测。可勾选历史和失效来源查看已留存的记录。</template>
+            <template v-else-if="hasFilter">没有符合当前筛选条件的记录。可展开扫描覆盖，核对相关来源是否已上报。</template>
+            <template v-else>当前范围暂无工具或模型线索。可展开扫描覆盖核对采集结果。</template>
           </p>
           <details v-if="considered.length" class="endpoint-coverage">
-            <summary>进程扫描覆盖</summary>
+            <summary>进程与资产扫描覆盖 · {{ considered.length }} 份报告<template v-if="incompleteCount">，{{ incompleteCount }} 份扫描不完整</template></summary>
             <ul class="endpoint-scan-list">
               <li v-for="item in considered" :key="reportKey(item)">
                 <strong>{{ item.sourceName }} · {{ osLabels[item.os] || item.os }} · <code :title="item.deviceRef">{{ shortRef(item.deviceRef) }}</code></strong>
                 <span class="table-secondary">{{ sourceStatus(item) }} · 上报 {{ formatDate(item.receivedAt) }}</span>
-                <span class="badge status-draft">进程扫描 · {{ scanLabels[item.processScan] }}</span>
+                <div class="endpoint-coverage-tags">
+                  <span class="badge" :class="item.processScan === 'complete' ? 'status-draft' : 'status-needs_work'">进程扫描 · {{ scanLabels[item.processScan] }}</span>
+                  <span v-if="!item.assets" class="table-secondary">未上报资产扫描</span>
+                  <template v-else>
+                    <span v-for="scan in item.assets.scans" :key="scan.source" class="badge" :class="scan.status === 'complete' ? 'status-draft' : 'status-needs_work'">
+                      {{ sourceLabels[scan.source] || '其他来源' }} · {{ scanLabels[scan.status] }}
+                    </span>
+                    <span v-if="!item.assets.scans.some(scan => scan.source === 'settings')" class="table-secondary">未上报默认模型配置扫描</span>
+                  </template>
+                </div>
               </li>
             </ul>
           </details>
@@ -527,6 +596,7 @@ onBeforeUnmount(() => controller.abort())
 .endpoint-setup[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .endpoint-setup-content { padding: 0 18px 16px; }
 .endpoint-setup-content p { color: var(--secondary); margin: 0; }
+.endpoint-setup-content p + p { margin-top: 8px; overflow-wrap: anywhere; }
 .endpoint-downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px),1fr)); gap: 10px; margin-block: 14px; }
 .endpoint-downloads > div {
   display: flex;
@@ -566,6 +636,7 @@ onBeforeUnmount(() => controller.abort())
 .endpoint-note { margin: 0; padding: 12px 18px; max-width: 65ch; }
 .endpoint-note, .endpoint-device-heading p, .endpoint-metrics dt, .skill-card-name small { color: var(--secondary); font-size: var(--type-meta); }
 .endpoint-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 0; padding: 16px 18px; }
+.endpoint-metrics.has-assets { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
 .endpoint-metrics > div {
   --metric-accent: var(--accent);
   position: relative;
@@ -607,11 +678,14 @@ onBeforeUnmount(() => controller.abort())
   transform: translateY(-1px);
 }
 .endpoint-device-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 13px 15px; background: color-mix(in srgb, var(--surface-subtle) 70%, transparent); border-bottom: 1px solid var(--line); border-radius: 13px 13px 0 0; }
+.endpoint-device-heading > strong { margin-inline-end: auto; }
 .endpoint-device-heading p { flex-basis: 100%; margin: 0; }
 .endpoint-findings { gap: 0; }
-.endpoint-findings > li { min-width: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 11px 12px; }
+.endpoint-findings > li { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr); align-items: center; gap: 8px; padding: 11px 12px; }
 .endpoint-findings > li + li { border-top: 1px solid var(--line); }
-.endpoint-findings li code { display: block; margin-top: 3px; color: var(--secondary); }
+.endpoint-findings li code { display: block; width: fit-content; max-width: 100%; margin-top: 3px; color: var(--secondary); }
+.endpoint-findings .endpoint-review-fact { grid-column: 1 / -1; }
+.finding-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .skill-results { grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; }
 .skill-card summary { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 24px; gap: 10px; align-items: center; padding: 12px 14px; min-height: 64px; cursor: pointer; }
 .skill-card summary > .badge { white-space: nowrap; flex-shrink: 0; overflow-wrap: normal; }
@@ -654,9 +728,15 @@ onBeforeUnmount(() => controller.abort())
 .endpoint-review-reason { flex: 1 1 264px; min-height: 40px; }
 .endpoint-review-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .endpoint-review-fact { flex-basis: 100%; }
+@media (max-width: 760px) {
+  .endpoint-findings > li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .finding-review, .asset-finding .table-secondary { grid-column: 1 / -1; }
+}
 @media (max-width: 560px) {
   .endpoint-controls .field { flex: 1 1 100%; }
   .endpoint-metrics { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .endpoint-metrics.has-assets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .endpoint-metrics.has-assets > div:last-child { grid-column: 1 / -1; }
   .endpoint-metrics > div { padding: 12px 14px; }
 }
 @media (max-width: 360px) {

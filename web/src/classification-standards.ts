@@ -32,6 +32,66 @@ export interface ClassificationStandards {
   items: ClassificationStandard[]
   defaultStandardId: string
   catalogAsOf?: string
+  guides?: Record<string, StandardGuide>
+  guidesAsOf?: string
+}
+
+// Advisory notes are never part of a saved standard selection.
+export interface StandardDecision {
+  kind: '分类' | '分级' | '复核'
+  object: string
+  terms?: string[]
+  condition: string
+  exception?: string
+  result: string
+  clause: string
+  ruleId?: string
+  level?: string
+  threshold?: StandardThreshold
+  impact?: { target: string; degrees: string[]; scope?: string; review?: string }
+  steps?: { question: string; answer: string }[]
+  subgrade?: { minimum?: boolean; four: number; three?: number; two?: number }
+}
+
+export interface StandardThreshold {
+  metric: string
+  unit: string
+  op: '>' | '>=' | '<' | '<='
+  value: number
+  upperExclusive?: number
+}
+
+export interface StandardFieldGroup {
+  path: string
+  origin: 'practice' | 'example' | 'clause' | 'reference' | 'draft' | 'scope'
+  basis: string
+  grading: string
+  evidence: string
+  cases?: string[]
+  items: {
+    name: string
+    aliases?: string[]
+    identify: string
+    exclude: string
+    grading?: string
+    scenario?: string
+    cases?: string[]
+  }[]
+}
+
+export interface StandardGuide {
+  id: string
+  material?: string
+  fieldGroups?: StandardFieldGroup[]
+  decisions?: StandardDecision[]
+  categories: { name: string; examples: string[]; boundary: string }[]
+  checks: { title: string; condition: string; action: string; evidence: string }[]
+  levelNotes: Record<string, string>
+  ruleNotes: Record<string, string>
+  sources?: { label: string; url: string }[]
+  related?: string[]
+  limitation?: string
+  excerpts?: { title: string; clause: string; criterion: string; evidence: string }[]
 }
 
 export interface ClassificationStandardSnapshot {

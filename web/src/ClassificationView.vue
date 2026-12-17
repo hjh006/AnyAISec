@@ -14,7 +14,7 @@ import './governance-workspace.css'
 import './workbench-heading.css'
 import ClassificationWorkbench from './ClassificationWorkbench.vue'
 import { useScenarioContext } from './scenario-context'
-import { classificationCandidateMethodLabel, taxonomyPath, type ClassificationCandidate } from './classification-workbench'
+import { evidenceLabel, sampleRatio, taxonomyPath, type ClassificationCandidate } from './classification-workbench'
 
 interface Classification extends ClassificationRecord {
   candidates: ClassificationCandidate[]; candidateCount: number
@@ -24,6 +24,8 @@ interface Classification extends ClassificationRecord {
 interface Values { category: string; businessLevel: string; statutoryCategory: string }
 interface History extends Values {
   basis: string
+  recommendationSource?: 'ai' | 'local'
+  suggestionId?: number
   id: number; revision: number; actor: string; createdAt: string
   previousCategory: string; previousBusinessLevel: string; previousStatutoryCategory: string; previousBasis: string
   standard?: ClassificationStandardSnapshot
@@ -62,6 +64,12 @@ const levelCode = ref('')
 const ruleId = ref('')
 const draft = reactive<Values>({ category: 'unknown', businessLevel: 'unknown', statutoryCategory: 'unknown' })
 const classificationConfirmed = ref(false)
+const formTitle = ref<HTMLElement>()
+const managedTask = computed(() => detail.value?.asset.sourceProvider === 'postgresql' && (detail.value.automatic?.jobId ?? 0) > 0)
+function goToForm() {
+  formTitle.value?.focus({ preventScroll: true })
+  formTitle.value?.scrollIntoView({ block: 'start' })
+}
 watch([draft, standardId, levelCode, ruleId, detail], () => { classificationConfirmed.value = false }, {flush:'sync'})
 const categories: Record<string, string> = { unknown: '待判定', ...assetCategoryLabels }
 const levels: Record<string, string> = { unknown: '待判定', ...assetBusinessLevelLabels }
@@ -163,7 +171,7 @@ function trackCollection(jobId: number, previousRunId: string, startedAt: number
 
 async function collect() {
   const automatic = detail.value?.automatic
-  if (props.workspace.role !== 'owner' || !automatic || collecting.value || loading.value || saving.value) return
+  if (props.workspace.role !== 'owner' || !managedTask.value || !automatic || collecting.value || loading.value || saving.value) return
   collecting.value = true
   collectionError.value = ''
   collectionNotice.value = ''
@@ -198,7 +206,8 @@ function fillSuggestions() {
   if (!detail.value) return
   if (detail.value.suggestedCategory) draft.category = detail.value.suggestedCategory
   if (detail.value.suggestedBusinessLevel) draft.businessLevel = detail.value.suggestedBusinessLevel
-  notice.value = '已填入识别建议。请核对分类并补充判定依据。'
+  classificationConfirmed.value = false
+  notice.value = '建议已填入草稿。请核对属性、级别和采用条款。'
 }
 
 async function save() {
@@ -248,18 +257,18 @@ onBeforeUnmount(() => {
 <template>
   <div class="classification-view">
     <a v-if="assetId" class="back-link" :href="link('classification')"><Icon name="back" />返回分类台账</a>
-    <header :class="assetId ? 'page-header' : 'workbench-masthead'">
+    <header v-if="assetId" class="page-header">
       <div>
-        <p v-if="assetId" class="eyebrow">数据分类分级</p>
-        <h1>{{ assetId ? '分类确认与判定依据' : '分类分级' }}</h1>
-        <p>{{ assetId ? '核对自动识别线索，记录分类决定和判定依据。' : '默认自有识别引擎，模型建议、人工确认和独立发布分别留证。' }}</p>
+        <p class="eyebrow">数据分类分级</p>
+        <h1>分类确认与判定依据</h1>
+        <p>核对识别线索，记录分类决定和判定依据。</p>
       </div>
       <div class="page-actions">
-        <button v-if="assetId && detail" type="button" class="button button-secondary" :disabled="loading || saving || collecting" @click="load()">刷新结果</button>
+        <button v-if="detail && canEdit" class="button button-primary classification-jump" type="button" @click="goToForm">前往确认</button>
+        <button v-if="detail" type="button" class="button button-secondary" :disabled="loading || saving || collecting" @click="load()">刷新结果</button>
         <a class="button button-secondary" :href="link('classification/tools')">分类辅助工具</a>
         <a class="button button-secondary" :href="link('classification/standards')">标准库</a>
         <a v-if="assetId && detail?.asset.sourceProvider === 'postgresql'" class="button button-secondary" :href="link('assets/' + assetId)">查看字段与权限</a>
-        <a v-if="!assetId" class="button button-secondary" :href="link('assets')">查看数据资产</a>
       </div>
     </header>
     <div v-if="assetId && detail" class="classification-scene-actions"><span>按本资产进入场景检查</span><a v-for="scene in connectedScenarios" :key="scene.id" class="table-link" :href="link('scenarios/' + scene.id, { assetId: String(detail.asset.id), activityId: scenarioContext.assetId === String(detail.asset.id) ? scenarioContext.activityId : '' })">{{ scene.label }}<Icon name="chevron"/></a></div>
@@ -305,9 +314,10 @@ onBeforeUnmount(() => {
         <div class="panel-heading">
           <div><h2 id="classification-automatic-title">自动判定快照</h2><p>查看本次采集事实与标准条款的对应结果。</p></div>
           <div class="page-actions">
-            <button v-if="workspace.role === 'owner' && detail.automatic" type="button" class="button button-secondary"
+            <button v-if="workspace.role === 'owner' && managedTask" type="button" class="button button-secondary"
                     :disabled="loading || saving || collecting" @click="collect">{{ collecting ? '正在采集…' : '重新采集' }}</button>
-            <a v-if="detail.asset.sourceProvider === 'postgresql'" class="button button-secondary" :href="home + '/automation'">查看采集任务</a>
+            <a v-if="managedTask" class="button button-secondary" :href="home + '/automation'">查看采集任务</a>
+            <a v-else-if="detail.asset.sourceProvider" class="button button-secondary" :href="link('discovery')">核对来源</a>
           </div>
         </div>
         <div v-if="detail.automatic" class="classification-automatic-body"><ClassificationEvaluation :automatic="detail.automatic" /></div>
@@ -317,7 +327,7 @@ onBeforeUnmount(() => {
         <div class="panel-heading">
           <div>
             <h2 id="classification-candidates-title">自动识别线索</h2>
-            <p>展示已采集数据库、目录及 OpenAPI 的识别线索，按实际来源保留规则、范围和批次。当前共有 {{ (detail.candidateCount ?? 0).toLocaleString('zh-CN') }} 项线索。</p>
+            <p>名称命中仅供参考，内容命中按授权采集范围统计。共 {{ (detail.candidateCount ?? 0).toLocaleString('zh-CN') }} 项线索。</p>
           </div>
         </div>
         <dl v-if="detail.suggestedCategory || detail.suggestedBusinessLevel" class="detail-list">
@@ -327,19 +337,19 @@ onBeforeUnmount(() => {
         <p v-if="detail.candidateCount > detail.candidates.length" class="field-hint classification-note">当前展示 {{ detail.candidates.length.toLocaleString('zh-CN') }} 项，可到对应来源核对其余线索。</p>
         <div v-if="detail.candidates.length" class="table-scroll" role="region" tabindex="0" aria-label="分类候选明细表">
           <table class="data-table classification-candidates">
-            <thead><tr><th scope="col">字段或参数</th><th scope="col">识别线索</th><th scope="col">来源</th><th scope="col" class="table-date">观测时间</th></tr></thead>
+            <thead><tr><th scope="col">资产、字段或参数</th><th scope="col">识别线索</th><th scope="col">来源</th><th scope="col" class="table-date">观测时间</th></tr></thead>
             <tbody>
               <tr v-for="(candidate, index) in detail.candidates" :key="index">
                 <th scope="row" class="mono">{{ candidate.name }}</th>
-                <td>{{ postgresSensitivityLabel(candidate.category) }}
+                <td>{{ candidate.policyName || postgresSensitivityLabel(candidate.category) }}
                   <span v-if="candidate.ruleKey" class="table-secondary">{{ candidate.ruleKey }}<template v-if="candidate.ruleVersion != null"> · v{{ candidate.ruleVersion }}</template></span>
-                  <span v-if="candidate.method" class="table-secondary">{{ classificationCandidateMethodLabel(candidate.method) }}</span>
-                  <span v-if="candidate.matchCount != null || candidate.scannedCount != null" class="table-secondary">命中 {{ candidate.matchCount != null ? candidate.matchCount.toLocaleString('zh-CN') : '—' }} / 已观察 {{ candidate.scannedCount != null ? candidate.scannedCount.toLocaleString('zh-CN') : '—' }}</span>
+                  <span v-if="candidate.method" class="table-secondary">{{ evidenceLabel(candidate) }}</span>
+                  <span v-if="sampleRatio(candidate)" class="table-secondary">命中 {{ sampleRatio(candidate) }}{{ candidate.corroborated ? ' · 同列印证' : '' }}</span>
                   <span v-if="candidate.current === false" class="table-secondary">历史线索，需重新采集</span>
                 </td>
                 <td>
                   <a v-if="candidate.scanId" class="table-link" :href="link('api-security/' + candidate.scanId)">OpenAPI 扫描 #{{ candidate.scanId }}</a>
-                  <span v-else>{{ providerLabel(candidate.source) }}</span>
+                  <span v-else>{{ candidate.source === 'registration' ? '资产登记' : providerLabel(candidate.source) }}</span>
                   <span v-if="candidate.sourceId != null" class="table-secondary">来源 #{{ candidate.sourceId }}</span>
                   <span v-if="candidate.location" class="table-secondary">{{ locations[candidate.location] || candidate.location }}</span>
                   <span v-if="candidate.runId" class="table-secondary mono">{{ candidate.runId }}</span>
@@ -351,8 +361,8 @@ onBeforeUnmount(() => {
         </div>
         <p v-else class="empty-state">此资产暂无自动识别线索，可结合实际业务数据和分类依据确认。</p>
       </section>
-<section class="panel" aria-labelledby="classification-history-title">
-        <div class="panel-heading"><div><h2 id="classification-history-title">分类变更历史</h2><p>按版本追溯经办人和判定依据。</p></div></div>
+<details class="panel classification-history" :open="detail.history.length > 0 && detail.history.length <= 3">
+        <summary>分类变更历史（{{ detail.history.length }}）</summary>
         <p v-if="detail.historyTruncated" class="field-hint classification-note">这里展示最近的分类版本。</p>
         <ol v-if="detail.history.length" class="timeline">
           <li v-for="entry in detail.history" :key="entry.id">
@@ -375,6 +385,7 @@ onBeforeUnmount(() => {
               </dl>
             </details>
             <p v-if="entry.taxonomy" class="classification-history-standard">采用业务分类：{{ taxonomyPath(entry.taxonomy) }} · 目录 v{{ entry.taxonomy.revision }}</p>
+            <p v-if="entry.recommendationSource" class="classification-history-standard">{{ entry.recommendationSource === 'ai' ? '采用 AI 建议 #' + entry.suggestionId : '采用本地识别建议' }}</p>
             <p class="text-block">{{ entry.basis }}</p>
             <details v-if="entry.previousCategory || entry.previousBusinessLevel || entry.previousStatutoryCategory || entry.previousBasis">
               <summary class="table-link">查看变更前记录</summary>
@@ -384,9 +395,9 @@ onBeforeUnmount(() => {
           </li>
         </ol>
         <p v-else class="empty-state">尚未登记分类确认版本。</p>
-      </section></div><aside class="context-rail classification-confirm-rail"><section v-if="canEdit" class="panel classification-confirm-panel" aria-labelledby="classification-form-title">
+      </details></div><aside class="context-rail classification-confirm-rail"><section v-if="canEdit" class="panel classification-confirm-panel" aria-labelledby="classification-form-title">
         <div class="panel-heading">
-          <div><h2 id="classification-form-title">确认分类</h2><p>依据组织采用的分类规则填写。保存后会记录经办人、依据和版本。</p></div>
+          <div><h2 id="classification-form-title" ref="formTitle" tabindex="-1">确认分类</h2><p>依据组织采用的分类规则填写。保存后会记录经办人、依据和版本。</p></div>
           <button v-if="detail.suggestedCategory || detail.suggestedBusinessLevel" type="button" class="button button-secondary"
                   :disabled="loading || saving || collecting || conflict" @click="fillSuggestions">填入识别建议</button>
         </div>
@@ -471,6 +482,23 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+#main-content .classification-jump { display: none; }
+#classification-form-title { scroll-margin-top: calc(var(--sticky-offset,76px) + 20px); }
+.classification-history > summary { padding: 14px 20px; cursor: pointer; font-weight: 620; font-size: 15px; }
+.classification-history[open] > summary { border-bottom: 1px solid var(--line); }
+#main-content .classification-candidates { min-width: 0; width: 100%; }
+#main-content .classification-candidates .table-date time { white-space: normal; }
+#main-content .classification-candidates :is(th,td) { padding: 12px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 1099px) {
+  #main-content .classification-jump { display: inline-flex; }
+}
+@media (max-width: 650px) {
+  #main-content .classification-candidates, #main-content .classification-candidates tbody { display: block; }
+  #main-content .classification-candidates thead { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden; }
+  #main-content .classification-candidates tbody tr { display: grid; padding: 12px 16px; gap: 6px; border-bottom: 1px solid var(--line); }
+  #main-content .classification-candidates tbody :is(th,td) { display: block; width: 100%; padding: 0; border: 0; }
+  #main-content .classification-candidates tbody :is(td:nth-child(n+3)) { color: var(--secondary); font-size: 12px; }
+}
 .classification-counts { margin-bottom: 16px; }
 .classification-counts div { border-bottom: 0; }
 .classification-filter select { min-width: 0; }

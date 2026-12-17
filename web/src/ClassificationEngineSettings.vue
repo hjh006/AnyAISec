@@ -1,61 +1,44 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ApiError, assetBusinessLevelLabels, assetCategoryLabels, describeError, formatDate, request, workspacePath, type Workspace } from './api'
-import type { WorkbenchItem } from './classification-workbench'
+import { ApiError, describeError, request, workspacePath, type Workspace } from './api'
+import { activeProfile, type AIProfile, type EngineState } from './classification-recognition'
+import ClassificationDialog from './ClassificationDialog.vue'
+import Icon from './Icon.vue'
 
-interface AIProfile {
-  id: number; name: string; baseUrl: string; protocol: 'chat_completions' | 'responses'; model: string
-  enabled: boolean; allowMetadata: boolean; revision: number; hasApiKey: boolean
-}
-interface EngineState {
-  local: { version: string; ruleKinds: string[]; formats: string[] }
-  settings: { mode: 'local' | 'hybrid'; defaultProfileId: number | null; revision: number }
-  profiles: AIProfile[]
-  encryptionReady: boolean
-}
-interface AISuggestion {
-  id: number; assetId: number; assetRevision: number; profileId: number; profileRevision: number; model: string
-  category: string; businessLevel: string; rationale: string; createdAt: string
-}
-const props = defineProps<{ workspace: Workspace; asset?: WorkbenchItem }>()
-const emit = defineEmits<{ sessionExpired: []; selectAsset: [] }>()
+const props = defineProps<{ workspace: Workspace; initial?: EngineState }>()
+const emit = defineEmits<{ sessionExpired: []; selectAsset: []; updated: [state: EngineState] }>()
 const base = workspacePath(props.workspace.slug) + '/classification'
 const active = new AbortController()
 const owner = computed(() => props.workspace.role === 'owner')
-const editor = computed(() => ['owner', 'operator'].includes(props.workspace.role))
-const state = ref<EngineState>()
+const state = ref<EngineState | undefined>(props.initial)
+const current = computed(() => activeProfile(state.value))
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const settings = reactive({ mode: 'local' as 'local' | 'hybrid', defaultProfileId: '' })
-const profileId = ref('')
-const usableProfiles = computed(() => state.value?.profiles.filter(profile => profile.enabled && profile.allowMetadata) ?? [])
-const chosenProfile = computed(() => state.value?.profiles.find(profile => String(profile.id) === profileId.value))
-const ruleKindLabels: Record<string, string> = { keyword: '关键词', regexp: 'RE2 正则', dictionary: '精确词典' }
-const formatLabels: Record<string, string> = { email: '邮箱', phone: '手机号', national_id: '身份证校验位', financial_account: '银行卡 Luhn', bank_luhn: '银行卡 Luhn', id_checksum: '身份证校验位' }
 function failed(cause: unknown) {
   if (active.signal.aborted) return
   if (cause instanceof ApiError && cause.status === 401) { emit('sessionExpired'); return }
   error.value = describeError(cause)
 }
 async function load() {
-  if (loading.value) return
+  if (loading.value) return false
   loading.value = true; error.value = ''
   try {
     state.value = await request<EngineState>(base + '/engine', { signal: active.signal })
-    settings.mode = state.value.settings.mode
-    settings.defaultProfileId = state.value.settings.defaultProfileId ? String(state.value.settings.defaultProfileId) : ''
-    if (!usableProfiles.value.some(profile => String(profile.id) === profileId.value)) profileId.value = usableProfiles.value.find(profile => profile.id === state.value?.settings.defaultProfileId)?.id.toString() ?? usableProfiles.value[0]?.id.toString() ?? ''
-  } catch (cause) { failed(cause) }
+    emit('updated', state.value)
+    return true
+  } catch (cause) { failed(cause); return false }
   finally { loading.value = false }
 }
-async function saveSettings() {
-  if (!state.value || !owner.value || busy.value || generating.value) return
+async function setDefault(profile?: AIProfile) {
+  if (!state.value || !owner.value || busy.value) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
-    await request(base + '/engine', { method: 'PUT', signal: active.signal, body: JSON.stringify({ mode: settings.mode, defaultProfileId: settings.mode === 'hybrid' && settings.defaultProfileId ? Number(settings.defaultProfileId) : null, revision: state.value.settings.revision }) })
-    await load(); notice.value = '识别引擎设置已保存。AI 建议仅在明确点击生成后调用。'
+    await request(base + '/engine', { method: 'PUT', signal: active.signal, body: JSON.stringify({
+      mode: profile ? 'hybrid' : 'local', defaultProfileId: profile?.id ?? null, revision: state.value.settings.revision,
+    }) })
+    if (await load()) notice.value = profile ? '已开启 AI 增强。请在资产台账中选择范围，预览后生成建议。' : '已关闭 AI 增强，内置策略继续运行。'
   } catch (cause) { failed(cause) }
   finally { busy.value = false }
 }
@@ -71,7 +54,7 @@ const editorModels = computed(() => editingProfile.value?.id === testedProfileId
 const profileConflict = ref(false)
 const changedKeyDestination = computed(() => !!editingProfile.value?.hasApiKey && profileDraft.baseUrl.trim() !== editingProfile.value.baseUrl && !apiKey.value.trim() && !clearApiKey.value)
 function editProfile(profile?: AIProfile) {
-  if (!owner.value || busy.value || generating.value) return
+  if (!owner.value || busy.value) return
   editingProfile.value = profile
   Object.assign(profileDraft, profile ? { name: profile.name, baseUrl: profile.baseUrl, protocol: profile.protocol, model: profile.model, enabled: profile.enabled, allowMetadata: profile.allowMetadata } : { name: '', baseUrl: '', protocol: 'chat_completions', model: '', enabled: true, allowMetadata: false })
   apiKey.value = ''; clearApiKey.value = false; profileConflict.value = false
@@ -81,195 +64,123 @@ function closeProfile() { apiKey.value = ''; clearApiKey.value = false; profileF
 watch(clearApiKey, value => { if (value) apiKey.value = '' })
 watch(owner, value => { if (!value) closeProfile() })
 async function saveProfile() {
-  if (!owner.value || busy.value || generating.value || changedKeyDestination.value || profileConflict.value) return
+  if (!owner.value || busy.value || changedKeyDestination.value || profileConflict.value) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const profile = editingProfile.value
     await request(base + '/ai/profiles' + (profile ? '/' + profile.id : ''), { method: profile ? 'PUT' : 'POST', signal: active.signal, body: JSON.stringify({ ...profileDraft, name: profileDraft.name.trim(), baseUrl: profileDraft.baseUrl.trim(), model: profileDraft.model.trim(), ...(profile ? { revision: profile.revision } : {}), ...(apiKey.value ? { apiKey: apiKey.value } : {}), ...(clearApiKey.value ? { clearApiKey: true } : {}) }) })
-    closeProfile(); await load(); notice.value = '模型配置已保存。密钥只写入服务端受保护配置，不返回页面。'
+    closeProfile(); models.value = []; testedProfileId.value = undefined; await load(); notice.value = '模型配置已保存。'
   } catch (cause) { profileConflict.value = cause instanceof ApiError && cause.status === 409; failed(cause) }
   finally { apiKey.value = ''; busy.value = false }
 }
 async function reloadProfile() {
   const id = editingProfile.value?.id
-  await load()
+  if (!await load()) return
   const profile = state.value?.profiles.find(item => item.id === id)
   if (profile) editProfile(profile)
 }
 async function testProfile(profile: AIProfile) {
-  if (!owner.value || busy.value || generating.value) return
+  if (!owner.value || busy.value) return
   busy.value = true; error.value = ''; notice.value = ''; models.value = []; testedProfileId.value = profile.id
   try {
     const result = await request<{ models: string[] }>(base + '/ai/profiles/' + profile.id + '/test', { method: 'POST', signal: active.signal })
     models.value = result.models ?? []
-    notice.value = models.value.length ? `配置连接已测试，取得 ${models.value.length} 个模型标识。模型仍可手动填写。` : '连接测试已完成，未返回模型列表；可继续手动填写模型标识。'
+    notice.value = models.value.length ? `连接成功，读取到 ${models.value.length} 个模型标识。` : '连接成功，服务未返回模型列表，可手动填写模型标识。'
   } catch (cause) { failed(cause) }
   finally { busy.value = false }
 }
 
-const suggestions = ref<AISuggestion[]>([])
-const suggestionsLoading = ref(false)
-const generating = ref(false)
-let suggestionController: AbortController | undefined
-const inferenceReady = computed(() => !!inputMetadata.value && !inputLoading.value && editor.value && state.value?.settings.mode === 'hybrid' && !!props.asset && !!chosenProfile.value?.enabled && !!chosenProfile.value.allowMetadata)
-const inputMetadata = ref<Record<string, unknown>>()
-const inputLoading = ref(false)
-const inputError = ref('')
-let inputController: AbortController | undefined
-let inferenceController: AbortController | undefined
-const payloadPreview = computed(() => inputMetadata.value ? JSON.stringify(inputMetadata.value, null, 2) : '')
-async function loadInput() {
-  inputController?.abort(); inferenceController?.abort(); generating.value = false
-  inputMetadata.value = undefined; inputError.value = ''; inputLoading.value = false
-  if (!editor.value || !props.asset) return
-  const operation = new AbortController()
-  inputController = operation; inputLoading.value = true
-  try {
-    const result = await request<{ assetId: number; revision: number; metadata: Record<string, unknown> }>(base + '/ai/input?' + new URLSearchParams({ assetId: String(props.asset.asset.id), revision: String(props.asset.revision) }), { signal: operation.signal })
-    if (!operation.signal.aborted) inputMetadata.value = result.metadata
-  } catch (cause) { if (!operation.signal.aborted) { inputError.value = describeError(cause); if (cause instanceof ApiError && cause.status === 401) emit('sessionExpired') } }
-  finally { if (!operation.signal.aborted) inputLoading.value = false }
-}
-async function loadSuggestions() {
-  suggestionController?.abort()
-  suggestions.value = []; suggestionsLoading.value = false
-  if (!props.asset) return
-  const operation = new AbortController()
-  suggestionController = operation; suggestionsLoading.value = true
-  try {
-    const result = await request<{ items: AISuggestion[] }>(base + '/ai/suggestions?' + new URLSearchParams({ assetId: String(props.asset.asset.id) }), { signal: operation.signal })
-    if (!operation.signal.aborted) suggestions.value = result.items
-  } catch (cause) { if (!operation.signal.aborted) failed(cause) }
-  finally { if (!operation.signal.aborted) suggestionsLoading.value = false }
-}
-async function generateSuggestion() {
-  if (!inferenceReady.value || !props.asset || generating.value) return
-  const operation = new AbortController()
-  inferenceController = operation
-  generating.value = true; error.value = ''; notice.value = ''
-  try {
-    await request(base + '/ai/suggestions', { method: 'POST', signal: operation.signal, body: JSON.stringify({ profileId: Number(profileId.value), assetId: Number(props.asset.asset.id), revision: props.asset.revision }) })
-    if (!operation.signal.aborted) { await loadSuggestions(); notice.value = 'AI 参考建议已记录。请核对依据，再在资产分类确认中作出人工决定。' }
-  } catch (cause) { if (!operation.signal.aborted) failed(cause) }
-  finally { if (!operation.signal.aborted) generating.value = false }
-}
-function profileName(id: number) { return state.value?.profiles.find(profile => profile.id === id)?.name ?? '配置 #' + id }
-watch(() => [props.asset?.asset.id, props.asset?.revision], () => { void loadSuggestions() })
-watch(() => [props.asset?.asset.id, props.asset?.revision, profileId.value, chosenProfile.value?.revision], () => { void loadInput() })
-onMounted(() => { void load(); void loadSuggestions(); void loadInput() })
-onBeforeUnmount(() => { apiKey.value = ''; active.abort(); suggestionController?.abort(); inputController?.abort(); inferenceController?.abort() })
+onMounted(load)
+onBeforeUnmount(() => { apiKey.value = ''; active.abort() })
 </script>
 
 <template>
-  <section class="engine-settings" :aria-busy="loading || busy || generating">
-    <p v-if="error" class="message message-error engine-feedback" role="alert">{{ error }}<button v-if="!busy && !loading" type="button" class="table-link" @click="load">重新读取设置</button></p>
-    <p v-if="notice" class="message message-success" role="status">{{ notice }}</p>
-    <p v-if="loading && !state" class="empty-state" role="status">正在读取识别引擎…</p>
+  <section class="cl-engine" :aria-busy="loading || busy" aria-label="AI 增强">
+    <p v-if="!profileForm && error" class="message message-error" role="alert">
+      {{ error }} <button v-if="!busy && !loading" type="button" class="cl-link" @click="load">重新读取</button>
+    </p>
+    <p v-if="notice && !error" class="message message-success" role="status">{{ notice }}</p>
+    <p v-if="loading && !state" class="empty-state" role="status">正在读取模型配置…</p>
     <template v-if="state">
-      <section class="panel"><div class="panel-heading"><div><h2>自有规则识别引擎</h2><p>本地执行可追溯的格式与规则识别，人工分类确认保留优先权。</p></div><span class="badge status-verified">{{ state.local.version }}</span></div><div class="engine-local"><dl><div><dt>版本化规则</dt><dd><span v-for="kind in state.local.ruleKinds" :key="kind">{{ ruleKindLabels[kind] || kind }}</span></dd></div><div><dt>内置格式</dt><dd><span v-for="format in state.local.formats" :key="format">{{ formatLabels[format] || format }}</span></dd></div><div><dt>判定依据</dt><dd>按已采用行业标准保留事实、条款与缺失条件；结合合成正反例校准、人工确认及独立发布复核。</dd></div></dl><p class="field-hint">当前是规则和格式识别能力。AI 为可选外部参考建议，法定类别与最终分类由实际依据和人工确认决定。</p></div></section>
+      <div class="cl-surface">
+        <div class="cl-section-heading">
+          <div>
+            <h2>{{ current ? 'AI 增强已开启' : '仅使用本地识别' }}</h2>
+            <p>{{ current ? '默认使用 ' + current.name + '。每次调用前都需在台账中确认范围。' : '可接入兼容 OpenAI 协议的模型，为证据不足的资产补充建议。' }}</p>
+          </div>
+          <div class="cl-actions">
+            <button v-if="owner && state.settings.mode === 'hybrid'" class="button button-secondary" :disabled="busy || loading" @click="setDefault()">关闭 AI 增强</button>
+            <button v-if="owner" class="button button-primary" type="button" :disabled="busy || loading || state.profiles.length >= 50" @click="editProfile()"><Icon name="plus"/>接入模型</button>
+          </div>
+        </div>
+        <p v-if="owner && !state.encryptionReady" class="cl-warning">服务端未配置密钥加密。当前仅可接入无需密钥的服务。</p>
+        <div v-if="!state.profiles.length" class="cl-engine-empty">
+          <Icon name="ai"/>
+          <div><strong>尚未接入模型</strong><p>{{ owner ? '保存 HTTPS 地址和模型标识，授权发送匿名特征后，设为默认即可启用。' : '工作区负责人可在此添加模型。' }}</p></div>
+        </div>
+        <div v-for="profile in state.profiles" :key="profile.id" class="cl-model">
+          <div>
+            <strong>{{ profile.name }}</strong>
+            <span v-if="current?.id === profile.id" class="cl-auto">默认模型</span>
+            <span v-else-if="!profile.enabled">已停用</span>
+            <span v-else-if="!profile.allowMetadata">未授权发送</span>
+            <span v-else>可选用</span>
+            <p>{{ profile.model }} · {{ profile.protocol === 'responses' ? 'Responses' : 'Chat Completions' }} · {{ profile.hasApiKey ? '已保存密钥' : '未配置密钥' }}</p>
+            <small>{{ profile.baseUrl }}</small>
+          </div>
+          <div v-if="owner" class="cl-actions">
+            <button v-if="profile.enabled && profile.allowMetadata && current?.id !== profile.id"
+                    class="button button-secondary" :disabled="busy || loading" @click="setDefault(profile)">{{ current ? '设为默认' : '设为默认并启用' }}</button>
+            <button type="button" class="cl-link" :disabled="busy || loading" @click="testProfile(profile)">测试连接</button>
+            <button type="button" class="cl-link" :disabled="busy || loading" @click="editProfile(profile)">编辑</button>
+          </div>
+          <details v-if="testedProfileId === profile.id && models.length">
+            <summary>查看返回的 {{ models.length }} 个模型标识</summary><p>{{ models.join('、') }}</p>
+          </details>
+        </div>
+      </div>
 
-      <div class="engine-layout"><section class="panel"><div class="panel-heading"><div><h2>引擎模式</h2><p>设置版本 v{{ state.settings.revision }}</p></div><span class="badge" :class="state.settings.mode === 'hybrid' ? 'status-in_review' : 'status-verified'">{{ state.settings.mode === 'hybrid' ? '本地 + 可选 AI 建议' : '本地规则' }}</span></div><form class="engine-form" @submit.prevent="saveSettings"><label>识别模式<select v-model="settings.mode" :disabled="!owner || busy || generating"><option value="local">本地规则识别</option><option value="hybrid">本地规则 + 可选 AI 参考建议</option></select></label><label>默认 AI 配置<select v-model="settings.defaultProfileId" :disabled="!owner || busy || generating"><option value="">未指定</option><option v-for="profile in usableProfiles" :key="profile.id" :value="String(profile.id)">{{ profile.name }} · {{ profile.model }}</option></select></label><p class="field-hint">本地模式不发起 AI 推理。混合模式需选择已启用且允许发送元数据的模型配置，仍由使用者逐次点击生成。</p><div v-if="owner" class="engine-actions"><button class="button button-primary" :disabled="busy || generating || settings.mode === 'hybrid' && !settings.defaultProfileId">{{ busy ? '保存中…' : '保存引擎设置' }}</button></div><p v-else class="field-hint">当前角色可查看，工作区负责人可修改设置。</p></form></section>
-        <section class="panel"><div class="panel-heading"><div><h2>自由选择模型服务</h2><p>HTTPS 地址、协议与模型标识由负责人配置。</p></div><button v-if="owner" class="button button-secondary" type="button" :disabled="busy || generating" @click="editProfile()">新增配置</button></div><p v-if="!state.encryptionReady" class="engine-encryption-note">服务端尚未启用 API 密钥加密。需要管理员配置加密密钥后才能保存密钥；无需密钥的服务可按服务端允许范围配置。</p><div class="engine-profiles"><article v-for="profile in state.profiles" :key="profile.id"><div><strong>{{ profile.name }}</strong><span class="badge" :class="profile.enabled ? 'status-verified' : 'status-draft'">{{ profile.enabled ? '已启用' : '已停用' }}</span></div><p><span class="mono">{{ profile.model }}</span> · {{ profile.protocol === 'responses' ? 'Responses' : 'Chat Completions' }}</p><p class="engine-url mono">{{ profile.baseUrl }}</p><p>配置 v{{ profile.revision }} · {{ profile.hasApiKey ? '已保存密钥' : '无已保存密钥' }} · {{ profile.allowMetadata ? '允许受限元数据' : '未允许发送元数据' }}</p><div v-if="owner" class="engine-actions"><button class="button button-secondary" type="button" :disabled="busy || generating" @click="editProfile(profile)">编辑配置</button><button class="button button-secondary" type="button" :disabled="busy || generating" @click="testProfile(profile)">测试连接 / 获取模型</button></div></article><p v-if="!state.profiles.length" class="empty-state">尚无 AI 模型配置。本地规则识别可继续使用。</p></div><details v-if="models.length" class="engine-model-results engine-model-list"><summary>{{ profileName(testedProfileId || 0) }}返回的模型（{{ models.length }}）</summary><p class="mono">{{ models.join('、') }}</p></details></section></div>
+      <section class="cl-surface cl-steps">
+        <div class="cl-section-heading">
+          <div><h2>如何使用 AI 建议</h2><p>开启后，自动采集依然只运行本地策略。</p></div>
+          <button type="button" class="cl-link" @click="emit('selectAsset')">前往资产台账 <Icon name="arrow"/></button>
+        </div>
+        <ol>
+          <li><strong>选定资产</strong><p>打开“复核建议”，优先补充本地未能判断的项目。</p></li>
+          <li><strong>核对发送内容</strong><p>仅发送对象类型、字段序号、固定标签和命中频率区间。原值、名称、注释与系统名留在本地。</p></li>
+          <li><strong>逐项采用</strong><p>对照本地线索和模型建议，确认后写入分类版本。法定类别需另行认定。</p></li>
+        </ol>
+      </section>
 
-      <section v-if="profileForm && owner" class="panel"><div class="panel-heading"><h2>{{ editingProfile ? '编辑模型配置' : '新增模型配置' }}</h2><button class="button button-secondary" type="button" :disabled="busy || generating" @click="closeProfile">取消</button></div><form class="engine-form" @submit.prevent="saveProfile"><div class="engine-form-grid"><label>配置名称<input v-model="profileDraft.name" required maxlength="80" :disabled="busy || generating"></label><label>请求协议<select v-model="profileDraft.protocol" :disabled="busy || generating"><option value="chat_completions">OpenAI 兼容 Chat Completions</option><option value="responses">OpenAI 兼容 Responses</option></select></label><label class="engine-wide">HTTPS API 基础地址<input v-model="profileDraft.baseUrl" class="mono" type="url" required pattern="https://.*" maxlength="2048" spellcheck="false" :disabled="busy || generating" placeholder="https://api.example.com/v1"></label><label>模型标识<input v-model="profileDraft.model" class="mono" required maxlength="160" list="classification-profile-models" spellcheck="false" :disabled="busy || generating" placeholder="填写服务支持的实际模型 ID"><datalist id="classification-profile-models"><option v-for="model in editorModels" :key="model" :value="model"/></datalist></label><label>API 密钥<input v-model="apiKey" class="mono" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" :disabled="busy || generating || clearApiKey || !state.encryptionReady" :placeholder="editingProfile?.hasApiKey ? '留空保留已保存密钥' : '可选，按服务要求填写'"></label></div><label v-if="editingProfile?.hasApiKey" class="engine-checkbox"><input v-model="clearApiKey" type="checkbox" :disabled="busy || generating">清除已保存密钥</label><p v-if="changedKeyDestination" class="message message-warning">地址已更改。请填写新密钥或明确清除旧密钥，再保存配置。</p><label class="engine-checkbox"><input v-model="profileDraft.enabled" type="checkbox" :disabled="busy || generating">启用此配置</label><label class="engine-checkbox"><input v-model="profileDraft.allowMetadata" type="checkbox" :disabled="busy || generating">允许发送所选资产名称、系统、字段名与类型（不含原始记录或注释）</label><p class="field-hint">密钥不会回显。未填写新密钥时保留已保存值；请求返回或离开页面后清空本次输入。连接测试只读取模型列表，不发送资产信息；不支持模型列表时仍可手动填写模型标识。</p><div v-if="editorModels.length" class="engine-model-results"><strong>服务返回的模型</strong><p class="mono">{{ editorModels.join('、') }}</p></div><div class="engine-actions"><button v-if="profileConflict" class="button button-secondary" type="button" :disabled="busy || generating" @click="reloadProfile">重新读取并替换草稿</button><button class="button button-primary" :disabled="busy || generating || changedKeyDestination || profileConflict">{{ busy ? '保存中…' : '保存模型配置' }}</button></div></form></section>
-
-      <section class="panel" aria-labelledby="ai-asset-title"><div class="panel-heading"><div><h2 id="ai-asset-title">资产 AI 参考建议</h2><p>独立保存建议，核对后再进行人工分类确认。</p></div><button class="button button-secondary" type="button" :disabled="generating" @click="emit('selectAsset')">选择台账资产</button></div><div v-if="asset" class="engine-assistance"><div class="engine-asset-scope"><strong>{{ asset.asset.name }}</strong><span>资产 #{{ asset.asset.id }} · 分类 v{{ asset.revision }} · {{ asset.asset.system }}</span></div><div class="engine-inference-grid"><div><label>本次采用模型<select v-model="profileId" :disabled="!editor || generating || state.settings.mode !== 'hybrid'"><option value="">请选择启用且已授权的配置</option><option v-for="profile in usableProfiles" :key="profile.id" :value="String(profile.id)">{{ profile.name }} · {{ profile.model }}</option></select></label><p v-if="state.settings.mode === 'local'" class="field-hint">当前为本地规则模式。负责人启用混合模式并允许元数据发送后，可逐次生成 AI 参考建议。</p><p v-else-if="!usableProfiles.length" class="field-hint">暂无已启用且允许发送元数据的模型配置。</p><p class="field-hint">调用所选服务可能产生费用。建议只包含数据属性、内部级别和理由，不自动采用，也不认定重要或核心数据。</p><button v-if="editor" class="button button-primary" type="button" :disabled="!inferenceReady || generating || busy" @click="generateSuggestion">{{ generating ? '正在生成建议…' : '生成 AI 参考建议' }}</button><p v-else class="field-hint">当前角色可查看建议；负责人或经办人可发起生成。</p></div><details class="engine-payload"><summary>所选资产的可发送元数据预览</summary><p v-if="inputLoading" class="field-hint" role="status">正在读取可发送元数据…</p><p v-else-if="inputError" class="message message-error" role="alert">{{ inputError }}<button class="table-link" type="button" @click="loadInput">重新读取</button></p><pre v-else-if="inputMetadata" data-copy-enhanced="true">{{ payloadPreview }}</pre><p v-else-if="!editor" class="field-hint">负责人或经办人可读取待发送元数据预览。</p><p class="field-hint">只允许资产名称、系统及字段名称和类型，不包含原始记录、字段注释或凭据。</p></details></div><div class="engine-suggestion-heading"><h3>该资产的参考建议</h3><button class="table-link" type="button" :disabled="suggestionsLoading || generating" @click="loadSuggestions">刷新建议</button></div><p v-if="suggestionsLoading" class="field-hint" role="status">正在读取建议…</p><ol v-else-if="suggestions.length" class="engine-suggestions"><li v-for="suggestion in suggestions" :key="suggestion.id"><div><strong>{{ assetCategoryLabels[suggestion.category] || suggestion.category }} · {{ assetBusinessLevelLabels[suggestion.businessLevel] || suggestion.businessLevel }}</strong><span class="badge" :class="suggestion.assetRevision === asset.revision ? 'status-in_review' : 'status-draft'">{{ suggestion.assetRevision === asset.revision ? '参考建议，待人工确认' : '历史建议，资产版本已变化' }}</span></div><p>{{ suggestion.rationale }}</p><p class="engine-suggestion-meta">{{ profileName(suggestion.profileId) }} · {{ suggestion.model }} · 配置 v{{ suggestion.profileRevision }} · 资产分类 v{{ suggestion.assetRevision }} · {{ formatDate(suggestion.createdAt) }}</p></li></ol><p v-else class="field-hint">该资产尚无 AI 参考建议。</p></div><p v-else class="empty-state">先在资产台账选择一项资产，核对其身份和当前分类版本。</p></section>
+      <ClassificationDialog v-if="profileForm && owner" :title="editingProfile ? '编辑模型' : '接入模型'"
+         subtitle="保存配置后，可测试连接并选择默认模型。" :busy="busy || loading" @close="closeProfile">
+        <form id="cl-model-form" class="cl-fields" @submit.prevent="saveProfile">
+          <label>配置名称<input v-model="profileDraft.name" required maxlength="80" autocomplete="off" placeholder="例如，企业内部推理服务" :disabled="busy"/></label>
+          <label>兼容协议<select v-model="profileDraft.protocol" :disabled="busy">
+            <option value="chat_completions">Chat Completions</option>
+            <option value="responses">Responses</option>
+          </select></label>
+          <label class="cl-full">HTTPS 基础地址<input v-model="profileDraft.baseUrl" type="url" required pattern="https://.*" maxlength="2048" autocomplete="off" spellcheck="false" :disabled="busy" placeholder="https://api.example.com/v1"/>
+            <small>填写 API 根路径。测试连接只读取模型列表，服务地址需符合部署环境的访问限制。</small>
+          </label>
+          <label>模型标识<input v-model="profileDraft.model" required maxlength="160" list="classification-profile-models" autocomplete="off" spellcheck="false" :disabled="busy" placeholder="填写模型 ID"/>
+            <datalist id="classification-profile-models"><option v-for="model in editorModels" :key="model" :value="model"/></datalist>
+          </label>
+          <label>API 密钥<input v-model="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" :disabled="busy || clearApiKey || !state.encryptionReady"
+                 :placeholder="!state.encryptionReady ? '服务端未配置加密' : editingProfile?.hasApiKey ? '留空保留已有密钥' : '按需填写，保存后不回显'"/></label>
+          <label v-if="editingProfile?.hasApiKey" class="cl-check cl-full"><input v-model="clearApiKey" type="checkbox" :disabled="busy"/>清除已保存密钥</label>
+          <p v-if="changedKeyDestination" class="cl-warning cl-full" role="alert">地址已更改。请填写新密钥或明确清除旧密钥。</p>
+          <label class="cl-check cl-full"><input v-model="profileDraft.enabled" type="checkbox" :disabled="busy"/>启用此配置</label>
+          <label class="cl-check cl-full"><input v-model="profileDraft.allowMetadata" type="checkbox" :disabled="busy"/>允许将所选资产的匿名特征发送给该服务</label>
+          <p v-if="editingProfile && current?.id === editingProfile.id && (!profileDraft.enabled || !profileDraft.allowMetadata)" class="cl-warning cl-full">停用默认模型或撤回授权后，工作区将切回本地识别。</p>
+          <p v-if="error" class="message message-error cl-full" role="alert">{{ error }}</p>
+        </form>
+        <template #footer>
+          <button type="button" class="button button-secondary" :disabled="busy || loading" @click="closeProfile">取消</button>
+          <button v-if="profileConflict" class="button button-secondary" type="button" :disabled="busy || loading" @click="reloadProfile">重新读取并替换草稿</button>
+          <button form="cl-model-form" class="button button-primary" :disabled="busy || loading || changedKeyDestination || profileConflict">{{ busy ? '保存中…' : '保存模型配置' }}</button>
+        </template>
+      </ClassificationDialog>
     </template>
   </section>
 </template>
-
-<style scoped>
-.engine-settings { display: grid; gap: 16px; min-width: 0; }
-.engine-feedback { display: flex; gap: 16px; justify-content: space-between; }
-.engine-local { padding: 18px 20px; }
-.engine-local dl { display: grid; gap: 16px; margin: 0 0 14px; font-size: var(--type-meta); }
-.engine-local dl > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; }
-.engine-local dt { color: var(--secondary); }
-.engine-local dd { margin: 0; display: flex; flex-wrap: wrap; gap: 7px; line-height: 1.75; }
-.engine-local dd > span { padding: 3px 11px; background: color-mix(in srgb, var(--accent-soft) 78%, var(--surface-solid)); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); border-radius: 999px; font-size: var(--type-caption); font-weight: 560; }
-.engine-layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; align-items: start; }
-.engine-layout > * { min-width: 0; }
-.engine-form { padding: 20px; display: grid; gap: 16px; }
-.engine-settings label:not(.engine-checkbox) { display: grid; gap: 6px; min-width: 0; font-size: var(--type-meta); font-weight: 560; color: var(--secondary); }
-.engine-settings :is(input:not([type=checkbox]), select, textarea) { min-width: 0; width: 100%; }
-.engine-checkbox { display: flex; align-items: center; gap: 10px; font-size: var(--type-meta); line-height: 1.6; }
-.engine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.engine-profiles { padding: 14px 20px 20px; display: grid; gap: 12px; }
-.engine-profiles article { padding: 16px 18px; border: 1px solid var(--card-border); border-radius: 13px; background: color-mix(in srgb, var(--surface-subtle) 50%, var(--surface-solid)); box-shadow: var(--card-specular), var(--card-shadow); font-size: var(--type-meta); transition: transform 170ms var(--ease-apple), border-color 170ms var(--ease-apple), box-shadow 170ms var(--ease-apple); }
-.engine-profiles article:hover { transform: translateY(-2px); border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow-hover); }
-.engine-profiles article > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.engine-profiles strong { font-size: 14px; }
-.engine-profiles p { color: var(--secondary); margin: 5px 0; overflow-wrap: anywhere; max-width: 65ch; }
-.engine-profiles .engine-actions { margin-top: 12px; }
-.engine-encryption-note { padding: 12px 16px; margin: 0 20px; background: var(--state-warn-bg); border: 1px solid var(--state-warn-line); color: var(--state-warn); border-radius: 12px; font-size: var(--type-caption); line-height: 1.7; }
-.engine-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.engine-wide { grid-column: 1 / -1; }
-.engine-model-results { padding: 12px 14px; background: color-mix(in srgb, var(--surface-subtle) 52%, var(--surface-solid)); border: 1px solid var(--line); border-radius: 12px; font-size: var(--type-caption); overflow-wrap: anywhere; }
-.engine-model-list { margin: 0 20px 18px; }
-.engine-model-list summary { cursor: pointer; font-weight: 600; color: var(--accent); transition: color 150ms var(--ease-apple); }
-.engine-model-list summary:hover { color: var(--primary); }
-.engine-model-list[open] > summary { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.engine-model-results p { margin: 8px 0 0; color: var(--secondary); }
-.engine-assistance { padding: 20px; display: grid; gap: 18px; }
-.engine-asset-scope {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 13px 16px;
-  border: 1px solid var(--card-border);
-  border-radius: 13px;
-  background:
-    linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 26%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
-    color-mix(in srgb, var(--surface-subtle) 64%, var(--surface-solid));
-  box-shadow: var(--card-specular);
-  font-size: var(--type-caption);
-}
-.engine-asset-scope strong { font-size: 14px; overflow-wrap: anywhere; }
-.engine-asset-scope span { color: var(--secondary); }
-.engine-inference-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
-.engine-inference-grid > div > .field-hint { margin: 10px 0; line-height: 1.7; max-width: 65ch; }
-.engine-payload { padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface-subtle) 48%, var(--surface-solid)); font-size: var(--type-caption); min-width: 0; align-self: start; }
-.engine-payload summary { cursor: pointer; font-weight: 620; color: var(--accent); transition: color 150ms var(--ease-apple); }
-.engine-payload summary:hover { color: var(--primary); }
-.engine-payload[open] > summary { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.engine-payload pre { margin: 14px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 250px; overflow: auto; color: var(--ink); font-size: var(--type-caption); }
-.engine-suggestion-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
-.engine-suggestion-heading h3 { font-size: 14px; }
-.engine-suggestions { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
-.engine-suggestions li {
-  padding: 16px 18px;
-  border: 1px solid var(--card-border);
-  border-radius: 13px;
-  background:
-    linear-gradient(90deg, var(--violet), color-mix(in srgb, var(--accent) 42%, transparent)) top 0 left 16px / calc(100% - 32px) 2px no-repeat,
-    radial-gradient(ellipse 60% 100% at 0% 0%, color-mix(in srgb, var(--violet) 9%, transparent), transparent 70%),
-    var(--surface-solid);
-  box-shadow: var(--card-specular);
-  font-size: var(--type-meta);
-  transition: border-color 160ms var(--ease-apple), box-shadow 160ms var(--ease-apple);
-}
-.engine-suggestions li:hover { border-color: var(--spot-border); box-shadow: var(--card-specular), var(--card-shadow); }
-.engine-suggestions li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
-.engine-suggestions li > p { margin: 10px 0 0; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 65ch; }
-.engine-suggestion-meta { color: var(--secondary); font-size: var(--type-caption); }
-.engine-settings .field-hint { font-size: var(--type-caption); line-height: 1.7; max-width: 65ch; }
-.engine-settings button.table-link { border: 0; background: none; padding: 0; font: inherit; font-size: var(--type-meta); color: var(--accent); cursor: pointer; }
-.engine-settings .panel-heading p { font-size: var(--type-meta); }
-.engine-settings .message { margin: 0; }
-.engine-settings button:disabled { cursor: default; }
-
-@media (max-width: 1099px) {
-  .engine-layout { grid-template-columns: 280px minmax(0, 1fr); }
-}
-@media (max-width: 767px) {
-  .engine-layout, .engine-inference-grid, .engine-form-grid { grid-template-columns: minmax(0, 1fr); }
-  .engine-wide { grid-column: auto; }
-  .engine-local dl > div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .engine-feedback { flex-wrap: wrap; }
-  .engine-form, .engine-assistance { padding: 16px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .engine-profiles article:hover { transform: none; }
-}
-</style>

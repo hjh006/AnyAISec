@@ -11,11 +11,13 @@ export const aiWorkflowPaths = { security: 'ai-security/workflows', data: 'ai-da
 
 export const toolGroups = [
   { label: '工作区概况', items: [
+    { id: 'ai-defense', label: '防护中心', icon: 'shield', description: '跟踪 AI 与数据风险，接入采集来源，配置预警、临时隔离和文本脱敏。' },
     { id: 'overview', label: '工作区概览', icon: 'overview', description: '查看 AI 安全和 AI 数据安全的工作区概况。' },
   ] },
   { label: '数据与 AI 安全', items: [
     { id: 'security-platform', label: '数据风险与证据', icon: 'shield', description: '核对来源风险、业务关联和证据快照。' },
     { id: 'ai-security', label: 'AI 运行时安全', icon: 'shield', description: '配置知识检索授权、模型数据外发和 Agent 工具动作，查看策略评估与回归证据。' },
+    { id: 'tenant', label: '组织与节点', icon: 'workspace', description: '管理组织与工作区，核对配额、节点凭据和采集存储。' },
     { id: 'ai-gateway', label: 'AI 网关', icon: 'integrations', description: '管理网关接入、模型应用授权、预算限流、节点健康、企业身份与调用审计。' },
   ] },
   { label: 'AI 数据安全', items: [
@@ -105,6 +107,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   navGroup('workspace', '概览', 'overview', [
     productNavigation[0],
     nav('automation-center', '自动化中心', 'automation', '运行待办 AI 巡检 技术控制 市场复核 监听策略 接入准备 采集计划 证据 复评 制品核验'),
+    nav('ai-defense', '防护中心', 'shield', '预警 告警 响应 阻断 自动化处置 修复 证据值班 隔离'),
   ]),
   navGroup('security', 'AI 安全', 'shield', [
     productNavigation[1],
@@ -112,7 +115,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
       nav('ai-security/inventory', 'AI 资产目录', 'ai', 'AI 应用资产 运行覆盖 AI 模型资产 工具与 MCP 资产'), [
         nav('ai-security/inventory?section=agents', 'Agent 资产与授权', 'shield', '主体 权限 数据 模型 MCP 委托 执行回执', ['owner', 'operator', 'reviewer']),
       ]),
-    nav('ai-security/inventory?tab=endpoints', '端侧 AI 发现', 'search', '端侧影子 AI 发现 影子 AI 识别 Skills 自动发现 终端 客户端 进程 技能'),
+    nav('ai-security/inventory?tab=endpoints', '端侧 AI 发现', 'search', '端侧影子 AI 发现 影子 AI 识别 Skills 自动发现 终端 客户端 进程 技能 Agent 扩展 本地模型 默认模型配置'),
     nav('ai-security?section=applications', '运行时应用配置', 'integrations', '安全目录 应用授权'),
     nav('ai-security?tab=evidence', '运行回执', 'audit', '客户侧执行 请求证据核对'),
     nav('ai-security?tab=deploy', '安全执行点部署', 'integrations', '运行来源 接入 凭证'),
@@ -161,6 +164,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
     nav('ai-gateway?tab=results', '统一结果', 'reports', '客户侧上报 结果留存 扫描 规则校准 分类 统计'),
     nav('ai-gateway?tab=usage', '用量与预留', 'data-flows', '模型用量 令牌预留 上游回执 Token 限流'),
     nav('ai-gateway?tab=tasks', 'Agent 任务与委托', 'activities', '租约 授权 停止 子任务'),
+    nav('tenant', '组织与节点', 'workspace', '租户 工作区 配额 模型并发 凭据 轮换 吊销 采集存储', ['owner']),
     nav('ai-gateway?tab=identity', '企业身份', 'user', 'OIDC SCIM SSO 单点登录', ['owner']),
   ]),
   navGroup('operations', '安全运营', 'audit', [
@@ -184,6 +188,14 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
 
 // Shortcuts lead directly to a nested tab without adding another sidebar level.
 export const workspaceSearchShortcuts: NavigationEntry[] = [
+  ...[
+    nav('ai-defense?tab=collection', '采集接入', 'integrations', 'OTLP gRPC OpenTelemetry OpenInference LangChain Dify MCP 模型调用 观测 知识库抽检 Qdrant Weaviate Milvus Chroma OpenSearch Elasticsearch'),
+    nav('ai-defense?tab=quality', '采集质量', 'checks', '来源 采样覆盖 错误 重复 拒收 批次 采集健康'),
+    nav('ai-defense?tab=landscape', '应用归集', 'assets', 'AI 应用画像 多源归集 冲突 待确认 影子 AI MCP 工具 归属', ['owner','operator','reviewer']),
+    nav('ai-defense?tab=policy', '自动处置', 'automation', '预演 隔离 凭据 自动修复 脱敏'),
+    nav('ai-defense?tab=history', '响应记录', 'history', '处置记录 临时隔离 解除 回滚 自动修复 处置验证 生效凭证 恢复回执'),
+    nav('ai-defense?tab=alerts', '告警订阅', 'warning', 'SIEM CloudEvents 告警同步 通知 预警 企业微信 飞书 钉钉 Slack'),
+  ].map(item => ({ ...item, group: '防护中心' })),
   ...[
     nav('automation-center?tab=monitor', 'AI 巡检', 'shield', '自动检查 技术控制 缺口 巡检计划 AI巡检'),
     nav('automation-center?tab=markets', '市场复核', 'checks', '国家 地区 适用范围 市场覆盖'),
