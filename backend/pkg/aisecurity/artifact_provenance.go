@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"filippo.io/edwards25519"
+	"github.com/hjh006/scarlet-plume/backend/pkg/aiendpointdiscovery"
 )
 
 // ArtifactProvenancePolicy records workspace-selected publisher keys separately
@@ -60,9 +61,7 @@ type ArtifactProvenance struct {
 
 func artifactSkillID(id string) bool {
 	runtime, name, found := strings.Cut(id, ":")
-	return found && len(name) <= 64 && name != "" && slices.Contains([]string{"agents", "claude", "codex", "cursor", "gemini", "opencode"}, runtime) &&
-		!strings.HasPrefix(name, "-") && !strings.HasSuffix(name, "-") && !strings.Contains(name, "--") &&
-		!strings.ContainsFunc(name, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') })
+	return found && aiendpointdiscovery.ValidSkillRuntime(runtime) && aiendpointdiscovery.ValidLocalSkillName(name)
 }
 
 func validArtifactText(value string, limit int) bool {

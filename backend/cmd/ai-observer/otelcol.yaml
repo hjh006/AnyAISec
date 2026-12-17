@@ -1,0 +1,54 @@
+# OpenTelemetry Collector core 0.167.0 · 单机 AI 观测示例
+# 仅接收同机、已获授权的 AI 埋点。生产端请按业务独立部署。
+# SCARLET_AI_INGRESS_TOKEN 是采集器接收密钥，勿在此处写入来源密钥。
+receivers:
+  otlp/ai:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:14317
+      http:
+        endpoint: 127.0.0.1:14318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  batch/ai:
+    timeout: 1s
+    send_batch_size: 64
+    send_batch_max_size: 128
+
+exporters:
+  otlp_grpc/scarlet:
+    endpoint: 127.0.0.1:4317
+    tls:
+      insecure: true  # 仅限本机回环地址
+    compression: gzip
+    headers:
+      authorization: "Bearer ${env:SCARLET_AI_INGRESS_TOKEN}"
+    sending_queue:
+      queue_size: 64
+      num_consumers: 2
+  otlp_http/scarlet:
+    endpoint: http://127.0.0.1:4318
+    compression: gzip
+    headers:
+      Authorization: "Bearer ${env:SCARLET_AI_INGRESS_TOKEN}"
+    sending_queue:
+      queue_size: 64
+      num_consumers: 2
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces/ai:
+      receivers: [otlp/ai]
+      processors: [memory_limiter, batch/ai]
+      exporters: [otlp_grpc/scarlet]
+    logs/ai:
+      receivers: [otlp/ai]
+      processors: [memory_limiter, batch/ai]
+      exporters: [otlp_http/scarlet]

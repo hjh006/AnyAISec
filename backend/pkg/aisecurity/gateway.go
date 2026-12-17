@@ -189,6 +189,7 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		return
 	}
 	credentialHash := tokenHash(strings.TrimPrefix(auth, "Bearer "))
+	in = in.WithContext(withGatewayDefense(in.Context()))
 	identity, authErr := g.runtime.authenticate(in.Context(), credentialHash)
 	if authErr != nil {
 		gatewayError(w, 401, "authentication_required")

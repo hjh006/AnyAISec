@@ -92,3 +92,24 @@ func joinHanSpaces(value string) string {
 	}
 	return text.String()
 }
+
+// ContextRiskSample applies the existing bilingual context guard to one
+// already-authorized bounded text sample. Callers receive no raw detail.
+// It is an observation for triage, never an authorization decision.
+func ContextRiskSample(text string) bool {
+	if text == "" {
+		return false
+	}
+	if len(text) > 256 {
+		n := 0
+		for i := range text {
+			if n == 256 {
+				text = text[:i]
+				break
+			}
+			n++
+		}
+	}
+	var d Decision
+	return !inspectContext(&d, "block_v2", "sample", text)
+}

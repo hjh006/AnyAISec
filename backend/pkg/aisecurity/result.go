@@ -13,6 +13,7 @@ import (
 // event ID and timestamp is selected from a finite vocabulary. New audit fields
 // cannot implicitly become part of the reporting protocol.
 type Result struct {
+	TextRepair        string       `json:"textRepair,omitempty"`
 	AttemptID         string       `json:"attemptId,omitempty"`
 	RuntimeVersion    string       `json:"runtimeVersion,omitempty"`
 	InspectionVersion string       `json:"inspectionVersion,omitempty"`
@@ -53,7 +54,7 @@ var resultCodes = []string{
 	"destination_privacy_terms_denied", "destination_handling_missing_or_expired",
 	"model_region_denied", "tool_action_or_target_denied", "tool_argument_denied", "tool_approval_required_or_mismatched",
 	"input_configured_pattern_match", "output_configured_pattern_match", "source_input_configured_pattern_match", "tool_input_configured_pattern_match",
-	"context_instruction_input_denied", "context_instruction_document_denied", "media_input_inspection_required", "media_output_inspection_required",
+	"context_instruction_input_denied", "context_instruction_document_denied", "context_instruction_model_output_denied", "context_instruction_tool_output_denied", "tool_output_denied", "model_input_text_redaction_failed", "model_output_text_redaction_failed", "media_input_inspection_required", "media_output_inspection_required",
 	"catalog_invalid", "request_invalid_or_expired", "application_or_principal_unknown", "task_required", "model_scan_evidence_required",
 }
 var resultCategories = []string{"email", "phone", "national_id", "financial_account", "credential", "business", "confidential", "image", "audio", "other"}
@@ -75,6 +76,9 @@ func ValidResultCode(code string) bool { return slices.Contains(resultCodes, cod
 func (r Result) GatewayKind() bool { return slices.Contains(gatewayResultKinds, r.Kind) }
 
 func (r Result) Valid() bool {
+	if r.TextRepair != "" && (!slices.Contains([]string{"input", "output", "both"}, r.TextRepair) || r.Kind != "model" || r.Decision != "allow" || r.Stage != "completed" || !r.Execution.Attempted || r.Execution.Outcome != "succeeded") {
+		return false
+	}
 	if r.AttemptID != "" && !ValidResultID(r.AttemptID) || r.RuntimeVersion != "" && r.RuntimeVersion != RuntimeProtocolVersion || r.InspectionVersion != "" && r.InspectionVersion != InspectionVersion || r.MediaCount < 0 || r.MediaCount > 32 || (r.MediaCount == 0) != (r.MediaVersion == "") || r.MediaVersion != "" && r.MediaVersion != MediaInspectionVersion && r.MediaVersion != LegacyMediaInspectionVersion {
 		return false
 	}
@@ -145,6 +149,14 @@ func ProjectResult(a AuditRecord) (Result, error) {
 	if !r.GatewayKind() {
 		r.Kind = "unknown"
 	}
+	if r.Code == "output_policy_denied" && r.Decision == "deny" && r.Execution.Outcome == "blocked_output" {
+		for _, rule := range a.Decision.Rules {
+			if slices.Contains([]string{"output_category_denied", "model_output_category_denied", "output_configured_pattern_match", "context_instruction_model_output_denied", "context_instruction_tool_output_denied", "tool_output_denied"}, rule) {
+				r.Code = rule
+				break
+			}
+		}
+	}
 	if !ValidResultCode(r.Code) {
 		switch {
 		case r.Decision == "deny" || r.Decision == "approval_required":
@@ -153,6 +165,16 @@ func ProjectResult(a AuditRecord) (Result, error) {
 			r.Code = "execution_error"
 		default:
 			r.Code = "policy_evaluated"
+		}
+	}
+	if slices.Contains(a.Decision.Coverage, "defense_input_checked_v1") {
+		r.TextRepair = "input"
+	}
+	if slices.Contains(a.Decision.Coverage, "defense_output_checked_v1") {
+		if r.TextRepair == "input" {
+			r.TextRepair = "both"
+		} else {
+			r.TextRepair = "output"
 		}
 	}
 	r.Categories = ResultCategories(a.Decision.Categories)
@@ -206,7 +228,7 @@ func resultJSONShape(d *json.Decoder, parent string) error {
 		case "envelope":
 			fields = []string{"version", "result", "reservationId", "binding"}
 		case "result":
-			fields = []string{"attemptId", "runtimeVersion", "inspectionVersion", "mediaVersion", "mediaCount", "eventId", "observedAt", "stage", "kind", "decision", "code", "categories", "execution", "usage", "checkedCount", "matchedCount", "failedCount"}
+			fields = []string{"textRepair", "attemptId", "runtimeVersion", "inspectionVersion", "mediaVersion", "mediaCount", "eventId", "observedAt", "stage", "kind", "decision", "code", "categories", "execution", "usage", "checkedCount", "matchedCount", "failedCount"}
 		case "execution":
 			fields = []string{"attempted", "outcome", "httpStatus", "outputReleased"}
 		case "usage":

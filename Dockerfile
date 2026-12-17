@@ -31,6 +31,10 @@ RUN go build -trimpath -o /out/scarlet-result-projector ./cmd/result-projector \
     && go build -trimpath -o /out/scarlet-collector ./cmd/collector
 RUN go build -trimpath -o /out/scarlet-data-transfer-guard ./cmd/data-transfer-guard
 RUN go build -trimpath -o /out/scarlet-ai-security-agent ./cmd/ai-security-agent
+RUN go build -trimpath -o /out/scarlet-ai-observer ./cmd/ai-observer
+COPY docs/ai-defense.md /src/docs/ai-defense.md
+COPY LICENSE /src/LICENSE
+RUN sh cmd/ai-observer/package.sh /downloads
 RUN go build -trimpath -o /out/scarlet-ai-agent-inventory ./cmd/ai-agent-inventory
 RUN go build -trimpath -o /out/scarlet-ai-security-receipts ./cmd/ai-security-receipts
 RUN go build -trimpath -o /out/scarlet-ai-document-file-source ./cmd/ai-document-file-source
@@ -76,7 +80,8 @@ WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
 COPY --from=frontend /src/web/dist/ /app/web/
 COPY --from=backend /downloads/ /app/web/downloads/
-COPY docs/endpoint-channel-enforcement.md docs/windows-native-endpoint-observation.md docs/windows-enterprise-native-controls.md docs/windows-clipboard-session.md /app/web/downloads/
+COPY docs/endpoint-channel-enforcement.md docs/endpoint-ai-discovery.md docs/windows-native-endpoint-observation.md docs/windows-enterprise-native-controls.md docs/windows-clipboard-session.md /app/web/downloads/
+COPY endpoint/macos-discovery/README.md /app/web/downloads/macos-discovery-deployment.md
 RUN set -eu; \
     cd /app/web/downloads; \
     { \

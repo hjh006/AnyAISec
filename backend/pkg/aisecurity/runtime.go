@@ -505,6 +505,8 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		return
 	}
 	var body []byte
+	defenseRepair := r.Kind == "model" && defenseScope(in.Context()).repair > 0
+	var inputRepaired, outputRepaired bool
 	if r.Kind == "tool" && selectedTool.Protocol == "mcp_http" {
 		body = mcpRequestBody(r, selectedTool)
 	} else if r.Kind == "model" {
@@ -524,6 +526,13 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		if classes, external := h.options.externalTextClasses[target.URL]; payloadErr == nil && external && !externalTextAllowed(in.Context(), classes, body, model, r, d, h.options.Now()) {
 			h.finishError(w, in, r, d, "external_model_content_denied", 403, Execution{Outcome: "not_attempted"})
 			return
+		}
+		if defenseRepair && payloadErr == nil {
+			body, inputRepaired, payloadErr = repairModelInput(body, model)
+			if payloadErr != nil {
+				h.finishError(w, in, r, d, "model_input_text_redaction_failed", 422, Execution{Outcome: "not_attempted"})
+				return
+			}
 		}
 		if stream, _ := ModelRequestStream(r.Input); stream && model.ResponseFormat != "openai_chat" {
 			payloadErr = errors.New("streaming requires typed chat response")
@@ -550,7 +559,7 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		in = in.WithContext(context.WithValue(in.Context(), cacheTaskContextKey{}, taskBinding(in.Context(), r)))
 	}
 	scope := modelCacheScope(r, d)
-	cacheable := r.Kind == "model" && h.options.Cache != nil
+	cacheable := r.Kind == "model" && !defenseRepair && h.options.Cache != nil
 	if cacheable {
 		var selected Model
 		for _, model := range cfg.Models {
@@ -734,6 +743,9 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		if outputD.Outcome == "allow" {
 			var masked bool
 			raw, masked, normalizedErr = maskedModelOutput(raw, selected)
+			if defenseRepair && normalizedErr == nil {
+				raw, outputRepaired, normalizedErr = repairModelOutput(raw, selected)
+			}
 			if normalizedErr != nil || len(raw) > cfg.Policy.MaxOutputBytes {
 				h.finishError(w, in, r, outputD, "model_output_text_redaction_failed", 422, Execution{Attempted: true, Outcome: "blocked_output", HTTPStatus: resp.StatusCode})
 				return
@@ -772,6 +784,12 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 	x.Outcome = "succeeded"
 	if cacheable {
 		in = in.WithContext(context.WithValue(in.Context(), cacheEvidenceKey{}, cacheEvidence(scope, raw, false)))
+	}
+	if inputRepaired {
+		outputD.Coverage = append(outputD.Coverage, "defense_input_checked_v1")
+	}
+	if outputRepaired {
+		outputD.Coverage = append(outputD.Coverage, "defense_output_checked_v1")
 	}
 	if h.audit(in.Context(), r, outputD, "completed", x) != nil {
 		respond(w, 503, map[string]string{"code": "audit_unavailable_execution_unknown"})

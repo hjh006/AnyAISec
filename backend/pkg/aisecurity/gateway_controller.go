@@ -28,6 +28,7 @@ type GatewayControllerOptions struct {
 	LocalAudit func(AuditRecord) error
 	// ResultJournal is the base path of the process-exclusive replay journal.
 	ResultJournal string
+	NodeID        string // raw identity stays in this process; only the workspace HMAC is transmitted
 	URL           string
 	Token         string
 	PrivacyKey    []byte
@@ -53,6 +54,9 @@ type gatewayReservation struct {
 }
 
 func NewGatewayController(o GatewayControllerOptions) (*GatewayController, error) {
+	if o.NodeID != "" && !validID(o.NodeID) {
+		return nil, errors.New("invalid controller node identifier")
+	}
 	if !validTarget(o.URL, o.AllowLoopback) || len(o.Token) < 32 || len(o.Token) > 512 || strings.ContainsAny(o.Token, "\r\n") || !validID(o.WorkspaceSlug) || o.Catalog == nil {
 		return nil, errors.New("invalid fixed gateway controller")
 	}
@@ -89,8 +93,14 @@ func (c *GatewayController) request(ctx context.Context, operation string, raw [
 		return nil, errors.New("invalid gateway controller origin")
 	}
 	request.Header.Set("Authorization", "Bearer "+c.options.Token)
+	if c.options.NodeID != "" {
+		request.Header.Set("X-Scarlet-Node-Ref", c.privateRef("node", c.options.NodeID))
+	}
 	if operation == "results" {
 		request.Header.Set("X-Scarlet-Workspace", c.options.WorkspaceSlug)
+		if proof, _ := ctx.Value(gatewayDenialKey{}).(string); proof != "" {
+			request.Header.Set(GatewayDenialHeader, proof)
+		}
 	}
 	if nonce != "" {
 		request.Header.Set(receipt.GatewayNonceHeader, nonce)
@@ -207,6 +217,7 @@ func (c *GatewayController) confirmAttempt(ctx context.Context, operation, ref s
 }
 
 type gatewayResolved struct {
+	RepairRevision int64               `json:"repairRevision,omitempty"`
 	RequireTask    bool                `json:"requireTask,omitempty"`
 	CredentialID   int64               `json:"credentialId"`
 	ConfigRevision int64               `json:"configRevision"`
@@ -259,6 +270,9 @@ func (c *GatewayController) Authenticate(ctx context.Context, hash string) (Iden
 	if exists && reservation.Revision != resolved.ConfigRevision {
 		return Identity{}, errors.New("gateway governance scope changed")
 	}
+	if err := bindGatewayDefense(ctx, resolved); err != nil {
+		return Identity{}, err
+	}
 	return resolved.Identity, nil
 }
 
@@ -289,7 +303,7 @@ func (c *GatewayController) DiscoverModels(ctx context.Context, identity Identit
 }
 
 func (c *GatewayController) Heartbeat(ctx context.Context, nodeID, status string, failures int) error {
-	if !validID(nodeID) || status != "healthy" && status != "degraded" || failures < 0 || failures > 1000000 {
+	if c.options.NodeID != "" && nodeID != c.options.NodeID || !validID(nodeID) || status != "healthy" && status != "degraded" || failures < 0 || failures > 1000000 {
 		return errors.New("invalid gateway heartbeat")
 	}
 	ref := c.privateRef("node", nodeID)
@@ -400,9 +414,10 @@ func (c *GatewayController) BeforeExecute(ctx context.Context, fact GatewayAutho
 	fact.TaskContext = c.privateTaskBinding(fact.TaskContext, fact.ApprovalID)
 	fact.MediaDigests = c.privatePins("media", fact.MediaDigests)
 	input := struct {
-		WorkspaceSlug string `json:"workspaceSlug"`
+		WorkspaceSlug  string `json:"workspaceSlug"`
+		RepairRevision int64  `json:"repairRevision,omitempty"`
 		GatewayAuthorization
-	}{c.options.WorkspaceSlug, fact}
+	}{c.options.WorkspaceSlug, defenseScope(ctx).repair, fact}
 	if c.post(ctx, "authorize", input, &grant) != nil {
 		return errors.New("gateway authorization unavailable")
 	}
@@ -502,6 +517,9 @@ func (c *GatewayController) reportAudit(ctx context.Context, a AuditRecord, rese
 			return err
 		}
 		return c.deliverPendingResult(ctx, callID, report)
+	}
+	if !ok {
+		ctx = withGatewayDenial(ctx, c.options.WorkspaceSlug, a, result)
 	}
 	if err := c.postConfirmed(ctx, "results", result.EventID, report); err != nil {
 		return err

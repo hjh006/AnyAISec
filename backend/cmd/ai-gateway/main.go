@@ -262,7 +262,7 @@ func run() error {
 				return errors.New("invalid workspace privacy key")
 			}
 		}
-		controller, err = aisecurity.NewGatewayController(aisecurity.GatewayControllerOptions{LocalAudit: appendAudit, ResultJournal: *journalPath, PrivacyKey: privacyKey, URL: *controlURL, Token: strings.TrimSpace(string(raw)), WorkspaceSlug: *workspace, Profiles: profiles, Catalog: catalog, AllowLoopback: *local})
+		controller, err = aisecurity.NewGatewayController(aisecurity.GatewayControllerOptions{NodeID: *nodeID, LocalAudit: appendAudit, ResultJournal: *journalPath, PrivacyKey: privacyKey, URL: *controlURL, Token: strings.TrimSpace(string(raw)), WorkspaceSlug: *workspace, Profiles: profiles, Catalog: catalog, AllowLoopback: *local})
 		if err != nil {
 			return err
 		}

@@ -24,6 +24,10 @@
 !backend/cmd/control-agent/**
 !backend/cmd/event-bridge/
 !backend/cmd/event-bridge/**
+!backend/cmd/result-projector/
+!backend/cmd/result-projector/**
+!backend/cmd/collector/
+!backend/cmd/collector/**
 !backend/cmd/data-transfer-guard/
 !backend/cmd/data-transfer-guard/**
 !backend/cmd/endpoint-agent/
@@ -32,6 +36,10 @@
 !backend/cmd/endpoint-package/**
 !backend/cmd/ai-security-agent/
 !backend/cmd/ai-security-agent/**
+!backend/cmd/ai-observer/
+!backend/cmd/ai-observer/**
+!backend/cmd/ai-agent-inventory/
+!backend/cmd/ai-agent-inventory/**
 !backend/cmd/ai-security-receipts/
 !backend/cmd/ai-security-receipts/**
 !backend/cmd/ai-document-file-source/
@@ -68,6 +76,9 @@ governance/static/downloads/scarlet-macos-discovery.pkg
 !extension/browser-field-labeler/**
 !docs/
 !docs/endpoint-channel-enforcement.md
+!docs/endpoint-ai-discovery.md
+!endpoint/macos-discovery/
+!endpoint/macos-discovery/README.md
 !docs/windows-native-endpoint-observation.md
 !docs/windows-enterprise-native-controls.md
 !endpoint/
@@ -100,6 +111,7 @@ governance/static/downloads/scarlet-macos-discovery.pkg
 !endpoint/windows-enterprise/clipboard-functional-checklist.csv
 !docs/windows-clipboard-session.md
 !docs/host-protection.md
+!docs/ai-defense.md
 **/.DS_Store
 **/.env
 **/.env.*
