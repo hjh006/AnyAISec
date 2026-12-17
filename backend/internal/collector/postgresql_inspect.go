@@ -155,17 +155,11 @@ func InspectManagedPostgreSQL(ctx context.Context, dsn string, schemas []string,
 func inspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowInsecureLoopback, dockerSample, includeComments bool) ([]PostgreSQLTable, error) {
 	tables := make([]PostgreSQLTable, 0)
 	err := withPostgreSQLCatalog(ctx, dsn, schemas, allowInsecureLoopback, dockerSample, func(ctx context.Context, tx pgx.Tx, schemas []string) error {
-		ids, positions, err := postgresInspectTables(ctx, tx, schemas, &tables, includeComments)
-		if err != nil || len(ids) == 0 {
+		var err error
+		tables, _, err = postgresInspectionSnapshot(ctx, tx, schemas, includeComments)
+		if err != nil {
 			return err
 		}
-		if err := postgresInspectColumns(ctx, tx, ids, positions, tables, includeComments); err != nil {
-			return err
-		}
-		if err := postgresInspectGrants(ctx, tx, ids, positions, tables); err != nil {
-			return err
-		}
-		postgresInspectProfiles(ctx, tx, ids, positions, tables)
 		transport := observePostgreSQLTransport(tx)
 		for i := range tables {
 			tables[i].Transport = transport
@@ -176,6 +170,24 @@ func inspectPostgreSQL(ctx context.Context, dsn string, schemas []string, allowI
 		return nil, err
 	}
 	return tables, nil
+}
+
+// Keep catalog inspection, server-side aggregates and optional local
+// discovery sampling on the same repeatable-read snapshot.
+func postgresInspectionSnapshot(ctx context.Context, tx pgx.Tx, schemas []string, includeComments bool) ([]PostgreSQLTable, []uint32, error) {
+	tables := []PostgreSQLTable{}
+	ids, positions, err := postgresInspectTables(ctx, tx, schemas, &tables, includeComments)
+	if err != nil || len(ids) == 0 {
+		return tables, ids, err
+	}
+	if err = postgresInspectColumns(ctx, tx, ids, positions, tables, includeComments); err != nil {
+		return nil, nil, err
+	}
+	if err = postgresInspectGrants(ctx, tx, ids, positions, tables); err != nil {
+		return nil, nil, err
+	}
+	postgresInspectProfiles(ctx, tx, ids, positions, tables)
+	return tables, ids, nil
 }
 
 func postgresInspectTables(ctx context.Context, tx pgx.Tx, schemas []string, tables *[]PostgreSQLTable, includeComments bool) ([]uint32, map[uint32]int, error) {

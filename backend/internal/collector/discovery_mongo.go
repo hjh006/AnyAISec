@@ -246,8 +246,8 @@ func mongoDiscoveryFields(prefix string, m bson.M, fields map[string]*DiscoveryF
 			typ = "array"
 		case string:
 			typ = "string"
-			if len(v) <= 256 {
-				values[path] = append(values[path], v)
+			if len(values[path]) < 200 {
+				values[path] = append(values[path], boundedValue(v))
 			}
 		case int32, int64, float64:
 			typ = "number"

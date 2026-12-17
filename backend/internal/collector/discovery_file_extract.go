@@ -82,7 +82,13 @@ func extractFileUnits(ctx context.Context, raw []byte, ext string, o FileScanOpt
 				if len(units) >= 200 {
 					return units, []string{"unit_count_limit"}
 				}
-				units = append(units, fileUnit{name: "column_" + strconv.Itoa(column+1), kind: "row", index: row, value: value})
+				u := fileUnit{name: "column_" + strconv.Itoa(column+1), kind: "row", index: row, value: value}
+				// Treat only short known labels as headings. Never throw away
+				// an arbitrary first data row or expose the actual heading.
+				if row == 1 && len(value) <= 96 && len(metadataIndexes(value)) > 0 && !strings.ContainsAny(normalizeSample(value), "@0123456789:=") {
+					u.label = value
+				}
+				units = append(units, u)
 			}
 		}
 		if truncated {
@@ -100,8 +106,9 @@ func extractFileUnits(ctx context.Context, raw []byte, ext string, o FileScanOpt
 		dec.UseNumber()
 		units := []fileUnit{}
 		warnings := []string{}
-		var walk func(any, int)
-		walk = func(v any, depth int) {
+		aliases := map[string]string{}
+		var walk func(any, int, string, string)
+		walk = func(v any, depth int, path, label string) {
 			if depth > 8 {
 				warnings = append(warnings, "unit_count_limit")
 				return
@@ -109,6 +116,13 @@ func extractFileUnits(ctx context.Context, raw []byte, ext string, o FileScanOpt
 			if len(units) >= 200 {
 				warnings = append(warnings, "unit_count_limit")
 				return
+			}
+			alias := "text"
+			if label != "" {
+				if _, ok := aliases[path]; !ok {
+					aliases[path] = "field_" + strconv.Itoa(len(aliases)+1)
+				}
+				alias = aliases[path]
 			}
 			switch x := v.(type) {
 			case map[string]any:
@@ -118,16 +132,16 @@ func extractFileUnits(ctx context.Context, raw []byte, ext string, o FileScanOpt
 				}
 				slices.Sort(keys)
 				for _, key := range keys {
-					walk(x[key], depth+1)
+					walk(x[key], depth+1, path+"/"+strconv.Itoa(len(key))+":"+key, key)
 				}
 			case []any:
 				for _, item := range x {
-					walk(item, depth+1)
+					walk(item, depth+1, path, label)
 				}
 			case string:
-				units = append(units, fileUnit{name: "text", kind: "value", index: len(units) + 1, value: x})
+				units = append(units, fileUnit{name: alias, label: label, kind: "value", index: len(units) + 1, value: x})
 			case json.Number:
-				units = append(units, fileUnit{name: "text", kind: "value", index: len(units) + 1, value: string(x)})
+				units = append(units, fileUnit{name: alias, label: label, kind: "value", index: len(units) + 1, value: string(x)})
 			}
 		}
 		for {
@@ -139,7 +153,7 @@ func extractFileUnits(ctx context.Context, raw []byte, ext string, o FileScanOpt
 			if e != nil {
 				return units, []string{"invalid_document"}
 			}
-			walk(v, 0)
+			walk(v, 0, "", "")
 			if ext == ".json" {
 				var extra any
 				if dec.Decode(&extra) != io.EOF {

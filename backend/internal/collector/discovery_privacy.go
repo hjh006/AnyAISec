@@ -151,7 +151,14 @@ func ProjectDiscovery(c DiscoveryConfig, src DiscoveryResult, key []byte) (Disco
 			}
 			out := blankDiscoveryTable(c.Database, schema, name)
 			out.CatalogRef = tableRef
-			out.ScannedRows = t.ScannedRows
+			rules := c.Rules
+			if len(rules) == 0 {
+				rules = BuiltinDiscoveryRules()
+			}
+			out.Context = objectSignals(rules, t.Name, t.Comment)
+			if c.Provider != "openmetadata" {
+				out.ScannedRows = t.ScannedRows
+			}
 			if slices.Contains([]string{"observed", "current_account_visible_grants"}, t.PermissionsStatus) {
 				out.PermissionsStatus = t.PermissionsStatus
 				out.PermissionCount = len(t.Permissions)
@@ -162,11 +169,16 @@ func ProjectDiscovery(c DiscoveryConfig, src DiscoveryResult, key []byte) (Disco
 				out.Warnings = ProjectTableWarnings(t.Warnings)
 			}
 			for _, f := range t.Fields {
+				if c.Provider == "openmetadata" {
+					// A metadata catalog cannot attest to sampled source values.
+					f.Sampled = nil
+					f.Hits = slices.DeleteFunc(slices.Clone(f.Hits), func(h DiscoveryHit) bool { return h.Method != "metadata" })
+				}
 				cat := f.Sensitivity
 				if !slices.Contains(discoveryCategories, cat) {
 					cat = MetadataSensitivity(f.Name, f.Type)
 				}
-				out.Fields = append(out.Fields, DiscoveryField{Name: CatalogAlias(key, "field", c.Provider, c.Database, t.Schema, t.Name, f.Name), Type: "observed", Nullable: f.Nullable, Sensitivity: cat, Hits: f.Hits})
+				out.Fields = append(out.Fields, DiscoveryField{Name: CatalogAlias(key, "field", c.Provider, c.Database, t.Schema, t.Name, f.Name), Type: "observed", Nullable: f.Nullable, Sensitivity: cat, Hits: f.Hits, Sampled: f.Sampled})
 			}
 			dst.Tables = append(dst.Tables, out)
 		}
@@ -217,6 +229,9 @@ func ValidateProjectedDiscovery(c DiscoveryConfig, r DiscoveryResult) error {
 		allowed[rule.Key] = rule
 	}
 	for _, t := range r.Tables {
+		if c.Provider == "openmetadata" && t.ScannedRows != 0 {
+			return bad
+		}
 		if t.Schema != "" && t.Schema != c.Database && !slices.Contains(c.Scopes, t.Schema) && !ValidCatalogAlias("schema", t.Schema) {
 			return bad
 		}
@@ -229,11 +244,31 @@ func ValidateProjectedDiscovery(c DiscoveryConfig, r DiscoveryResult) error {
 		if t.Comment != "" || !slices.Contains([]string{"unknown", "observed", "current_account_visible_grants"}, t.PermissionsStatus) || t.PermissionCount < 0 || t.PermissionCount > 500 || t.PermissionCount > 0 && t.PermissionsStatus == "unknown" || len(t.Permissions)+len(t.Constraints)+len(t.Lineage) > 0 || !slices.Equal(t.Warnings, ProjectTableWarnings(t.Warnings)) {
 			return bad
 		}
+		seenContext := map[string]bool{}
+		for _, h := range t.Context {
+			ref, ok := allowed[h.RuleKey]
+			if _, valid := MatchBuiltinHit(h); !valid || !ok || ref.Version != h.RuleVersion || ref.Category != h.Category || seenContext[h.RuleKey] || !strings.HasPrefix(h.Basis, "table_") {
+				return bad
+			}
+			seenContext[h.RuleKey] = true
+		}
 		for _, f := range t.Fields {
+			if f.Sampled != nil && (*f.Sampled < 0 || *f.Sampled > t.ScannedRows || c.Provider == "openmetadata") {
+				return bad
+			}
+			seen := make(map[string]bool, len(f.Hits))
 			for _, hit := range f.Hits {
 				ref, ok := allowed[hit.RuleKey]
-				if !ok || ref.Version != hit.RuleVersion || hit.Category != ref.Category {
+				if !ok || ref.Version != hit.RuleVersion || hit.Category != ref.Category || seen[hit.RuleKey] || !ValidHitBasis(hit) ||
+					hit.Method == "metadata" && hit.Basis != "" && !slices.Contains([]string{"name", "comment", "name_comment"}, hit.Basis) ||
+					hit.Method == "bounded_customer_sample" && f.Sampled != nil && hit.ScannedCount > *f.Sampled {
 					return bad
+				}
+				seen[hit.RuleKey] = true
+				if strings.HasPrefix(hit.RuleKey, "builtin.") {
+					if _, valid := MatchBuiltinHit(hit); !valid || ref.Target == "content" && (c.Provider == "openmetadata" || hit.MatchCount > t.ScannedRows) {
+						return bad
+					}
 				}
 			}
 			if !ValidCatalogAlias("field", f.Name) || f.Type != "observed" || f.Comment != "" || !slices.Contains(discoveryCategories, f.Sensitivity) {

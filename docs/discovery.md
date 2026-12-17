@@ -28,12 +28,12 @@
 
 | 接入方式 | 深元数据 | 内容识别 | 权限 | 血缘 | 验证证据 |
 | --- | --- | --- | --- | --- | --- |
-| PostgreSQL 原生 | schema、表、字段、类型、注释、约束、可见ACL、RLS范围 | 现有源内格式聚合；客户侧自定义RE2/词典受限样本 | 现有可见授权，受账号范围限制 | 未采集，unknown | PostgreSQL18、SCRAM只读角色，真实样本验证 |
-| MySQL / MariaDB 原生 | 数据库、表、字段、类型、注释、可空性、约束 | 客户侧关键词/RE2/精确词典，样本不出客户环境 | 当前账号SHOW GRANTS；不等于全体主体有效权限。MariaDB认证条款从授权字符串移除 | 未采集，unknown | MySQL8.4与MariaDB11.8真实Docker验证；使用同一标准驱动与独立样本入口 |
+| PostgreSQL 原生 | schema、表、字段、类型、注释、约束、可见ACL、RLS范围 | 只读快照内的源内格式聚合和客户侧抽样、片段与分布检查 | 现有可见授权，受账号范围限制 | 未采集，unknown | PostgreSQL18、SCRAM只读角色，真实样本验证 |
+| MySQL / MariaDB 原生 | 数据库、表、字段、类型、注释、可空性、约束 | 原值、片段、分布及客户自定义规则，样本不出客户环境 | 当前账号SHOW GRANTS；不等于全体主体有效权限。MariaDB认证条款从授权字符串移除 | 未采集，unknown | MySQL8.4与MariaDB11.8真实Docker验证；使用同一标准驱动与独立样本入口 |
 | TiDB 原生 | 数据库、表、字段、类型、注释、约束，可按表名限定 | 同一客户侧聚合规则，样本留在客户环境 | 当前账号可见授权，应使用仅有 `SELECT` 权限的独立账号 | 未采集，unknown | TiDB 8.5.7 隔离真实实例验证 TLS、表范围及汇总；普通 MySQL 目标拒绝作为 TiDB 采集 |
-| MongoDB 原生 | 集合、JSON Schema validator声明字段及说明、受限文档字段路径、类型 | 客户侧受限文档，嵌套对象路径；数组元素不推断 | 未采集源ACL，unknown | 未采集，unknown | MongoDB 8.0 真实合成库，覆盖只读角色、嵌套对象、词典命中及 TLS 副本集种子连接 |
+| MongoDB 原生 | 集合、JSON Schema validator声明字段及说明、受限文档字段路径、类型 | 客户侧抽取受限文档，检查嵌套路径值及分布，跳过数组元素 | 未采集源ACL，unknown | 未采集，unknown | MongoDB 8.0 真实合成库，覆盖只读角色、嵌套对象、词典命中及 TLS 副本集种子连接 |
 | OpenMetadata 深目录 | service/database/schema/table/column、嵌套字段、注释、标签、约束 | 不读取源数据值，标签与元数据规则仅为候选 | 源数据库ACL unknown；OpenMetadata owners不当作源ACL | `/v1/lineage/table/{id}` 一跳边，权限拒绝记unknown | 真实OpenMetadata2.0.7与官方PostgreSQL采集工作流已联调；新增源表/视图自动同步、真实401使旧批次失效、目录证据及报告通过；其他源系统仍须分别验收 |
-| 本地文件 `local_files` | 匿名文件资产、格式、大小、修改时间、识别计数 | TXT/CSV/JSON/JSONL、DOCX主文档与PPTX文字；显式本地Poppler PDF文本层、Tesseract图片OCR | 不推定文件有效ACL，unknown | 不推定业务血缘，unknown | 真实本地提取、隔离PostgreSQL资产/候选/指纹查询；原名、路径及正文不上送，格式和预算边界见[文件与指纹说明](file-content-and-value-evidence.md) |
+| 本地文件 `local_files` | 匿名文件资产、格式、大小、修改时间、识别计数 | TXT/CSV/JSON/JSONL、XLSX 静态值、DOCX 主文档与 PPTX 文字；显式本地Poppler PDF文本层、Tesseract图片OCR | 不推定文件有效ACL，unknown | 不推定业务血缘，unknown | 真实本地提取、隔离PostgreSQL资产/候选/指纹查询；原名、路径及正文不上送，格式和预算边界见[文件与指纹说明](file-content-and-value-evidence.md) |
 
 客户已有 OpenMetadata 时，可通过同一深元数据适配链路接入 SQL Server、Oracle、DB2、Hive、ClickHouse、Snowflake、BigQuery 等来源。来源配置允许填写 OpenMetadata 实际使用的数据库服务类型，例如 `SQLite`、`DynamoDB`、`Cassandra`、`Couchbase`、`Doris` 或 `StarRocks`。平台严格绑定 service/database/schema，并核对每张返回表的 `serviceType`，缺失或矛盾时拒绝该批次。该方式的覆盖取决于客户使用的 OpenMetadata 版本和实际采集结果。源数据库权限及内容值保持未知，必须分别验收。服务类型见 [OpenMetadata databaseService schema](https://github.com/open-metadata/OpenMetadata/blob/main/openmetadata-spec/src/main/resources/json/schema/entity/services/databaseService.json)。
 
@@ -41,7 +41,17 @@
 
 TiDB 来源在「接入方式」选 MySQL，在「数据库产品」选 TiDB。客户侧需更新采集器，沿用 `SCARLET_DISCOVERY_DSN`，填写指定库的 MySQL 协议 DSN 和可验证 TLS 配置。授权范围填写表名；留空时按账号可见范围采集。采集器在同一连接核验 `TIDB_VERSION()`，发出的采集语句限于读取。只读权限由源端账号授权落实。 [TiDB 只读事务兼容说明](https://docs.pingcap.com/tidb/stable/sql-statement-start-transaction/)
 
-每轮最多100表、10,000字段；单表最多1,000字段。原生内容采样最多前10表、每表200行，MySQL及PostgreSQL自定义采样最多前16字段，每个值最多256字节。MongoDB字段推断最多8层，不穷举数组结构。前缀样本不是随机抽样、全库扫描或人数统计。读取失败、预算、格式和权限限制保留在coverage/warnings。原生连接均为只读操作；MySQL/MariaDB使用只读一致性事务。
+## 抽样与交叉验证
+
+每轮最多 100 张表、合计 10,000 个字段，单表最多 1,000 个字段。客户节点先分析表名、表注释、字段名和字段注释，再结合授权范围内实际读取的值。平台只收到有限的信号来源代码、策略引用、命中与检查计数和覆盖情况，无法从页面查看原始片段。
+
+- PostgreSQL、MySQL、MariaDB 和 TiDB 的扩展原值检查覆盖前 10 张表，每表最多 200 行、16 个可读取字段。宽表会沿列序分散选择已知和未知字段，最多为无名称线索的列预留 4 个位置。每个值取前 256 个字符匹配，额外的第 257 个字符只用于判断截断边界。自定义内容规则沿用 256 字节的完整值限制。MySQL 和 MariaDB 采用只读事务。
+- PostgreSQL 还会在同一只读快照中执行源内基础格式统计。对同一列的同一策略只保留一组计数，取命中条数较多的结果。命中条数相同时优先显示客户侧抽样，能区分完整值和片段，并剔除空串及纯空白。仅有源内聚合或其命中更多时保留源内口径，分母为非 NULL 数，含空串。
+- MongoDB 对前 10 个集合各读取最多 200 个文档，使用声明和实际观测的标量路径，最多 8 层，不展开数组。OpenMetadata 只使用目录元数据。
+- 本地目录每批最多 100 个文件，每个文件最多检查 200 个内容单元。CSV 表头、JSON 键和文件名仅在本地参与匹配。详见[文件内容识别](file-content-and-value-evidence.md)。
+- 格式检查包括完整值及正文中的片段，相同规则在一条记录内重复命中只计一次。内置策略可归一化全角字母、数字和常见标点，自定义词典和正则保留原值。24 项正文键值策略可从备注、日志和 JSON 字符串中同时检查明确的标签和值。例如 `诊断结果: 肺炎` 是一条正文线索，不能代替独立的字段注释或整列分布。分布证据要求同列至少 3 个不同值命中且占比至少 60%。能相互印证的元数据与内容必须来自同一字段。文件名和表名不能作为具体字段的语义证明。
+
+采样属于有限的前缀检查，结果不能推断未读取行、未覆盖表或人员数量。一次未命中不会降低现有等级。抽样限制和读取失败见 `coverage`、`warnings`。未采样、零个非空样本、已采样但未命中应分别理解。
 
 ### MongoDB 托管实例与客户侧副本集
 
@@ -58,7 +68,7 @@ mongodb+srv://reader:<密码>@cluster.example.net/inventory?retryWrites=true&w=m
 
 owner/operator 可向 `POST /api/v1/workspaces/{slug}/discovery/rules/references` 登记规则的 key、version、kind、target、category 和 status。自定义规则实际匹配内容通过客户侧 `SCARLET_DISCOVERY_RULES` 注入，例如 `{"customer.project@1":{"dictionary":["synthetic-example"]}}`。关键词和 RE2 正则使用 `expression`。也可用 `SCARLET_DISCOVERY_RULES_FILE` 指向客户侧机密管理器提供的 JSON 只读挂载文件，宜使用内存卷。只选环境变量或文件一种，文件需要绝对路径，最大 1 MiB。节点在每次任务开始时重读，建议原子替换，并用新版本号发布有语义变化的规则。拒绝重复键、未知参数和内置规则覆盖。若客户节点缺少当前版本，采集任务报告失败，修复后会按退避计划重试。草稿不会下发；发布替换同标识的上一发布版本，旧版本与规则命中证据保留。每项命中保存规则标识、版本、方法、匹配数、扫描数、库表字段范围、来源批次与覆盖，结果协议无原值字段。负向结果只表示本次样本未匹配。
 
-内置邮箱、手机号、身份证校验位、银行卡Luhn格式，以及个人信息字段名候选；原生采集共享格式校验，PostgreSQL保留既有源内聚合。已验证的原生数据库内置格式统计进入现有分类标准引擎，采用工作区默认或资产已选标准，保留缺失条件。自动判定只升级可确定的个人信息属性与业务等级；人工确认不被自动覆盖，负向采样不会降级，重要/核心等法定类别仍需独立取证。任意客户自定义类别和文件命中首先作为候选证据，不借用未满足条件的法规条款作结论。
+本版内置 350 项策略，包含元数据、格式和分布三类。`-check-ready` 可核对节点与平台所使用的规则引用。扩展策略集需要配套版本的采集器，升级后请重新执行发现任务。按工作区默认或资产已选标准处理，自动判定只上调有依据的数据属性与内部级别，不覆盖人工结论。重要、核心等法定类别需独立取证。自定义规则作为候选。详见[自动识别和分级](classification-workbench.md#自动识别和分级)。
 
 ## 目录、修订与CMDB
 
@@ -75,6 +85,10 @@ owner/operator 可向 `POST /api/v1/workspaces/{slug}/discovery/rules/references
 `CurrentCatalogFlowTargets`/事务内 `readCatalogFlowTargets` 只返回同工作区、启用来源、当前配置修订、最新collect成功批次且仍在新鲜度窗口内的真实表。窗口为计划周期3倍且至少60分钟。测试成功批次不替换目录；连接测试失败或失败collect、漏表、来源修订、暂停或超时过期会失去精确匹配。helper在调用方的repeatable-read事务中读取，报告与图可以保持同一数据库快照。
 
 ## 本地合成样本
+
+可在项目根目录执行 `docker/discovery-sample/verify-recognition.sh`，也可追加来源名，仅验证指定的一个或多个来源，例如 `docker/discovery-sample/verify-recognition.sh postgresql mongodb`。该脚本使用 Bash、OpenSSL、Go 和 Docker，本机需已有对应镜像 `postgres:18.6-alpine`、`mysql:8.4`、`mariadb:11.8`、`pingcap/tidb:v8.5.7`、`mongo:8.0`。TiDB 测试也会使用 MySQL 镜像内的客户端。
+
+脚本按顺序为每种来源建立临时容器、随机本机端口、只读采集账号和 5 条合成记录，结束后移除本次创建的容器。两列诊疗数据相同，均命中 3/4，仅 SQL 注释或 MongoDB 键名能为对应列提供印证。测试同时检查空白值、NULL、完整与掩码邮箱、重复手机号、截断边界、正文中的日期和投影后的数据最小化。它独立于下述两行样例库，运行时无需现存业务连接。
 
 MySQL、MariaDB 和 MongoDB 都使用独立项目中的合成数据。下列叠加配置移除原样例文件中的三个回环端口，只在 Docker 网络中提供服务。保留原有具名卷，使用客户自己保管的本地样例配置文件。
 

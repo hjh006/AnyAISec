@@ -52,6 +52,7 @@ type FileLocation struct {
 	MatchCount  int    `json:"matchCount"`
 }
 type FileEvidence struct {
+	Context       []DiscoveryHit              `json:"context,omitempty"`
 	Scope         string                      `json:"scope"`
 	Fingerprints  []valuefingerprint.Evidence `json:"fingerprints,omitempty"`
 	Ref           string                      `json:"ref"`
@@ -65,6 +66,7 @@ type FileEvidence struct {
 	Coverage      FileCoverage                `json:"coverage"`
 }
 type fileUnit struct {
+	label             string // transient JSON key or CSV header, never projected
 	name, kind, value string
 	locator           string
 	index             int
@@ -131,6 +133,20 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 	}
 	c.Rules = rules
 	detectors := fileDetectorDigest(options, c)
+	// File units use opaque locators. Preserve the full detector snapshot
+	// for attestation without running field-name policies on each text unit.
+	var profileRules, fieldRules []DiscoveryRule
+	fileRules := make([]DiscoveryRule, 0, len(rules))
+	for _, r := range rules {
+		switch {
+		case strings.HasPrefix(r.Key, "builtin.field."):
+			fieldRules = append(fieldRules, r)
+		case strings.HasPrefix(r.Key, "builtin.profile."):
+			profileRules = append(profileRules, r)
+		default:
+			fileRules = append(fileRules, r)
+		}
+	}
 	if options.Offset > 0 {
 		result.Coverage.Warnings = append(result.Coverage.Warnings, "file_batch_resumed")
 	}
@@ -211,6 +227,11 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 						file.Coverage.Warnings = append(file.Coverage.Warnings, "file_read_error")
 					} else {
 
+						base := path.Base(name)
+						file.Context = objectSignals(fieldRules, strings.TrimSuffix(base, path.Ext(base)), "")
+						for i := range file.Context {
+							file.Context[i].Basis = "file_name"
+						}
 						file.ContentDigest = keyedDigest("file-content-v1", raw)
 						key, reused := options.Cache.reuse(detectors, &file)
 						if reused {
@@ -226,7 +247,7 @@ func DiscoverLocalFiles(ctx context.Context, c DiscoveryConfig, rootPath string,
 						if len(units) == 0 {
 							file.Coverage.Status = "unknown"
 						}
-						scanFileUnits(&file, units, rules, options)
+						scanFileUnits(&file, units, fileRules, fieldRules, profileRules, options)
 						options.Cache.remember(key, file)
 					}
 				}
@@ -274,15 +295,21 @@ func fileRuleMatches(rule DiscoveryRule, value string) bool {
 	if discoveryMatch(rule, value) {
 		return true
 	}
-	if strings.HasPrefix(rule.Key, "builtin.") && rule.Target == "content" && rule.Kind == "regexp" {
+	return embeddedValueMatches(rule, value, len(value))
+}
+func embeddedValueMatches(rule DiscoveryRule, value string, end int) bool {
+	if strings.HasPrefix(rule.Key, "builtin.") && !strings.HasPrefix(rule.Key, "builtin.profile.") && rule.Target == "content" && rule.Kind == "regexp" {
 		re := rule.substring
 		if re == nil {
-			re, _ = regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$"))
+			re = prepareDiscoveryRule(rule).substring
 		}
 		if re == nil {
 			return false
 		}
 		for _, idx := range re.FindAllStringIndex(value, 100) {
+			if idx[1] > end {
+				continue
+			}
 			before, after := byte(0), byte(0)
 			if idx[0] > 0 {
 				before = value[idx[0]-1]
@@ -291,42 +318,107 @@ func fileRuleMatches(rule DiscoveryRule, value string) bool {
 				after = value[idx[1]]
 			}
 			alnum := func(v byte) bool { return v >= '0' && v <= '9' || v >= 'A' && v <= 'Z' || v >= 'a' && v <= 'z' }
-			if !alnum(before) && !alnum(after) && discoveryMatch(rule, value[idx[0]:idx[1]]) {
+			if alnum(before) || alnum(after) || before == '*' || after == '*' {
+				continue
+			}
+			// Never classify only the tail of a masked or malformed address.
+			if rule.Category == "email" && (before == '.' || before == '@' || after == '@' || after == '-' || after == '.' && idx[1]+1 < len(value) && (alnum(value[idx[1]+1]) || value[idx[1]+1] == '.')) {
+				continue
+			}
+			if rule.Category == "ipv4" && (before == '.' || after == '.' && idx[1]+1 < len(value) && alnum(value[idx[1]+1])) {
+				continue
+			}
+			if strings.HasPrefix(rule.Category, "inline_") && !labeledTokenEnds(rule.Category, value[idx[1]:]) {
+				continue
+			}
+			if discoveryMatch(rule, value[idx[0]:idx[1]]) {
 				return true
 			}
 		}
 	}
 	return false
 }
-func scanFileUnits(file *FileEvidence, units []fileUnit, rules []DiscoveryRule, options FileScanOptions) {
+func scanFileUnits(file *FileEvidence, units []fileUnit, rules, fieldRules, profileRules []DiscoveryRule, options FileScanOptions) {
+	samples := map[string][]string{}
+	bases := map[string]map[string]string{}
 	fields := map[string]*DiscoveryField{}
 	counts := map[string]map[string]int64{}
-	scanned := map[string]int64{}
+	scanned, complete := map[string]int64{}, map[string]int64{}
 	for _, unit := range units {
-		if len(unit.value) > 4096 || !utf8.ValidString(unit.value) {
+		truncated := len(unit.value) > 4096
+		if truncated || !utf8.ValidString(unit.value) {
 			file.Coverage.Status = "partial"
 			file.Coverage.Warnings = append(file.Coverage.Warnings, "unit_size_limit")
-			continue
+			if !truncated || !utf8.ValidString(unit.value) {
+				continue
+			}
+			// Check complete interior tokens only. Do not turn a partial cell
+			// into a full-value match for a custom dictionary or a profile.
+			end := 4096
+			for !utf8.RuneStart(unit.value[end]) {
+				end--
+			}
+			unit.value = unit.value[:end]
 		}
 		file.Coverage.UnitsScanned++
 		file.Coverage.BytesScanned += int64(len(unit.value))
-		scanned[unit.name]++
 		if fields[unit.name] == nil {
 			fields[unit.name] = &DiscoveryField{Name: unit.name, Type: "text", Hits: []DiscoveryHit{}}
 			counts[unit.name] = map[string]int64{}
+			bases[unit.name] = map[string]string{}
+			if unit.label != "" {
+				hits := objectSignals(fieldRules, unit.label, "")
+				for i := range hits {
+					hits[i].Basis = "header"
+					if unit.kind == "value" {
+						hits[i].Basis = "json_key"
+					}
+				}
+				fields[unit.name].Hits = hits
+			}
 		}
+		if unit.kind == "row" && unit.label != "" || strings.TrimSpace(unit.value) == "" {
+			continue
+		}
+		scanned[unit.name]++
+		if !truncated {
+			complete[unit.name]++
+		}
+		normalized := normalizeSample(unit.value)
+		samples[unit.name] = append(samples[unit.name], normalized)
 		for _, rule := range rules {
 			value := unit.value
 			if rule.Target == "metadata" {
 				value = unit.name + " text"
+			} else if strings.HasPrefix(rule.Key, "builtin.") {
+				value = normalized
 			}
-			if fileRuleMatches(rule, value) {
+			end := len(value)
+			if truncated {
+				if !strings.HasPrefix(rule.Key, "builtin.") || rule.Target != "content" {
+					continue
+				}
+				_, size := utf8.DecodeLastRuneInString(value)
+				end -= size
+			}
+			whole := !truncated && discoveryMatch(rule, value)
+			if whole || embeddedValueMatches(rule, value, end) {
+				if strings.HasPrefix(rule.Key, "builtin.") && rule.Target == "content" {
+					basis := "fragment"
+					if whole {
+						basis = "cell"
+					}
+					bases[unit.name][rule.Key] = mergeValueBasis(bases[unit.name][rule.Key], basis)
+				}
 				counts[unit.name][rule.Key]++
-				if options.FingerprintKey != "" && rule.Target == "content" && len(file.Fingerprints) < 32 {
+				if options.FingerprintKey != "" && rule.Target == "content" && len(file.Fingerprints) < 32 && !truncated && value == unit.value {
 					values := []string{value}
 					if rule.Kind == "regexp" {
-						expression := strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$")
-						if re, err := regexp.Compile(expression); err == nil {
+						re := rule.substring
+						if re == nil {
+							re, _ = regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$"))
+						}
+						if re != nil {
 							values = re.FindAllString(value, 32)
 						}
 					}
@@ -359,9 +451,18 @@ func scanFileUnits(file *FileEvidence, units []fileUnit, rules []DiscoveryRule, 
 	slices.Sort(names)
 	for _, name := range names {
 		f := fields[name]
+		for _, rule := range profileRules {
+			if h, ok := profileHit(rule, samples[name], "bounded_local_file"); ok {
+				f.Hits = append(f.Hits, h)
+			}
+		}
 		for _, rule := range rules {
 			if count := counts[name][rule.Key]; count > 0 {
-				f.Hits = append(f.Hits, DiscoveryHit{RuleKey: rule.Key, RuleVersion: rule.Version, Category: rule.Category, Method: "bounded_local_file", MatchCount: count, ScannedCount: scanned[name]})
+				checked := complete[name]
+				if rule.Target == "content" && strings.HasPrefix(rule.Key, "builtin.") {
+					checked = scanned[name]
+				}
+				f.Hits = append(f.Hits, DiscoveryHit{RuleKey: rule.Key, RuleVersion: rule.Version, Category: rule.Category, Method: "bounded_local_file", Basis: bases[name][rule.Key], MatchCount: count, ScannedCount: checked})
 			}
 		}
 		file.Fields = append(file.Fields, *f)
@@ -397,15 +498,34 @@ func validateFileDiscoveryResult(c DiscoveryConfig, r DiscoveryResult) error {
 			return errors.New("文件证据无效")
 		}
 		seen[f.Ref] = true
+		contextSeen := map[string]bool{}
+		for _, h := range f.Context {
+			rule, ok := allowed[h.RuleKey]
+			if _, valid := MatchBuiltinHit(h); !ok || !valid || contextSeen[h.RuleKey] || h.Basis != "file_name" || h.RuleVersion != rule.Version || h.Category != rule.Category {
+				return errors.New("文件名规则统计无效")
+			}
+			contextSeen[h.RuleKey] = true
+		}
+		fieldSeen := map[string]bool{}
 		for _, field := range f.Fields {
-			if field.Type != "text" || field.Comment != "" || field.Sensitivity != "" || !regexp.MustCompile(`^(text|column_[0-9]+|field_[0-9]+)$`).MatchString(field.Name) || len(field.Hits) > 105 {
+			if field.Sampled != nil || fieldSeen[field.Name] {
+				return errors.New("重复或无效的文件字段")
+			}
+			fieldSeen[field.Name] = true
+			if field.Type != "text" || field.Comment != "" || field.Sensitivity != "" || !regexp.MustCompile(`^(text|column_[0-9]+|field_[0-9]+)$`).MatchString(field.Name) || len(field.Hits) > len(allowed) {
 				return errors.New("文件字段无效")
 			}
+			seenHits := map[string]bool{}
 			for _, h := range field.Hits {
 				rule, ok := allowed[h.RuleKey]
-				if !ok || rule.Version != h.RuleVersion || rule.Category != h.Category || h.Method != "bounded_local_file" || h.MatchCount < 1 || h.MatchCount > h.ScannedCount || h.ScannedCount > 200 {
+				valid := h.Method == "bounded_local_file" && (!strings.HasPrefix(h.RuleKey, "builtin.") || rule.Target == "content")
+				if h.Method == "metadata" {
+					valid = rule.Target == "metadata" && h.ScannedCount == 1 && (h.Basis == "header" && f.MediaType == "csv" || h.Basis == "json_key" && (f.MediaType == "json" || f.MediaType == "jsonl"))
+				}
+				if !ok || !valid || !ValidHitBasis(h) || rule.Version != h.RuleVersion || rule.Category != h.Category || h.MatchCount < 1 || h.MatchCount > h.ScannedCount || h.ScannedCount > int64(f.Coverage.UnitsScanned) || seenHits[h.RuleKey] {
 					return errors.New("文件规则统计无效")
 				}
+				seenHits[h.RuleKey] = true
 			}
 		}
 		for _, loc := range f.Locations {

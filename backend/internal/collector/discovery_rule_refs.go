@@ -51,7 +51,6 @@ func ResolveLocalDiscoveryRules(refs []DiscoveryRule, config string) ([]Discover
 			}
 		}
 	}
-	builtins := BuiltinDiscoveryRules()
 	rules := slices.Clone(refs)
 	seen := make(map[string]bool, len(refs))
 	for i, ref := range refs {
@@ -59,11 +58,12 @@ func ResolveLocalDiscoveryRules(refs []DiscoveryRule, config string) ([]Discover
 			return nil, bad
 		}
 		seen[ref.Key] = true
-		index := slices.IndexFunc(builtins, func(r DiscoveryRule) bool {
-			return r.Key == ref.Key && r.Version == ref.Version && r.Category == ref.Category && r.Kind == ref.Kind && r.Target == ref.Target
-		})
-		if index >= 0 {
-			rules[i] = builtins[index]
+		if index, known := recognition.keys[ref.Key]; known {
+			r := recognition.rules[index]
+			if r.Version != ref.Version || r.Category != ref.Category || r.Kind != ref.Kind || r.Target != ref.Target {
+				return nil, bad
+			}
+			rules[i] = r
 			continue
 		}
 		local, ok := definitions[fmt.Sprintf("%s@%d", ref.Key, ref.Version)]

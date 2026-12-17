@@ -3,6 +3,7 @@ package collector
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -68,7 +69,11 @@ func CalibrateDiscoveryRule(input RuleCalibrationInput) (RuleCalibrationResult, 
 			continue
 		}
 		result.Scanned++
-		outcome.Matched = discoveryMatch(rule, sample.Value)
+		value := sample.Value
+		if rule.Target == "content" && strings.HasPrefix(rule.Key, "builtin.") {
+			value = normalizeSample(value)
+		}
+		outcome.Matched = discoveryMatch(rule, value)
 		if outcome.Matched {
 			result.Matched++
 		}

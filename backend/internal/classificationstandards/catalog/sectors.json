@@ -37,14 +37,62 @@
     "url": "https://www.caac.gov.cn/XXGK/XXGK/BZGF/HYBZ/202507/P020250724401412250948.pdf",
     "scope": "供民航领域数据处理者开展数据分类分级。一般数据的细分可按本标准引用的通用方法开展。",
     "levels": [
-      {"code":"core","label":"核心数据","statutoryCategory":"core"},
-      {"code":"important","label":"重要数据","statutoryCategory":"important"},
-      {"code":"general","label":"一般数据","statutoryCategory":"general"}
+      {
+        "code": "core",
+        "label": "核心数据",
+        "statutoryCategory": "core"
+      },
+      {
+        "code": "important",
+        "label": "重要数据",
+        "statutoryCategory": "important"
+      },
+      {
+        "code": "general",
+        "label": "一般数据",
+        "statutoryCategory": "general"
+      }
     ],
     "rules": [
-      {"id":"aviation-core-impact","clause":"6.3 a)、表2","title":"评估核心数据候选","criterion":"泄露、篡改、损毁或非法使用可直接造成国家安全一般及以上危害，或对经济运行、社会秩序、公共利益造成严重危害时复核核心级。主管部门已有认定时核对范围。","evidence":"业务依赖、风险情境、影响对象与程度评估、主管部门认定依据。","levelCodes":["core"]},
-      {"id":"aviation-important-impact","clause":"6.3 b)、表2","title":"评估重要数据候选","criterion":"上述数据事件可直接造成国家安全轻微危害，或对经济运行、社会秩序、公共利益造成一般危害时复核重要级。主管部门已有认定时核对范围。","evidence":"业务依赖、风险情境、影响对象与程度评估、主管部门认定依据。","levelCodes":["important"]},
-      {"id":"aviation-grading-process","clause":"6.4、附录 C","title":"记录对象和民航分级要素","criterion":"从数据项、数据集或衍生数据界定分级对象，结合群体、区域、规模、精度等要素评估危害。完成核心和重要数据识别后评定一般级。","evidence":"数据项清单、衍生数据血缘、影响分析及目录建议或认定记录。","levelCodes":["core","important","general"]}
+      {
+        "id": "aviation-core-impact",
+        "clause": "6.3 a)、表2",
+        "title": "评估核心数据候选",
+        "criterion": "泄露、篡改、损毁或非法使用可直接造成国家安全一般及以上危害，或对经济运行、社会秩序、公共利益造成严重危害时复核核心级。主管部门已有认定时核对范围。",
+        "evidence": "业务依赖、风险情境、影响对象与程度评估、主管部门认定依据。",
+        "levelCodes": [
+          "core"
+        ]
+      },
+      {
+        "id": "aviation-important-impact",
+        "clause": "6.3 b)、表2",
+        "title": "评估重要数据候选",
+        "criterion": "上述数据事件可直接造成国家安全轻微危害，或对经济运行、社会秩序、公共利益造成一般危害时复核重要级。主管部门已有认定时核对范围。",
+        "evidence": "业务依赖、风险情境、影响对象与程度评估、主管部门认定依据。",
+        "levelCodes": [
+          "important"
+        ]
+      },
+      {
+        "id": "aviation-grading-process",
+        "clause": "6.4、附录 C",
+        "title": "记录对象和民航分级要素",
+        "criterion": "从数据项、数据集或衍生数据界定分级对象，结合群体、区域、规模、精度等要素评估危害。完成核心和重要数据识别后评定一般级。",
+        "evidence": "数据项清单、衍生数据血缘、影响分析及目录建议或认定记录。",
+        "levelCodes": [
+          "core",
+          "important",
+          "general"
+        ]
+      },
+      {
+        "id": "aviation-business-domain",
+        "clause": "5.1—5.3、附录 A（资料性）",
+        "title": "按业务域和处理对象划分民航数据",
+        "criterion": "先确认处理范围，以业务用途归入九个一级域，再按业务主题细分，单独标记个人信息。继续细分时按个人、组织、设施等对象或产生方式、结构等管理特征逐层划分。",
+        "evidence": "业务责任清单、产生和使用环节、分类路径、个人信息标识与字段字典。"
+      }
     ]
   },
   {
@@ -146,8 +194,100 @@
     "effectiveOn": "2026-04-04",
     "authority": "水利部",
     "url": "https://slt.hunan.gov.cn/slt/xxgk/slxw/slxw_1/202601/t20260119_33897364.html",
-    "scope": "适用于各级水利部门、流域管理机构、直属单位及水利工程单位处理的非涉密数据。已在水利部公开标准查询系统核验题录与发布日期，具体正文尚待获取和核验。",
-    "publishedOn": "2026-01-04"
+    "scope": "适用于水利部、流域管理机构、各级水利部门及直属单位、水利工程单位等在工作中处理的非涉密数据。按业务确定类别，按危害对象和程度定级。",
+    "publishedOn": "2026-01-04",
+    "rules": [
+      {
+        "id": "scope",
+        "clause": "第 1、3、4 章",
+        "title": "核实非涉密范围与分类单元",
+        "criterion": "以水利管理或业务活动中的实际处理对象为单位。先审查适用范围，再明确数据项和数据集的边界。",
+        "evidence": "职责依据、涉密审查结论、字段清单与数据集构成。"
+      },
+      {
+        "id": "categories",
+        "clause": "5.1—5.3",
+        "title": "按业务和属性确定主类",
+        "criterion": "先从六个一级类中找对象，再按单位职责、关键业务和业务属性细分。存在交叉时，依据处理目的、责任归属与业务完整性确定主类。",
+        "evidence": "来源系统、字段含义、处理流程、主责部门及分类路径。"
+      },
+      {
+        "id": "impact",
+        "clause": "6.1、6.2 表 3",
+        "title": "按受影响对象和损害程度查矩阵",
+        "criterion": "分别推演泄露、破坏、非法获取或利用的后果。对国家安全等、公共利益、组织权益、个人权益逐项判断，结合可补救程度匹配表 3。",
+        "evidence": "影响对象、事件情景、损失依据、可补救程度与相应矩阵单元。",
+        "levelCodes": [
+          "l1",
+          "l2",
+          "l3",
+          "l4",
+          "l5"
+        ]
+      },
+      {
+        "id": "features",
+        "clause": "6.2 表 2",
+        "title": "交叉核验级别特征和共享条件",
+        "criterion": "一般数据分 1 至 3 级，重要数据对应 4 级，核心数据对应 5 级。用表 2 核查业务影响和流通边界，出现冲突需留痕复审。",
+        "evidence": "表 3 推导记录、表 2 对照、授权范围与共享审批。",
+        "levelCodes": [
+          "l1",
+          "l2",
+          "l3",
+          "l4",
+          "l5"
+        ]
+      },
+      {
+        "id": "factors",
+        "clause": "6.3、第 7 章图 1",
+        "title": "按八个要素校核初判",
+        "criterion": "参考附录 A 确定起点，再把内容、群体、区域、精度、规模、深度、覆盖度、重要性带回实际场景。资料性附录中的数值用于复核。",
+        "evidence": "精度单位、统计对象及分母、关联字段清单、时间空间范围与依据版本。"
+      },
+      {
+        "id": "derived",
+        "clause": "第 4 章、5.3、6.4",
+        "title": "数据集取高与衍生数据重新评估",
+        "criterion": "包含多个等级的数据集按其中最高级处理。加工形成新数据后，基于原等级评估规模、精度、关联深度和敏感性变化，留存升降依据。",
+        "evidence": "加工前后等级、来源版本、加工说明、变化证据。"
+      },
+      {
+        "id": "review",
+        "clause": "第 7、8 章",
+        "title": "编目、逐级审核与动态更新",
+        "criterion": "先盘清资源、参与方与保护状况，记录分类和级别，形成重要数据目录及核心数据建议并逐级报审。每年上报目录，变级要重走流程。",
+        "evidence": "资源情况表、目录、核心数据建议、主管部门审核记录和变更历史。"
+      }
+    ],
+    "levels": [
+      {
+        "code": "l5",
+        "label": "5级（核心数据）",
+        "statutoryCategory": "core"
+      },
+      {
+        "code": "l4",
+        "label": "4级（重要数据）",
+        "statutoryCategory": "important"
+      },
+      {
+        "code": "l3",
+        "label": "3级（一般数据）",
+        "statutoryCategory": "general"
+      },
+      {
+        "code": "l2",
+        "label": "2级（一般数据）",
+        "statutoryCategory": "general"
+      },
+      {
+        "code": "l1",
+        "label": "1级（一般数据）",
+        "statutoryCategory": "general"
+      }
+    ]
   },
   {
     "id": "geospatial-grading-2025",
@@ -158,7 +298,7 @@
     "status": "published",
     "authority": "自然资源部",
     "url": "https://www.gsjn.gov.cn/zfxxgk/zfbmxxgk/zrzyj/fdzdgknr/zrzyxx/chdlxxgl/art/2025/art_98959233d8c94a2ca55d0cc90c6668f0.html",
-    "scope": "用于省级自然资源主管部门指导测绘资质单位开展地理信息数据分类分级，涉及基础地理信息、遥感影像及专题地理信息。依据主管部门发布信息收录。"
+    "scope": "自然资办发〔2025〕11号。省级自然资源主管部门据此指导测绘资质单位。主管部门说明确认基础地理信息、遥感影像、专题地理信息三大类。"
   },
   {
     "id": "scientific-gbt-43705-2025",
@@ -389,7 +529,7 @@
     "effectiveOn": "2026-04-01",
     "authority": "工业和信息化部",
     "url": "https://std.samr.gov.cn/hb/search/stdHBDetailed?id=490534C38E2AC1A3E06397BE0A0A0AB9",
-    "scope": "供车联网平台数据处理者开展平台重要数据识别，适用范围排除军事、政务、国家秘密相关处理活动。已核验行业标准目录，官方备案平台的全文入口提示因版权问题尚未公开。"
+    "scope": "适用于车联网平台数据处理者识别重要数据。军事、政务、国家秘密相关处理不在范围内。报批稿与发布版分开标识。"
   },
   {
     "id": "automotive-gbt-44464-2024",

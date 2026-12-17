@@ -29,7 +29,7 @@ func fileDetectorDigest(options FileScanOptions, config DiscoveryConfig) []byte 
 		return nil
 	}
 	h := hmac.New(sha256.New, options.DigestKey)
-	io.WriteString(h, "file-detectors-v1\x00")
+	io.WriteString(h, "file-detectors-v2\x00"+RecognitionVersion+"\x00")
 	// Includes resolved customer-side definitions, not just version numbers.
 	json.NewEncoder(h).Encode(struct {
 		Config    DiscoveryConfig

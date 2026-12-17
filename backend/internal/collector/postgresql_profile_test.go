@@ -81,7 +81,7 @@ CREATE FUNCTION %[1]s.slow_policy() RETURNS boolean LANGUAGE plpgsql STABLE AS $
 ALTER TABLE %[1]s.e_slow ENABLE ROW LEVEL SECURITY;
 CREATE POLICY slow_rows ON %[1]s.e_slow USING(%[1]s.slow_policy());
 CREATE TABLE %[1]s."f_quoted" ("value""; select" text);
-INSERT INTO %[1]s."f_quoted" VALUES ('quoted@example.test');
+INSERT INTO %[1]s."f_quoted" VALUES ('quoted@example.test'),('q***d@example.test'),('invalid..user@example.test'),('user@bad..example.test');
 GRANT SELECT ON %[1]s.a_customers,%[1]s.c_rls,%[1]s.d_large,%[1]s.e_slow,%[1]s.f_quoted TO %[2]s;
 ANALYZE %[1]s.a_customers;
 `, schema, reader, password))

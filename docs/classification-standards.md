@@ -1,16 +1,73 @@
 # 分类分级标准库
 
-公开来源核验日期为 2026-11-11。目录数据保存在 `backend/internal/classificationstandards/catalog/`，随应用版本发布。
+**选标状态快照为 2026-11-11，条款补录和查阅指引更新于 2026-12-14。** 目录决定可选版本、等级和条款。查阅指引帮助经办人判断字段归属、核对适用条件和准备证据，单独更新指引不会改变已有判定。
+
+## 查找并核对规则
+
+进入「分类分级 → 标准库」，默认打开「数据项查阅」。按行业、依据范围、标准版本筛选后，还可在单个版本中选择分类路径。搜索框填写字段名、别名或业务术语。支持 `orders.order_id`、`orderId`、全角字符、中文名称及以空格分隔的组合条件。只填写元数据名称或核对所需的汇总值，避免粘贴个人资料、口令、令牌和文档内容。
+
+1. **确认对象。** 先看「如何鉴别」和「容易混淆」，用业务字典、产生环节、主体和实际用途核对。字段名只是查找线索。比如 `invoice.tax_id` 要先区分单位和自然人，`usage.total_tokens` 是用量记录，`access_token` 是鉴别材料。
+2. **确认分类路径。** 有同名项时选择「对照结果」，核对不同业务环节、用途、主体或标准版本。默认优先列名称和别名命中项。「含说明与条件」还会查找鉴别描述、分级条件、例外和判断示例。
+3. **核对等级。** 逐项查看字段提示、所在类别的判定条件和例外。存在数量或精度边界时先核计量单位、统计对象与去重规则。存在组合条件时可以逐步选择。改选前面的条件会清除依赖它的后续答案。未确认的条件留空。
+4. **综合复核。** 对有影响矩阵的版本，逐个核实影响对象、范围和程度。单个格子仅说明该项判断。再核主管认定、例外、组合和衍生成果。对已排除重要和核心情形的一般数据，可在 GB/T 43697—2024 下分别核对附录 H 的四级、三级、二级细分示例和适用下限。
+5. **溯源。** 查看依据定位、核验材料和来源。选择「查看标准」可进入同一版本和数据项，继续查看完整判定表。分类示例中的字段可以直接跳转到鉴别说明。
+
+从规则开始核对时，在「规则汇总」「参考摘编」或标准详情的「判定表」中点「关联数据项」。列表仅展示同一版本中直接关联该条件的数据项。上方保留所选条件、结论与例外，命中字段名并不表示条件成立。点「对照结果」可同时查看不同类型的识别差异。点「查看本标准全部数据项」可解除这项限制。
+
+「规则汇总」和「参考摘编」会先查判定表。若原条件和术语没有命中，再按数据项名称、别名及表列名查找相应判定，并显示匹配来源。行业筛选与参考范围继续生效。例如在两个视图中分别搜索 `rack_count`，可各自查看已登记版本和关联稿的计量口径。
+
+### 如何理解数量
+
+54 项标准与相关文件覆盖 38 个行业领域。**2,680 个数据项**按「版本、分类路径、数据项名称」计数，名称去重后有 2,547 个。677 组分类路径下，每个数据项都有别名、识别依据、排除条件、分级提示、核验材料及同版本判定条目。另有 309 条判断示例，54 个版本都有覆盖。
+
+| 内容 | 已登记规则的版本 | 只读参考版本 | 合计 |
+|---|---:|---:|---:|
+| 版本 | 42 | 12 | 54 |
+| 数据项 | 1,932 | 748 | 2,680 |
+| 分类判定 | 411 | 74 | 485 |
+| 分级判定 | 503 | 245 | 748 |
+| 复核判定 | 348 | 183 | 531 |
+| 判定合计 | 1,262 | 502 | 1,764 |
+
+- 「规则汇总」按分类、分级和复核列出判定分支。42 个版本中有 161 条登记规则，其中 101 条直接关联等级。36 个版本登记了合计 125 个原生等级。条款可包含多个分支，同一条件也可服务于多个数据项。
+- 1,559 条具体判定均可反查数据项。另外 205 条为共用的影响矩阵或一般数据细分条件，在对应版本的数据项中集中展示。
+- 「参考摘编」将 12 个版本的 54 条参考节选和关联材料单列，展示实际取得的文本状态、可核验范围和限制。原来缺少判定规则的 8 项现有 852 个数据项、504 条判定，取得正式全文的水利标准单独登记。详见[逐项来源与缺口](classification-standard-evidence.md)。
+- 146 条判定可核对数值，12 个版本提供影响矩阵，15 个版本有 44 组可逐步核对的条件，共 199 种完整选择结果。数值命中后还要检查其他前提。资料性示例、工作提示、草案、关联规定均在原有证据范围内使用。
+- 「标准目录」按类型、覆盖情况筛选，可检索标准、条款和资料。详情内保留 220 组分类示例、750 个示例名称和 144 个核验步骤。示例名称可以是具体数据项的其他写法。上述数字均为平台已整理数量，不承诺覆盖所有标准的全部细目。
+
+### 可在页面复现的判断
+
+| 搜索内容 | 需要查清的事实 | 结论及边界 |
+|---|---|---|
+| `invoice.tax_id` | 发票主体是自然人还是单位，能否关联到个人 | 在「对照结果」区分自然人身份信息和单位登记标识。能联到个人税额、收入或银行账户时，对这些信息和关联结果分别评估。 |
+| 食品安全追溯汇总 | 能否通过批次还原受影响的产品、范围和人群 | 先核实际影响，再分别对照 [GB/T 43697—2024 附录 G](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=F0C385EDC38CBF277AEC021F23126ADE) 和[武汉指南附录 D](https://whsj.wuhan.gov.cn/zwgk/zcfg/gfxwj1/202609/t20260909_2845237.shtml)。平台编写的示例名称本身不决定等级。 |
+| `rack_count` | 核的是机架数、服务器数量还是存储量，属于哪个版本的设施定义 | [湖北省通信管理局公开版本 3.4 d)](https://hubca.miit.gov.cn/cms_files/filemanager/1620513482/attach/20255/d8e875a4a8d84c639a54ac5356311d07.pdf#page=3) 以最大存储量、机架数分别核对。关联的[电信国标征求意见稿](https://std.samr.gov.cn/gb/search/gbDetailed?id=529F2913D08BD74EE06397BE0A0A81F3)另有区间及保障职责条件。设施的范围判别不能直接决定所存数据的等级。 |
+| `bundle_id`、`default_model`、`resolved_model` | 分别有什么证据能确认安装、默认配置、实际调用 | 分开看软件包、授权的配置元数据和服务返回记录。发现某个应用不能证明实际使用，默认配置不能证明请求由哪个模型处理。这些是查阅示例，不表示采集端已获授权或实际采集。 |
+| 灌区 | 工程实体，还是其他管理对象 | SL/T 864—2026 附录 A 示例分别给出最低参考 2 级和 3 级。再查实际影响和主管要求。[水利标准查询](http://gjkj.mwr.gov.cn/jsjd1/bzcx/) |
+| 短信验证码 | JR/T 0171—2020 所述的个人金融信息场景，能否配合账号直接完成用户鉴别 | 辅助信息仍需独立条件时核 C2，组合能直接完成鉴别时核 C3。只核业务流程。[第 4.2 条](https://www.guilinbank.com.cn/api-file/busi/file/operation/getFileFromDB?fileInfoId=T_FILE_INFO_213368C7F635489E93CB2DF41612D6FA) |
+| 金融信息服务 交易订单 | 个人或机构用户、达到门槛与否、是否另有国家安全影响 | 分开对照个人和机构分支，数量不足仍需核独立条件。[网信办发布的指南附录 A](https://www.cac.gov.cn/rootimages/uploadimg/1783104513081660/1783104513081660.pdf#page=21) |
+| PNR | 同一订座记录是为分销出票使用，还是为旅客提供服务 | 对照市场管理域的机票分销与航空服务域的旅客服务，个人信息仍单列。[民航局 MH/T 3039—2025 第 5 章及附录 A](https://www.caac.gov.cn/XXGK/XXGK/BZGF/HYBZ/202507/P020250724401412250948.pdf) |
+| 智能网格数值预报 | 栅格与文字图片、网格间距、预报时效和更新频率 | 在 0.05° 数值网格下，48 小时预报每日更新 3 次和逐时更新分别参考 2 级、3 级。恰为 72 小时或恰为每日 4 次保留待核。[气象行业标准附录 B](https://www.cma.gov.cn/zfxxgk/gknr/flfgbz/bz/202512/P020251225481554080615.pdf#page=13) |
+| 电力消费用户数 | 是否为原始数据、终端用户去重数、已认定用户类别及连续时长 | 同时查核心和重要数据条件。电表读数行数不能替代用户数。[国家能源局第十至十二条](https://www.nea.gov.cn/20260630/3b456b6f83144abcb989110dcfba4d7d/c.html) |
+| 车外真实号牌图像 | 图上真实目标的短边和原图能否回取 | 目标框与整图的尺寸不同。报批稿中的像素门槛只供对照，还要核[汽车数据安全管理若干规定（试行）第三条](https://www.cac.gov.cn/2021-08/20/c_1631049984897667.htm)。 |
+
+### 其他查阅示例
+
+- **搜索「资金」**，打开 JR/T 0197—2020。先区分在途支付指令、交易明细与公开汇总，再按第 5.2、5.3.2 条分别评估泄露、篡改或中断的影响。批量汇聚时记录去重客户数、资金总额和统计范围，复核是否需要从高保护。仅凭字段名无法确定等级。可对照[中国人民银行标准题录](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1873&id=0)和[公开正文第 5.3.2 条](https://www.hljbigdata.org/data/upload/2024-11-11/6731662151edb.pdf#page=17)。
+- **搜索「海洋」**，打开 HY/T 0366—2023。同一浮标的潮汐和海面气压应按观测要素分别归类。对原始观测与加工产品，核对处理流程和版本关系。公开节选中的分级描述加工程度，不能据此推断一般、重要或核心数据。第 6 章完整分级表尚未核验。可对照[自然资源部发布公告](https://hbba.sacinfo.org.cn/snDetail/cdcd86a0978b80e6f39effe8784e58df32527753425b78967f2ff90e6b2aaa84)和[第三方公开节选](https://www.bzchaxun.com/view/6150034012000000.html)。
+- **搜索「4251」**，打开 YD/T 4251—2023。核对费用账单、终端标识与位置记录的产生环节，再查第 7 章分类和第 8 章表 5 中的五级示例。可用[官方题录](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=FE86C10A0D1C3123E05397BE0A0A2FC5)确认标准版本与范围。[备案平台预览件](https://hbba.sacinfo.org.cn/portal/online/6f1fcb38574b36cab10af6f042f1dae67f5a2c5869cedd78a84fe36c8713c5b5)封面标注为报批稿，编号和日期仍为占位符。五级示例仅用于对照，不能据此定级或授权对外提供数据。
 
 ## 选择与留痕
 
-在「分类分级 → 标准库」按行业和类型筛选，核对适用范围、发布机关、发布日期、实施日期及官方来源。工作区负责人可以设置默认标准，经办人在每项资产确认时可以另选适用版本。
+工作区负责人可以设置默认标准，经办人在每项资产确认时可以另选适用版本。选标前应核对适用范围、发布机关、发布日期、实施日期和官方来源。标准版本可选时，仍只能选择该版本已登记的等级和规则。
+
+**查阅指引只供阅读。** 参考节选没有可提交的规则编号，也不绑定等级。数据项鉴别、条件核对、影响矩阵、判定表、分类示例、核验步骤、实务说明和参考节选都不参与自动判定，不写入资产的标准快照或发布摘要。
 
 初始默认采用 GB/T 43697—2024。金融、证券期货、教育、气象、健康医疗等体系保留各自的等级名称。具有明确法定类别映射的等级会同步约束一般、重要或核心数据的选择。其他体系需要结合适用目录、主管部门认定和评估材料确认法定类别。
 
 每次保存均记录标准号、标题、行业、来源链接、原生等级、所选条款、判定口径和取证要求，并与经办人、判定依据和分类版本一起保存。后续换标或改变默认标准时，可以从分类历史查看原来的快照。并发修改会返回版本冲突，刷新后重新核对。
 
-已替代版本供历史查阅。已发布且列有未来实施日期的版本显示实施日期。仅有发布信息的资料会显示目录覆盖情况，客户可以结合正式文件确认依据。
+已替代版本供历史查阅。目录快照中标为「已发布」的版本仅供查阅，实施日期到达后不会自动开放选择。例如 YD/T 7344—2026 已于 2026-12-01 实施，[全国标准信息公共服务平台题录](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=60607FBFA6BC1E09E06397BE0A0ACF94)已标注现行。平台仍沿用 2026-11-11 的选择快照，待正式文本和适用条件重新审核、更新目录后再开放。当前不能将其设为工作区默认标准或用于新判定。
 
 ## 自动化与确认边界
 
@@ -34,79 +91,85 @@ PostgreSQL 托管采集会自动获取字段注释、约束、估计行数、行
 
 标准库依据主管部门、国家标准公开平台及其他正式发布渠道的公开资料，按版本标识归纳条款。仓库分发标准元数据和原创概括的规则指引，原始正式文本由对应来源提供。
 
+- 原有 8 项的[来源、章节与限制](classification-standard-evidence.md)按正式正文、报批稿、试读和关联材料区分。核对正式文本后才开放相应规则。
+
 - YD/T 4981—2024 已取得政府网站公开的正式文本，补入工业领域的重要、核心数据识别及目录备案口径。[公开正式文本](https://oss.jiaozuo.gov.cn/jiaozuo_gxj/upfile/202506/2025061738898197.pdf)
 - LY/T 2170—2026 已取得行业标准备案平台的正式文本，补入林草分类分级及分级脱敏相关条款。[正式文本入口](https://hbba.sacinfo.org.cn/portal/online/84104ba1dfe2508a0b00ca3aaac7508a53df73ecac1d9aacd07ec9737d57814a)
 - YD/T 3867—2024 的指引依据湖北省通信管理局公开版本。该公开件包含新增章节，规则条款号按该件标注，使用时需要核对所采用的文本版本。[主管部门发布页](https://hubca.miit.gov.cn/zwgk/wlaqgl/art/2025/art_3ab1b8e5a3614e4893438fba11b9ee83.html)
-- GA/T 2369—2026 的公安部页面目前提供发布记录，目录已经收录，正式条款待取得公开正文后补充。[公安部发布记录](https://ywtb.mps.gov.cn/gabzh/portal/stdDetail/320329)
 - YD/T 4244—2023、YD/T 4251—2023 的公开预览已逐页复核，封面标注报批稿，编号及日期仍为占位内容。正式版本规则继续待补。[4244 公开预览](https://hbba.sacinfo.org.cn/attachment/onlineRead/9009099e1bdbf0462504e7b6c46833341e4f27f8081966b0c4564f6e749b74a7) · [4251 公开预览](https://hbba.sacinfo.org.cn/attachment/onlineRead/6f1fcb38574b36cab10af6f042f1dae67f5a2c5869cedd78a84fe36c8713c5b5)
-- SL/T 864—2026 当前收录标准题录与发布日期，尚未提供正文条款规则。使用时应通过主管部门入口核对正式文本、有效版本与适用范围。[水利部查询入口](http://gjkj.mwr.gov.cn/jsjd1/bzcx/)
-- SJ/T 12043—2025、YD/T 3802—2025、YD/T 7441—2026 和 YD/T 6617—2025 的官方全文入口标注因版权原因尚未公开。[SJ/T 12043](https://hbba.sacinfo.org.cn/portal/online/6e91bb90881c27ff528ed6809e1c3dbd0348b72e1303eddbbf9be8df638c37e0) · [YD/T 3802](https://hbba.sacinfo.org.cn/portal/online/649b008fc2986f3fe85311391b262073993f1e524c90e223b470881f5e43886b) · [YD/T 7441](https://hbba.sacinfo.org.cn/portal/online/0ebd642940e044d4805d8210ad97e6d0f6b5f90d5a4e0fe2fc358740e19b9191) · [YD/T 6617](https://hbba.sacinfo.org.cn/portal/online/649b008fc2986f3fe85311391b26207361179f54b87450a826f58e9482824cbb)
 
 应急、商务、住建、文旅、司法、海关、医保等领域的主管部门正式分类分级文件仍需持续核验。目录覆盖及条款规则的完整性还有待补齐，当前覆盖以本清单为准。
 
 ## 版本维护
 
-新增或修订目录时核对正式版本、替代关系、实施日期、适用范围和公开来源，更新 `CatalogAsOf`，运行目录校验及选择、历史快照测试后发布。已有分类记录按保存时的快照追溯。
+工作区成员可通过 `GET /api/v1/workspaces/{slug}/classification/standards?include=guides` 在原目录响应中取得 `guides` 和 `guidesAsOf`。用 `items[].id` 查找对应版本的指引。省略查询参数时只返回原目录响应，资产选标无需加载指引。
+
+1. 正式目录维护在 `backend/internal/classificationstandards/catalog/`。核对正式版本、替代关系、实施日期、适用范围和公开来源后再调整状态、等级或规则。仅在有直接依据时填写规则的 `levelCodes`。重新核验目录时更新 `CatalogAsOf` 和下方清单。
+2. 只读指引维护在 `backend/internal/classificationstandards/guides/`，按标准版本 ID 一一对应。按等级代码填写 `levelNotes`，按规则 ID 填写 `ruleNotes`。补充分类示例、核验步骤和关联标准时同步检查引用。公开节选和报批稿写入 `excerpts`，并在 `sources` 和 `limitation` 中注明来源与局限。仅更新指引时更新 `GuidesAsOf` 和上方统计，保留目录快照日期。
+3. 判定表维护在 `backend/internal/classificationstandards/decisions/`，通过 `guides[标准版本 ID].decisions` 返回。每行分别记录类型、对象、条件、结论及依据，可补充字段和例外。每条登记规则至少对应一行，`ruleId` 只能指向同版规则，`level` 只能使用该规则已关联的等级。无规则的参考项须有节选和来源，且不能绑定 `ruleId` 或 `level`。缺少依据的题录不创建判定表。
+4. 数据项维护在 `backend/internal/classificationstandards/fields/`。同一版本内的 `fieldGroups` 按路径、依据、来源类型、共同分级条件和核验材料分组。每个 `items` 元素都要填写名称、别名、鉴别点、排除条件及本项分级提示，可补 `scenario`。组或单项通过 `cases` 关联同一版本的判定对象，所有分类示例须能回查。
+5. 判定行可含 `threshold`、`impact`、`steps` 或 `subgrade`。分别用于数值比较、影响矩阵、逐步核对和一般数据细分。覆盖等号、不同计量单位、排除项、完整的互斥路径与同对象的所有分支。不能由界面自行补出标准没有给出的档位。
+6. 发布前校验目录及指引的完整性，测试接口权限、默认选标、条款与等级匹配、历史快照和参考节选隔离。若取得正式文本，应逐条复核后再将已确认的内容录入目录，清理对应参考节选。已有分类记录继续按保存时的快照追溯。
 
 ## 目录清单
 
 <!-- catalog-summary -->
 
-共收录 54 项，其中国家标准 16 项、行业标准 23 项、规则与指南 15 项。41 项含结构化条款指引，共 153 条。清单同时标注现行、已发布和已替代版本。
+16 项国家标准、23 项行业标准、15 项规则与指南。状态列记录选标快照。判定列的「参考」表示缺少可提交的同版登记规则。点击编号可查看该版本的目录或发布来源。
 
-| 行业领域 | 标准号或文号 | 名称 | 状态 | 条款指引数 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| 互联网域名服务 | YD/T 7441—2026 | 互联网域名服务数据分类分级方法 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=5A166B0E8C362BDAE06397BE0A0A0423) |
-| 交通运输 | GB/T 42017—2022 | 信息安全技术 网络预约汽车服务数据安全要求 | 现行 | 4 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=182AA2DDF9F1EB9A69193B9CA528BBC4) |
-| 交通运输 | 交科技规〔2026〕3号 | 交通运输数据安全管理办法 | 现行 | 3 | [官方来源](https://xxgk.mot.gov.cn/xzgfxwj/202607/t20260713_4209545.html) |
-| 人民银行业务领域 | 中国人民银行令〔2025〕第3号 | 中国人民银行业务领域数据安全管理办法 | 现行 | 4 | [官方来源](https://www.pbc.gov.cn/zhengwugongkai/attachDir/2025/11/2025111915275027791.pdf) |
-| 公安视频图像 | GA/T 2369—2026 | 公安视频图像信息分类分级指南 | 现行 | 0 | [官方来源](https://ywtb.mps.gov.cn/gabzh/portal/stdDetail/320329) |
-| 农业 | NY/T 4261—2022 | 农业大数据安全管理指南 | 现行 | 3 | [官方来源](https://www.moa.gov.cn/ztzl/zhnyzxd/bzgf/xb/202411/P020241122655981957113.pdf) |
-| 卫生健康 | 2023年试行 | 卫生健康行业数据分类分级指南（试行） | 已发布 | 0 | [官方来源](https://www.nhc.gov.cn/wjw/tia/202409/ec2aae0087844a5fa61383d434dc0c82.shtml) |
-| 卫生健康 | GB/T 39725—2020 | 信息安全技术 健康医疗数据安全指南 | 现行 | 4 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=239351905E7B62A7DF537856738247CE) |
-| 即时通信 | GB/T 42012—2022 | 信息安全技术 即时通信服务数据安全要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=136B8F06A548FAE8ABB375E4C65C1E38) |
-| 基础电信 | YD/T 3813—2020 | 基础电信企业数据分类分级方法 | 现行 | 2 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=B80DCDBCBAF0CE3AE05397BE0A0A06D8) |
-| 基础电信 | YD/T 4251—2023 | 电信运营商大数据安全管控分类分级技术要求 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=FE86C10A0D1C3123E05397BE0A0A2FC5) |
-| 工业 | SJ/T 12043—2025 | 工业数据分类分级指南 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=53F41DDFDC493089E06397BE0A0A51F6) |
-| 工业 | YD/T 4981—2024 | 工业领域重要数据识别指南 | 现行 | 11 | [官方来源](https://oss.jiaozuo.gov.cn/jiaozuo_gxj/upfile/202506/2025061738898197.pdf) |
-| 工业互联网 | GB/T 44462.4—2026 | 工业互联网企业网络安全 第4部分：数据防护要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=7F3CAB698C68BE2407C0FD636C9B75AC) |
-| 工业互联网 | YD/T 7344—2026 | 工业互联网数据安全分类分级要求 | 已发布 | 0 | [官方来源](https://wap.miit.gov.cn/zwgk/zcwj/wjfb/gg/art/2026/art_74c4c2a0052143fcacd282226eedba23.html) |
-| 工业和信息化 | 工信部网安〔2022〕166号 | 工业和信息化领域数据安全管理办法（试行） | 现行 | 3 | [官方来源](https://www.miit.gov.cn/gyhxxhb/jgsj/wlaqglj/sjaq/art/2022/art_8aefad495b3940f8a3236eef1d83096c.html) |
-| 广播电视 | GY/T 339.2—2020 | 有线电视网络大数据技术规范 第2部分：平台要求 | 现行 | 1 | [官方来源](https://www.nrta.gov.cn/module/download/downfile.jsp?classid=0&filename=36ceb3f3766f44d78d918b31b0a47184.pdf) |
-| 政务与公共数据 | GB/T 39477—2020 | 信息安全技术 政务信息共享 数据安全技术要求 | 现行 | 3 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=1C7D8CDD4B3EF8CA8C7822D99B76EA4F) |
-| 政务与公共数据 | 武汉市2025年试行 | 武汉市公共数据分类分级指南（试行） | 现行 | 3 | [官方来源](https://whsj.wuhan.gov.cn/zwgk/zcfg/gfxwj1/202609/t20260909_2845237.shtml) |
-| 教育 | JY/T 0661—2025 | 教育数据分类分级指南 | 现行 | 7 | [官方来源](https://www.moe.gov.cn/srcsite/A16/s3342/202601/W020260107510856466340.pdf) |
-| 林业草原 | LY/T 2170—2026 | 林业草原网络安全技术要求 | 现行 | 4 | [官方来源](https://hbba.sacinfo.org.cn/portal/online/84104ba1dfe2508a0b00ca3aaac7508a53df73ecac1d9aacd07ec9737d57814a) |
-| 民航 | MH/T 3039—2025 | 民航领域数据分类分级要求 | 现行 | 3 | [官方来源](https://www.caac.gov.cn/XXGK/XXGK/BZGF/HYBZ/202507/P020250724401412250948.pdf) |
-| 气象 | QX/T 757—2025 | 气象数据安全分级指南 | 现行 | 4 | [官方来源](https://www.cma.gov.cn/zfxxgk/gknr/flfgbz/bz/202512/P020251225481554080615.pdf) |
-| 水利 | SL/T 864—2026 | 水利数据分类分级规则 | 现行 | 0 | [官方来源](https://slt.hunan.gov.cn/slt/xxgk/slxw/slxw_1/202601/t20260119_33897364.html) |
-| 水运与船舶 | GB/T 47313—2026 | 智能船舶数据分类、分级与标识 | 现行 | 6 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=0A9BB522D082EC646A28EA1440251AD6) |
-| 汽车 | GB/T 44464—2024 | 汽车数据通用要求 | 现行 | 3 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=D63AAC0203E9B169F74B10E547A3CBCE) |
-| 汽车 | YD/T 6617—2025 | 车联网平台重要数据识别指南 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=490534C38E2AC1A3E06397BE0A0A0AB9) |
-| 汽车 | 第7号令 | 汽车数据安全管理若干规定（试行） | 现行 | 5 | [官方来源](https://www.cac.gov.cn/2021-08/20/c_1631049984897667.htm) |
-| 海洋 | HY/T 0366—2023 | 海洋数据分类分级标准 | 现行 | 0 | [官方来源](https://hbba.sacinfo.org.cn/snDetail/cdcd86a0978b80e6f39effe8784e58df32527753425b78967f2ff90e6b2aaa84) |
-| 生态环境 | HJ 417—2025 | 生态环境信息分类与代码 | 现行 | 2 | [官方来源](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/other/xxbz/202502/t20250220_1102564.shtml) |
-| 电信 | GB/T 42447—2023 | 信息安全技术 电信领域数据安全指南 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=78419327C5FA2389D10516874C69D7CE) |
-| 电信 | YD/T 3802—2025 | 电信领域数据安全分级保护要求 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=490534C38E29C1A3E06397BE0A0A0AB9) |
-| 电信 | YD/T 3867—2024 | 电信领域重要数据识别指南 | 现行 | 7 | [官方来源](https://hubca.miit.gov.cn/zwgk/wlaqgl/art/2025/art_3ab1b8e5a3614e4893438fba11b9ee83.html) |
-| 电信网和互联网 | YD/T 4244—2023 | 电信网和互联网数据分类分级技术要求与测试方法 | 现行 | 0 | [官方来源](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=FE86C10A0D163123E05397BE0A0A2FC5) |
-| 电子商务 | GB/T 42014—2022 | 信息安全技术 网上购物服务数据安全要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=9679A3BF5D736D7FC92FD8157AAAAC82) |
-| 矿山 | KSSJ/AQ11—2023 | 智能化矿山数据融合共享 数据分级定级规范 | 现行 | 3 | [官方来源](https://www.chinamine-safety.gov.cn/xw/zt/2018zt/mkjqryfyy/gzdt_01/202307/W020230704681873630871.pdf) |
-| 科学数据 | GB/T 43705—2025 | 科学数据安全分类分级指南 | 现行 | 4 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=80B39CC3A1E12960B2AB7001C2B9437A) |
-| 科学数据 | 国办发〔2018〕17号 | 科学数据管理办法 | 现行 | 1 | [官方来源](https://www.most.gov.cn/ztzl/zdzx/zcwj/201804/t20180403_5725.html) |
-| 统计 | 2022 年版 | 统计数据分类分级标准规范（2022） | 现行 | 4 | [官方来源](https://www.stats.gov.cn/zs/tjws/jbtjzswd/tjbz/202503/t20250324_1959129.html) |
-| 网络支付 | GB/T 42015—2022 | 信息安全技术 网络支付服务数据安全要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=CEB5771DBBF05ED5EA99EBA50896537F) |
-| 网络音视频 | GB/T 42016—2022 | 信息安全技术 网络音视频服务数据安全要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=20615352AC128FC97F8005161976B921) |
-| 能源 | 2026年版 | 能源行业数据分类分级指南（2026年版） | 现行 | 6 | [官方来源](https://www.nea.gov.cn/20260630/3b456b6f83144abcb989110dcfba4d7d/c.html) |
-| 自然资源与地理信息 | 2025年指南 | 地理信息数据分类分级工作指南（试行） | 已发布 | 0 | [官方来源](https://www.gsjn.gov.cn/zfxxgk/zfbmxxgk/zrzyj/fdzdgknr/zrzyxx/chdlxxgl/art/2025/art_98959233d8c94a2ca55d0cc90c6668f0.html) |
-| 自然资源与地理信息 | 自然资发〔2024〕57号 | 自然资源领域数据安全管理办法 | 现行 | 2 | [官方来源](https://app.www.gov.cn/govdata/gov/202403/30/513508/article.html) |
-| 证券期货业 | GB/T 42775—2023 | 证券期货业数据安全风险防控 数据分类分级指引 | 现行 | 4 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=DB820CE40307DA73731814F2AB0E2DD6) |
-| 证券期货业 | JR/T 0158—2018 | 证券期货业数据分类分级指引 | 已替代 | 0 | [官方来源](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1753&id=3) |
-| 通用 | GB/T 43697—2024 | 数据安全技术 数据分类分级规则 | 现行 | 9 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=F0C385EDC38CBF277AEC021F23126ADE) |
-| 通用 | GB/T 45574—2025 | 数据安全技术 敏感个人信息处理安全要求 | 现行 | 2 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=F9F3A2EBF49E9B4D73AD8C8912986D5A) |
-| 邮政寄递 | GB/T 42013—2022 | 信息安全技术 快递物流服务数据安全要求 | 现行 | 3 | [官方来源](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=CDBCE8F2E4CDE60A86092361A8796178) |
-| 邮政寄递 | YZ/T 0189—2023 | 寄递服务用户个人信息保护要求 | 现行 | 1 | [官方来源](https://gd.spb.gov.cn/gdsyzglj/c106372/c106377/202408/eea8cc4961ff444d86d5497d73b919b0.shtml) |
-| 金融业 | JR/T 0171—2020 | 个人金融信息保护技术规范 | 现行 | 3 | [官方来源](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1856&id=0) |
-| 金融业 | JR/T 0197—2020 | 金融数据安全 数据安全分级指南 | 现行 | 6 | [官方来源](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1873&id=0) |
-| 金融信息服务 | 国信办通字〔2026〕2号 | 金融信息服务数据分类分级指南 | 现行 | 7 | [官方来源](https://www.cac.gov.cn/2026-06/13/c_1782919789934988.htm) |
-| 银行保险业 | 金规〔2024〕24号 | 银行保险机构数据安全管理办法 | 现行 | 4 | [官方来源](https://www.nfra.gov.cn/cn/view/pages/ItemDetail.html?docId=1192308) |
+| 行业 | 标准或文件 | 名称 | 状态 | 登记规则 | 判定 | 数据项 |
+|---|---|---|---|---:|---:|---:|
+| 互联网域名服务 | [YD/T 7441—2026](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=5A166B0E8C362BDAE06397BE0A0A0423) | 互联网域名服务数据分类分级方法 | 现行 | 0 | 23 参考 | 49 |
+| 交通运输 | [GB/T 42017—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=182AA2DDF9F1EB9A69193B9CA528BBC4) | 信息安全技术 网络预约汽车服务数据安全要求 | 现行 | 4 | 20 | 24 |
+| 交通运输 | [交科技规〔2026〕3号](https://xxgk.mot.gov.cn/xzgfxwj/202607/t20260713_4209545.html) | 交通运输数据安全管理办法 | 现行 | 3 | 7 | 10 |
+| 人民银行业务领域 | [中国人民银行令〔2025〕第3号](https://www.pbc.gov.cn/zhengwugongkai/attachDir/2025/11/2025111915275027791.pdf) | 中国人民银行业务领域数据安全管理办法 | 现行 | 4 | 8 | 10 |
+| 公安视频图像 | [GA/T 2369—2026](https://ywtb.mps.gov.cn/gabzh/portal/stdDetail/320329) | 公安视频图像信息数据分类分级指南 | 现行 | 0 | 36 参考 | 67 |
+| 农业 | [NY/T 4261—2022](https://www.moa.gov.cn/ztzl/zhnyzxd/bzgf/xb/202411/P020241122655981957113.pdf) | 农业大数据安全管理指南 | 现行 | 3 | 37 | 17 |
+| 卫生健康 | [2023年试行](https://www.nhc.gov.cn/wjw/tia/202409/ec2aae0087844a5fa61383d434dc0c82.shtml) | 卫生健康行业数据分类分级指南（试行） | 已发布 | 0 | 12 参考 | 16 |
+| 卫生健康 | [GB/T 39725—2020](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=239351905E7B62A7DF537856738247CE) | 信息安全技术 健康医疗数据安全指南 | 现行 | 4 | 14 | 88 |
+| 即时通信 | [GB/T 42012—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=136B8F06A548FAE8ABB375E4C65C1E38) | 信息安全技术 即时通信服务数据安全要求 | 现行 | 2 | 15 | 22 |
+| 基础电信 | [YD/T 3813—2020](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=B80DCDBCBAF0CE3AE05397BE0A0A06D8) | 基础电信企业数据分类分级方法 | 现行 | 2 | 4 | 10 |
+| 基础电信 | [YD/T 4251—2023](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=FE86C10A0D1C3123E05397BE0A0A2FC5) | 电信运营商大数据安全管控分类分级技术要求 | 现行 | 0 | 37 参考 | 30 |
+| 工业 | [SJ/T 12043—2025](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=53F41DDFDC493089E06397BE0A0A51F6) | 工业数据分类分级指南 | 现行 | 0 | 57 参考 | 173 |
+| 工业 | [YD/T 4981—2024](https://oss.jiaozuo.gov.cn/jiaozuo_gxj/upfile/202506/2025061738898197.pdf) | 工业领域重要数据识别指南 | 现行 | 11 | 48 | 33 |
+| 工业互联网 | [GB/T 44462.4—2026](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=7F3CAB698C68BE2407C0FD636C9B75AC) | 工业互联网企业网络安全 第4部分：数据防护要求 | 现行 | 2 | 4 | 10 |
+| 工业互联网 | [YD/T 7344—2026](https://wap.miit.gov.cn/zwgk/zcwj/wjfb/gg/art/2026/art_74c4c2a0052143fcacd282226eedba23.html) | 工业互联网数据安全分类分级要求 | 已发布 | 0 | 64 参考 | 96 |
+| 工业和信息化 | [工信部网安〔2022〕166号](https://www.miit.gov.cn/gyhxxhb/jgsj/wlaqglj/sjaq/art/2022/art_8aefad495b3940f8a3236eef1d83096c.html) | 工业和信息化领域数据安全管理办法（试行） | 现行 | 3 | 24 | 14 |
+| 广播电视 | [GY/T 339.2—2020](https://www.nrta.gov.cn/module/download/downfile.jsp?classid=0&filename=36ceb3f3766f44d78d918b31b0a47184.pdf) | 有线电视网络大数据技术规范 第2部分：平台要求 | 现行 | 1 | 2 | 9 |
+| 政务与公共数据 | [GB/T 39477—2020](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=1C7D8CDD4B3EF8CA8C7822D99B76EA4F) | 信息安全技术 政务信息共享 数据安全技术要求 | 现行 | 3 | 6 | 12 |
+| 政务与公共数据 | [武汉市2025年试行](https://whsj.wuhan.gov.cn/zwgk/zcfg/gfxwj1/202609/t20260909_2845237.shtml) | 武汉市公共数据分类分级指南（试行） | 现行 | 3 | 148 | 112 |
+| 教育 | [JY/T 0661—2025](https://www.moe.gov.cn/srcsite/A16/s3342/202601/W020260107510856466340.pdf) | 教育数据分类分级指南 | 现行 | 7 | 65 | 53 |
+| 林业草原 | [LY/T 2170—2026](https://hbba.sacinfo.org.cn/portal/online/84104ba1dfe2508a0b00ca3aaac7508a53df73ecac1d9aacd07ec9737d57814a) | 林业草原网络安全技术要求 | 现行 | 4 | 4 | 10 |
+| 民航 | [MH/T 3039—2025](https://www.caac.gov.cn/XXGK/XXGK/BZGF/HYBZ/202507/P020250724401412250948.pdf) | 民航领域数据分类分级要求 | 现行 | 4 | 80 | 66 |
+| 气象 | [QX/T 757—2025](https://www.cma.gov.cn/zfxxgk/gknr/flfgbz/bz/202512/P020251225481554080615.pdf) | 气象数据安全分级指南 | 现行 | 4 | 49 | 25 |
+| 水利 | [SL/T 864—2026](https://slt.hunan.gov.cn/slt/xxgk/slxw/slxw_1/202601/t20260119_33897364.html) | 水利数据分类分级规则 | 现行 | 7 | 96 | 200 |
+| 水运与船舶 | [GB/T 47313—2026](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=0A9BB522D082EC646A28EA1440251AD6) | 智能船舶数据分类、分级与标识 | 现行 | 6 | 19 | 16 |
+| 汽车 | [GB/T 44464—2024](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=D63AAC0203E9B169F74B10E547A3CBCE) | 汽车数据通用要求 | 现行 | 3 | 6 | 9 |
+| 汽车 | [YD/T 6617—2025](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=490534C38E2AC1A3E06397BE0A0A0AB9) | 车联网平台重要数据识别指南 | 现行 | 0 | 56 参考 | 93 |
+| 汽车 | [第7号令](https://www.cac.gov.cn/2021-08/20/c_1631049984897667.htm) | 汽车数据安全管理若干规定（试行） | 现行 | 5 | 12 | 17 |
+| 海洋 | [HY/T 0366—2023](https://hbba.sacinfo.org.cn/snDetail/cdcd86a0978b80e6f39effe8784e58df32527753425b78967f2ff90e6b2aaa84) | 海洋数据分类分级标准 | 现行 | 0 | 12 参考 | 20 |
+| 生态环境 | [HJ 417—2025](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/other/xxbz/202502/t20250220_1102564.shtml) | 生态环境信息分类与代码 | 现行 | 2 | 68 | 26 |
+| 电信 | [GB/T 42447—2023](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=78419327C5FA2389D10516874C69D7CE) | 信息安全技术 电信领域数据安全指南 | 现行 | 2 | 2 | 9 |
+| 电信 | [YD/T 3802—2025](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=490534C38E29C1A3E06397BE0A0A0AB9) | 电信领域数据安全分级保护要求 | 现行 | 0 | 97 参考 | 90 |
+| 电信 | [YD/T 3867—2024](https://hubca.miit.gov.cn/zwgk/wlaqgl/art/2025/art_3ab1b8e5a3614e4893438fba11b9ee83.html) | 电信领域重要数据识别指南 | 现行 | 7 | 46 | 30 |
+| 电信网和互联网 | [YD/T 4244—2023](https://std.samr.gov.cn/hb/search/stdHBDetailed?id=FE86C10A0D163123E05397BE0A0A2FC5) | 电信网和互联网数据分类分级技术要求与测试方法 | 现行 | 0 | 15 参考 | 17 |
+| 电子商务 | [GB/T 42014—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=9679A3BF5D736D7FC92FD8157AAAAC82) | 信息安全技术 网上购物服务数据安全要求 | 现行 | 2 | 16 | 24 |
+| 矿山 | [KSSJ/AQ11—2023](https://www.chinamine-safety.gov.cn/xw/zt/2018zt/mkjqryfyy/gzdt_01/202307/W020230704681873630871.pdf) | 智能化矿山数据融合共享 数据分级定级规范 | 现行 | 3 | 30 | 13 |
+| 科学数据 | [GB/T 43705—2025](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=80B39CC3A1E12960B2AB7001C2B9437A) | 科学数据安全分类分级指南 | 现行 | 4 | 7 | 11 |
+| 科学数据 | [国办发〔2018〕17号](https://www.most.gov.cn/ztzl/zdzx/zcwj/201804/t20180403_5725.html) | 科学数据管理办法 | 现行 | 1 | 3 | 10 |
+| 统计 | [2022 年版](https://www.stats.gov.cn/zs/tjws/jbtjzswd/tjbz/202503/t20250324_1959129.html) | 统计数据分类分级标准规范（2022） | 现行 | 4 | 19 | 13 |
+| 网络支付 | [GB/T 42015—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=CEB5771DBBF05ED5EA99EBA50896537F) | 信息安全技术 网络支付服务数据安全要求 | 现行 | 2 | 17 | 24 |
+| 网络音视频 | [GB/T 42016—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=20615352AC128FC97F8005161976B921) | 信息安全技术 网络音视频服务数据安全要求 | 现行 | 2 | 14 | 20 |
+| 能源 | [2026年版](https://www.nea.gov.cn/20260630/3b456b6f83144abcb989110dcfba4d7d/c.html) | 能源行业数据分类分级指南（2026年版） | 现行 | 6 | 43 | 21 |
+| 自然资源与地理信息 | [2025年指南](https://www.gsjn.gov.cn/zfxxgk/zfbmxxgk/zrzyj/fdzdgknr/zrzyxx/chdlxxgl/art/2025/art_98959233d8c94a2ca55d0cc90c6668f0.html) | 地理信息数据分类分级工作指南（试行） | 已发布 | 0 | 75 参考 | 84 |
+| 自然资源与地理信息 | [自然资发〔2024〕57号](https://app.www.gov.cn/govdata/gov/202403/30/513508/article.html) | 自然资源领域数据安全管理办法 | 现行 | 2 | 16 | 14 |
+| 证券期货业 | [GB/T 42775—2023](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=DB820CE40307DA73731814F2AB0E2DD6) | 证券期货业数据安全风险防控 数据分类分级指引 | 现行 | 4 | 7 | 15 |
+| 证券期货业 | [JR/T 0158—2018](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1753&id=3) | 证券期货业数据分类分级指引 | 已替代 | 0 | 18 参考 | 13 |
+| 通用 | [GB/T 43697—2024](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=F0C385EDC38CBF277AEC021F23126ADE) | 数据安全技术 数据分类分级规则 | 现行 | 9 | 126 | 316 |
+| 通用 | [GB/T 45574—2025](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=F9F3A2EBF49E9B4D73AD8C8912986D5A) | 数据安全技术 敏感个人信息处理安全要求 | 现行 | 2 | 21 | 75 |
+| 邮政寄递 | [GB/T 42013—2022](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=CDBCE8F2E4CDE60A86092361A8796178) | 信息安全技术 快递物流服务数据安全要求 | 现行 | 3 | 17 | 28 |
+| 邮政寄递 | [YZ/T 0189—2023](https://gd.spb.gov.cn/gdsyzglj/c106372/c106377/202408/eea8cc4961ff444d86d5497d73b919b0.shtml) | 寄递服务用户个人信息保护要求 | 现行 | 1 | 12 | 16 |
+| 金融业 | [JR/T 0171—2020](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1856&id=0) | 个人金融信息保护技术规范 | 现行 | 3 | 15 | 65 |
+| 金融业 | [JR/T 0197—2020](https://cfstc.pbc.gov.cn/bzgk/detail/?bzId=1873&id=0) | 金融数据安全 数据安全分级指南 | 现行 | 6 | 36 | 319 |
+| 金融信息服务 | [国信办通字〔2026〕2号](https://www.cac.gov.cn/2026-06/13/c_1782919789934988.htm) | 金融信息服务数据分类分级指南 | 现行 | 7 | 69 | 99 |
+| 银行保险业 | [金规〔2024〕24号](https://www.nfra.gov.cn/cn/view/pages/ItemDetail.html?docId=1192308) | 银行保险机构数据安全管理办法 | 现行 | 4 | 10 | 17 |

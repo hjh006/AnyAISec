@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -260,7 +261,7 @@ func postgresContentQuery(table PostgreSQLTable, columns []PostgreSQLColumn, exp
 	}
 	query := "WITH sampled AS MATERIALIZED (SELECT " + strings.Join(projections, ",") + " FROM " + pgx.Identifier{table.Schema, table.Name}.Sanitize() +
 		" WHERE pg_catalog.to_regclass($6)::oid = $7::oid LIMIT $1::integer), bounded AS (SELECT * FROM sampled) SELECT " + strings.Join(counts, ",") + " FROM bounded"
-	return query, []any{postgreSQLContentRowLimit, `^[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,63}$`,
+	return query, []any{postgreSQLContentRowLimit, dataformat.EmailPattern,
 		`^(\+86[- ]?)?1[3-9][0-9]{9}$`, `^[1-9][0-9]{5}(18|19|20)[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx]$`, `^[1-9][0-9]{15,18}$`, pgx.Identifier{table.Schema, table.Name}.Sanitize(), expectedOID}
 }
 

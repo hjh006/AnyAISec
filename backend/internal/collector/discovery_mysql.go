@@ -166,14 +166,22 @@ func discoverMySQL(ctx context.Context, c DiscoveryConfig, dsn string, insecure,
 		}
 		values := make([][]string, len(t.Fields))
 		if i < 10 && len(t.Fields) > 0 {
-			selected := min(len(t.Fields), 16)
+			eligible := make([]int, len(t.Fields))
+			for j := range eligible {
+				eligible[j] = j
+			}
+			indices := sampleColumns(t.Fields, eligible)
+			selected := len(indices)
 			names := make([]string, selected)
-			for j := range selected {
-				names[j] = "LEFT(CAST(" + mysqlIdentifier(t.Fields[j].Name) + " AS CHAR),257)"
+			for j, index := range indices {
+				names[j] = "LEFT(CAST(" + mysqlIdentifier(t.Fields[index].Name) + " AS CHAR),257)"
 			}
 			query := "SELECT " + strings.Join(names, ",") + " FROM " + mysqlIdentifier(c.Database) + "." + mysqlIdentifier(t.Name) + " LIMIT 200"
 			content, ce := tx.QueryContext(ctx, query)
 			if ce == nil {
+				for _, index := range indices {
+					values[index] = []string{}
+				}
 				for content.Next() {
 					dest := make([]any, selected)
 					data := make([]sql.NullString, selected)
@@ -181,12 +189,13 @@ func discoverMySQL(ctx context.Context, c DiscoveryConfig, dsn string, insecure,
 						dest[j] = &data[j]
 					}
 					if content.Scan(dest...) != nil {
+						t.Warnings = append(t.Warnings, "sample_incomplete")
 						break
 					}
 					t.ScannedRows++
 					for j := range selected {
 						if data[j].Valid {
-							values[j] = append(values[j], data[j].String)
+							values[indices[j]] = append(values[indices[j]], data[j].String)
 						}
 					}
 				}

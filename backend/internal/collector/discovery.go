@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
+	"github.com/jackc/pgx/v5"
 )
 
 // DiscoveryRule is evaluated in the customer collector. No sampled values leave it.
@@ -31,6 +31,7 @@ type DiscoveryRule struct {
 	Status     string   `json:"status,omitempty"`
 }
 type DiscoveryHit struct {
+	Basis        string `json:"basis,omitempty"`
 	RuleKey      string `json:"ruleKey"`
 	RuleVersion  int    `json:"ruleVersion"`
 	Category     string `json:"category"`
@@ -39,6 +40,7 @@ type DiscoveryHit struct {
 	ScannedCount int64  `json:"scannedCount"`
 }
 type DiscoveryField struct {
+	Sampled     *int64         `json:"sampled,omitempty"`
 	Name        string         `json:"name"`
 	Type        string         `json:"type"`
 	Comment     string         `json:"comment"`
@@ -47,6 +49,7 @@ type DiscoveryField struct {
 	Hits        []DiscoveryHit `json:"hits"`
 }
 type DiscoveryTable struct {
+	Context           []DiscoveryHit   `json:"context,omitempty"`
 	CatalogRef        string           `json:"catalogRef,omitempty"`
 	Database          string           `json:"database"`
 	Schema            string           `json:"schema"`
@@ -85,9 +88,9 @@ type DiscoveryConfig struct {
 	Rules    []DiscoveryRule `json:"rules"`
 }
 
-func BuiltinDiscoveryRules() []DiscoveryRule {
+func coreDiscoveryRules() []DiscoveryRule {
 	return []DiscoveryRule{
-		{Key: "builtin.email", Version: 1, Name: "邮箱格式", Kind: "regexp", Target: "content", Category: "email", Expression: `^[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,63}$`},
+		{Key: "builtin.email", Version: 1, Name: "邮箱格式", Kind: "regexp", Target: "content", Category: "email", Expression: dataformat.EmailPattern},
 		{Key: "builtin.phone", Version: 1, Name: "中国大陆手机号格式", Kind: "regexp", Target: "content", Category: "phone", Expression: `^(\+86[- ]?)?1[3-9][0-9]{9}$`},
 		{Key: "builtin.national_id", Version: 1, Name: "中国居民身份证格式与校验位", Kind: "regexp", Target: "content", Category: "national_id", Expression: `^[1-9][0-9]{5}(18|19|20)[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx]$`},
 		{Key: "builtin.financial_account", Version: 1, Name: "银行卡格式与Luhn校验", Kind: "regexp", Target: "content", Category: "financial_account", Expression: `^[1-9][0-9]{15,18}$`},
@@ -125,6 +128,15 @@ func ValidateDiscoveryRule(rule DiscoveryRule) error {
 	return nil
 }
 func discoveryMatch(rule DiscoveryRule, value string) bool {
+	if strings.HasPrefix(rule.Key, "builtin.field.") {
+		return fieldPolicyMatches(metadataIndexes(value), rule.Key)
+	}
+	if code, ok := strings.CutPrefix(rule.Key, "builtin.profile."); ok {
+		return matchProfileValue(code, strings.TrimSpace(value))
+	}
+	if code, ok := strings.CutPrefix(rule.Key, "builtin.format."); ok {
+		return matchRecognitionFormat(code, value)
+	}
 	if rule.Target == "content" {
 		switch rule.Key {
 		case "builtin.email", "builtin.phone", "builtin.national_id", "builtin.financial_account":
@@ -163,6 +175,10 @@ func prepareDiscoveryRule(rule DiscoveryRule) DiscoveryRule {
 		rule.compiled, _ = regexp.Compile(rule.Expression)
 		if strings.HasPrefix(rule.Key, "builtin.") && rule.Target == "content" {
 			rule.substring, _ = regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(rule.Expression, "^"), "$"))
+			if rule.substring != nil {
+				// Some formats have alternatives with the same prefix (e.g. 8 and 20 digits).
+				rule.substring.Longest()
+			}
 		}
 	}
 	if rule.Kind == "dictionary" {
@@ -177,30 +193,23 @@ func discoveryFieldHits(f *DiscoveryField, rules []DiscoveryRule, values []strin
 	if f.Hits == nil {
 		f.Hits = []DiscoveryHit{}
 	}
+	names, comments := metadataIndexes(f.Name), metadataIndexes(f.Comment)
 	for _, rule := range rules {
-		var count, scanned int64
-		method := "metadata"
-		if rule.Target == "metadata" {
-			scanned = 1
-			if discoveryMatch(rule, f.Name+" "+f.Comment+" "+f.Type) {
-				count = 1
-			}
-		} else {
-			method = "bounded_customer_sample"
-			for _, v := range values {
-				if len(v) > 256 {
-					continue
-				}
-				scanned++
-				if discoveryMatch(rule, v) {
-					count++
-				}
-			}
+		if rule.Target != "metadata" {
+			continue
 		}
-		if count > 0 {
-			f.Hits = append(f.Hits, DiscoveryHit{RuleKey: rule.Key, RuleVersion: rule.Version, Category: rule.Category, Method: method, MatchCount: count, ScannedCount: scanned})
+		basis := ""
+		if strings.HasPrefix(rule.Key, "builtin.field.") {
+			basis = metadataBasis(fieldPolicyMatches(names, rule.Key), fieldPolicyMatches(comments, rule.Key))
+			if basis == "" {
+				continue
+			}
+		} else if !discoveryMatch(rule, f.Name+" "+f.Comment+" "+f.Type) {
+			continue
 		}
+		f.Hits = append(f.Hits, DiscoveryHit{RuleKey: rule.Key, RuleVersion: rule.Version, Category: rule.Category, Method: "metadata", MatchCount: 1, ScannedCount: 1, Basis: basis})
 	}
+	sampleFieldContent(f, rules, values)
 	if f.Sensitivity == "" {
 		f.Sensitivity = PostgreSQLMetadataSensitivity(f.Name, f.Type, f.Comment)
 	}
@@ -279,122 +288,121 @@ func discoverPostgres(ctx context.Context, c DiscoveryConfig, dsn string, insecu
 	if parseErr != nil || strings.TrimPrefix(u.Path, "/") != c.Database {
 		return DiscoveryResult{}, errors.New("PostgreSQL连接数据库与任务范围不一致")
 	}
-	var rows []PostgreSQLTable
-	var e error
-	if localDocker {
-		rows, e = InspectPostgreSQLDockerSample(ctx, dsn, c.Scopes)
-	} else {
-		rows, e = InspectPostgreSQL(ctx, dsn, c.Scopes, insecure)
-	}
-	if e != nil {
-		return DiscoveryResult{}, e
-	}
 	r := newDiscoveryResult()
 	r.Coverage.Content = "source_aggregate_builtin_only"
 	r.Coverage.Permissions = "observed"
-	r.Coverage.Lineage = "unknown"
-	r.Coverage.Warnings = append(r.Coverage.Warnings, "postgres_custom_rules_metadata_only_use_existing_postgres_content_aggregates")
-	for _, t := range rows {
-		d := blankDiscoveryTable(c.Database, t.Schema, t.Name)
-		d.Comment = t.Comment
-		d.PermissionsStatus = "observed"
-		for _, g := range t.Grants {
-			d.Permissions = append(d.Permissions, g.Grantee+":"+g.Privilege)
+	enabled := map[string]bool{}
+	content := false
+	for _, rule := range c.Rules {
+		enabled[rule.Key] = true
+		content = content || rule.Target == "content"
+	}
+	err := withPostgreSQLCatalog(ctx, dsn, c.Scopes, insecure, localDocker, func(ctx context.Context, tx pgx.Tx, schemas []string) error {
+		tables, ids, err := postgresInspectionSnapshot(ctx, tx, schemas, true)
+		if err != nil {
+			return err
 		}
-		for _, con := range t.Constraints {
-			d.Constraints = append(d.Constraints, con.Name+":"+con.Type+":"+strings.Join(con.Columns, ","))
-		}
-		for _, f := range t.Columns {
-			field := DiscoveryField{Name: f.Name, Type: f.Type, Comment: f.Comment, Nullable: f.Nullable, Sensitivity: f.Sensitivity}
-			discoveryFieldHits(&field, c.Rules, nil)
-			if t.ContentAnalysis != nil {
-				d.ScannedRows = t.ContentAnalysis.RowsScanned
-				for _, cs := range t.ContentAnalysis.Columns {
-					if cs.Column == f.Name {
-						for _, hit := range cs.Matches {
-							if hit.Count > 0 {
-								field.Hits = append(field.Hits, DiscoveryHit{RuleKey: "builtin." + hit.Category, RuleVersion: 1, Category: hit.Category, Method: "source_aggregate", MatchCount: hit.Count, ScannedCount: t.ContentAnalysis.RowsScanned})
+		for i, t := range tables {
+			d := blankDiscoveryTable(c.Database, t.Schema, t.Name)
+			d.Comment = t.Comment
+			d.PermissionsStatus = "observed"
+			for _, g := range t.Grants {
+				d.Permissions = append(d.Permissions, g.Grantee+":"+g.Privilege)
+			}
+			for _, con := range t.Constraints {
+				d.Constraints = append(d.Constraints, con.Name+":"+con.Type+":"+strings.Join(con.Columns, ","))
+			}
+			for _, f := range t.Columns {
+				field := DiscoveryField{Name: f.Name, Type: f.Type, Comment: f.Comment, Nullable: f.Nullable, Sensitivity: f.Sensitivity}
+				discoveryFieldHits(&field, c.Rules, nil)
+				if t.ContentAnalysis != nil {
+					d.ScannedRows = t.ContentAnalysis.RowsScanned
+					for _, cs := range t.ContentAnalysis.Columns {
+						if cs.Column == f.Name {
+							for _, hit := range cs.Matches {
+								if hit.Count > 0 && enabled["builtin."+hit.Category] {
+									field.Hits = append(field.Hits, DiscoveryHit{RuleKey: "builtin." + hit.Category, RuleVersion: 1, Category: hit.Category, Method: "source_aggregate", MatchCount: hit.Count, ScannedCount: cs.NonNullRows})
+								}
 							}
 						}
 					}
 				}
+				d.Fields = append(d.Fields, field)
 			}
-			d.Fields = append(d.Fields, field)
-		}
-		d.Warnings = append(d.Warnings, t.Warnings...)
-		if t.ContentAnalysis != nil {
-			d.Warnings = append(d.Warnings, t.ContentAnalysis.Warnings...)
-		}
-		r.Tables = append(r.Tables, d)
-	}
-	if err := withPostgreSQLCatalog(ctx, dsn, c.Scopes, insecure, localDocker, func(ctx context.Context, tx pgx.Tx, _ []string) error {
-		for i := range r.Tables {
-			if i >= 10 {
-				break
+			d.Warnings = append(d.Warnings, t.Warnings...)
+			if t.ContentAnalysis != nil {
+				d.Warnings = append(d.Warnings, t.ContentAnalysis.Warnings...)
 			}
-			t := &r.Tables[i]
-			n := min(len(t.Fields), 16)
-			if n == 0 {
-				continue
-			}
-			cols := make([]string, n)
-			for j := range n {
-				cols[j] = "pg_catalog.left(" + pgx.Identifier{t.Fields[j].Name}.Sanitize() + "::text,257)"
-			}
-			values := make([][]string, n)
-			err := pgx.BeginFunc(ctx, tx, func(sample pgx.Tx) error {
-				rows, e := sample.Query(ctx, "SELECT "+strings.Join(cols, ",")+" FROM "+pgx.Identifier{t.Schema, t.Name}.Sanitize()+" LIMIT 200")
-				if e != nil {
-					return e
-				}
-				defer rows.Close()
-				for rows.Next() {
-					data := make([]*string, n)
-					dest := make([]any, n)
-					for j := range n {
-						dest[j] = &data[j]
-					}
-					if e = rows.Scan(dest...); e != nil {
-						return e
-					}
-					for j := range n {
-						if data[j] != nil {
-							values[j] = append(values[j], *data[j])
-						}
+			if i < postgreSQLContentTableLimit && content {
+				var eligible []int
+				for index, col := range t.Columns {
+					if col.CanSelect && (profileTypeSupported(col) || slices.Contains([]string{"json", "jsonb", "inet", "cidr", "macaddr", "macaddr8", "uuid", "xml"}, col.BaseType)) {
+						eligible = append(eligible, index)
 					}
 				}
-				return rows.Err()
-			})
-			if err != nil {
-				t.Warnings = append(t.Warnings, "custom_content_sample_unavailable")
-				continue
-			}
-			for j := range n {
-				for _, rule := range c.Rules {
-					if rule.Target != "content" || strings.HasPrefix(rule.Key, "builtin.") {
-						continue
-					}
-					var count int64
-					for _, v := range values[j] {
-						if len(v) <= 256 && discoveryMatch(rule, v) {
-							count++
-						}
-					}
-					if count > 0 {
-						t.Fields[j].Hits = append(t.Fields[j].Hits, DiscoveryHit{RuleKey: rule.Key, RuleVersion: rule.Version, Category: rule.Category, Method: "bounded_customer_sample", MatchCount: count, ScannedCount: int64(len(values[j]))})
+				selected := sampleColumns(d.Fields, eligible)
+				if len(selected) > 0 {
+					if err := samplePostgreSQLTable(ctx, tx, &d, ids[i], selected, c.Rules); err != nil {
+						d.Warnings = append(d.Warnings, "custom_content_sample_unavailable")
+					} else {
+						r.Coverage.Content = "source_aggregate_and_bounded_customer_custom_rules"
 					}
 				}
 			}
+			r.Tables = append(r.Tables, d)
 		}
 		return nil
-	}); err != nil {
-		r.Coverage.Warnings = append(r.Coverage.Warnings, "custom_content_unavailable")
-	}
-	r.Coverage.Content = "source_aggregate_and_bounded_customer_custom_rules"
-	r.Coverage.Warnings = slices.DeleteFunc(r.Coverage.Warnings, func(s string) bool {
-		return s == "postgres_custom_rules_metadata_only_use_existing_postgres_content_aggregates"
 	})
+	if err != nil {
+		return DiscoveryResult{}, err
+	}
 	return r, nil
+}
+
+// Only the customer discovery process may materialize these short prefixes.
+// The managed service's inspection path receives aggregates exclusively.
+func samplePostgreSQLTable(ctx context.Context, tx pgx.Tx, t *DiscoveryTable, oid uint32, selected []int, rules []DiscoveryRule) error {
+	n := len(selected)
+	cols := make([]string, n)
+	values := make([][]string, n)
+	for j, index := range selected {
+		cols[j] = "pg_catalog.left(" + pgx.Identifier{t.Fields[index].Name}.Sanitize() + "::text,257)"
+		values[j] = []string{}
+	}
+	name := pgx.Identifier{t.Schema, t.Name}.Sanitize()
+	var scanned int64
+	err := pgx.BeginFunc(ctx, tx, func(sample pgx.Tx) error {
+		rows, e := sample.Query(ctx, "SELECT "+strings.Join(cols, ",")+" FROM "+name+" WHERE pg_catalog.to_regclass($1)::oid=$2::oid LIMIT 200", name, oid)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		data := make([]*string, n)
+		dest := make([]any, n)
+		for j := range n {
+			dest[j] = &data[j]
+		}
+		for rows.Next() {
+			if e = rows.Scan(dest...); e != nil {
+				return e
+			}
+			scanned++
+			for j, v := range data {
+				if v != nil {
+					values[j] = append(values[j], *v)
+				}
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	t.ScannedRows = max(t.ScannedRows, scanned)
+	for j, index := range selected {
+		sampleFieldContent(&t.Fields[index], rules, values[j])
+	}
+	return nil
 }
 
 // ValidateDiscoveryResult guards the agent boundary, including exact scopes and bounded metadata.
@@ -433,7 +441,7 @@ func ValidateDiscoveryResult(c DiscoveryConfig, r DiscoveryResult) error {
 			}
 			seenFields[f.Name] = true
 			count++
-			if !validText(f.Name, 256) || len(f.Type) > 256 || len(f.Comment) > 2048 || !utf8.ValidString(f.Comment) || len(f.Sensitivity) > 160 || len(f.Hits) > 100+len(BuiltinDiscoveryRules()) {
+			if !validText(f.Name, 256) || len(f.Type) > 256 || len(f.Comment) > 2048 || !utf8.ValidString(f.Comment) || len(f.Sensitivity) > 160 || len(f.Hits) > 100+len(recognition.rules) {
 				return errors.New("字段元数据无效")
 			}
 			for _, h := range f.Hits {

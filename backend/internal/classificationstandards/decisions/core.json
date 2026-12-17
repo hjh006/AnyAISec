@@ -1,0 +1,4286 @@
+{
+  "gbt-43697-2024": [
+    {
+      "kind": "分类",
+      "object": "行业业务数据",
+      "condition": "一项数据既有行业归属，又对应具体业务环节",
+      "result": "先定行业领域，再按业务属性逐层细分",
+      "clause": "5.1–5.2",
+      "ruleId": "industry-business-classification",
+      "terms": [
+        "业务条线",
+        "业务流程",
+        "交易订单"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "有专门要求的数据",
+      "condition": "业务数据同时涉及个人信息等受专门管理的属性",
+      "result": "保留业务分类，并追加专门类别标识",
+      "clause": "5.1–5.2",
+      "ruleId": "industry-business-classification",
+      "terms": [
+        "个人信息",
+        "个人身份",
+        "联系电话"
+      ],
+      "exception": "同一份数据可有多重属性。"
+    },
+    {
+      "kind": "分级",
+      "object": "同一数据的多种风险",
+      "condition": "泄露、篡改、破坏或非法利用等情形对应的影响不同",
+      "result": "分别研判，按照可能造成的最高影响确定级别",
+      "clause": "6.1–6.6",
+      "ruleId": "impact-assessment",
+      "terms": [
+        "保密性",
+        "完整性",
+        "可用性"
+      ],
+      "exception": "核对影响对象与程度，不将多个影响平均。"
+    },
+    {
+      "kind": "分级",
+      "object": "高覆盖或高精度的重要数据",
+      "condition": "已属于重要数据，且对领域、群体或区域覆盖度高，或精度、规模、重要性、深度达到相应程度，并直接影响政治安全。",
+      "result": "核查核心数据条件",
+      "clause": "6.5 a) 5)–6)",
+      "ruleId": "core-data-identification",
+      "level": "core",
+      "terms": [
+        "重要民生",
+        "国家安全"
+      ],
+      "exception": "仅有海量或高精度不足以直接按本项升为核心，另查表 1 和有关部门认定。"
+    },
+    {
+      "kind": "分级",
+      "object": "特定范围或精度规模的数据",
+      "condition": "涉及特定领域、群体、区域或达到相应精度与规模，且受损可能直接危及国家安全、经济运行、社会稳定或公共健康安全",
+      "result": "列为重要数据候选并核对行业目录",
+      "clause": "6.5 b)、6.6 b)、附录 G（规范性）",
+      "ruleId": "important-data-identification",
+      "level": "important",
+      "terms": [
+        "行业目录",
+        "国家安全",
+        "公共利益"
+      ],
+      "exception": "仅损害个体或组织自身权益通常不足以认定。"
+    },
+    {
+      "kind": "分级",
+      "object": "关键信息基础设施运行信息",
+      "condition": "可反映设施的实际运行、网络结构、配置、应急或防护状态，且危害评估符合重要数据条件",
+      "result": "核对重要数据目录",
+      "clause": "6.5 b)、附录 G g)",
+      "ruleId": "cii-operating-data",
+      "level": "important",
+      "terms": [
+        "网络拓扑",
+        "运行状态",
+        "应急预案"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "行业核心业务的支撑数据",
+      "condition": "支撑关键信息基础设施所属行业的核心业务，受损可能直接影响该业务安全运行",
+      "result": "核查重要数据条件",
+      "clause": "6.5 b)、附录 G c)",
+      "ruleId": "cii-operating-data",
+      "level": "important",
+      "terms": [
+        "关键业务",
+        "业务运行"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "未公开的重大安全风险信息",
+      "condition": "可被用于危害重点目标且存在相应直接危害",
+      "result": "核查重要数据条件",
+      "clause": "6.5 b)、附录 G h)",
+      "ruleId": "nonpublic-vulnerability-data",
+      "level": "important",
+      "terms": [
+        "未公开重大漏洞",
+        "安全风险"
+      ],
+      "exception": "同时确认公开状态、涉及对象和潜在影响。"
+    },
+    {
+      "kind": "分级",
+      "object": "其余数据",
+      "condition": "已完成风险评估并排除核心数据、重要数据情形",
+      "result": "归入一般数据",
+      "clause": "6.5 c)、6.6 e)、附录 H（资料性）",
+      "ruleId": "ordinary-grading",
+      "level": "general",
+      "terms": [
+        "内部数据",
+        "个人信息"
+      ],
+      "exception": "一般数据仍可需要较强的内部保护。"
+    },
+    {
+      "kind": "分级",
+      "object": "多字段数据集",
+      "condition": "同一数据集中含多个已定级的数据项",
+      "result": "默认取所含数据项最高级别",
+      "clause": "6.6 d)、附录 I",
+      "ruleId": "derived-and-combined-data",
+      "terms": [
+        "数据表",
+        "明细",
+        "字段"
+      ],
+      "exception": "规模、覆盖度等改变风险时应重新评估。"
+    },
+    {
+      "kind": "复核",
+      "object": "汇聚或衍生结果",
+      "condition": "加工、组合后形成新信息或改变可反映的范围、精度、深度",
+      "result": "以加工结果作为新对象重新判断影响",
+      "clause": "6.6 f)、附录 I",
+      "ruleId": "derived-and-combined-data",
+      "terms": [
+        "用户画像",
+        "预测结果",
+        "汇总报表"
+      ],
+      "exception": "不可机械沿用来源等级。"
+    },
+    {
+      "kind": "复核",
+      "object": "已有分类分级结果",
+      "condition": "使用场景、业务归属、重要程度或潜在危害改变",
+      "result": "复评类别与级别，同步调整目录和标识",
+      "clause": "7.2、附录 J（资料性）",
+      "ruleId": "dynamic-grading",
+      "terms": [
+        "用途变更",
+        "数据共享",
+        "动态更新"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 业务领域",
+      "clause": "5.1 b) 1)、5.2",
+      "condition": "明确实际服务、产品或业务条线。",
+      "result": "按业务领域划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "只有部门名称不能确定数据对应哪一业务。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 责任部门",
+      "clause": "5.1 b) 2)、5.2",
+      "condition": "按管理职责确定归属部门和维护者。",
+      "result": "按责任部门划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "托管或技术运维单位未必是业务责任方。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 描述对象",
+      "clause": "5.1 b) 3)、5.2",
+      "condition": "区分用户、业务活动、经营管理和系统运维。",
+      "result": "按描述对象划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "同一个用户编号作为日志关联键时仍须查个人属性。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 流程环节",
+      "clause": "5.1 b) 4)、5.2",
+      "condition": "按发生阶段或产业链活动分组。",
+      "result": "按流程环节划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "申请、审批、履约、售后要根据记录实际含义区分。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 数据主体",
+      "clause": "5.1 b) 5)、5.2",
+      "condition": "核公共数据、组织数据和个人信息等主体属性。",
+      "result": "按数据主体划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "机构持有的数据仍可能涉及自然人或公共利益。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 内容主题",
+      "clause": "5.1 b) 6)、5.2",
+      "condition": "按内容反映的问题和主题归类。",
+      "result": "按内容主题划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "文件标题及目录名只作线索。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 数据用途",
+      "clause": "5.1 b) 7)、5.2",
+      "condition": "区分原业务使用、分析、服务及其他处理目的。",
+      "result": "按数据用途划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "用途改变时要核原用途与新用途的影响差异。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 处理活动与程度",
+      "clause": "5.1 b) 8)、5.2",
+      "condition": "按收集、存储、使用等活动或原始、加工状态区分。",
+      "result": "按处理活动与程度划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "仅改名或复制不证明敏感性降低。"
+    },
+    {
+      "kind": "分类",
+      "object": "分类维度 · 数据来源",
+      "clause": "5.1 b) 9)、5.2",
+      "condition": "核自主采集、合作提供、公共渠道等真实来源。",
+      "result": "按数据来源划分业务子类，并保留所属行业与关键业务。",
+      "ruleId": "industry-business-classification",
+      "exception": "看得见网页不等于允许任意使用其所有底稿。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 领域",
+      "clause": "6.3 a)、附录 C",
+      "condition": "核行业、业务线、流程与主题。",
+      "result": "识别对哪些关键业务有直接作用。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 群体",
+      "clause": "6.3 b)、附录 C",
+      "condition": "区分个人、组织、系统和资源物资等描述对象。",
+      "result": "记录主体范围和是否存在特定群体。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 区域",
+      "clause": "6.3 c)、附录 C",
+      "condition": "核实际覆盖的行政区和特定区域。",
+      "result": "不能以处理者注册地址代表数据空间范围。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 精度",
+      "clause": "6.3 d)、附录 C",
+      "condition": "核真实数值、空间、时间精确度及测量依据。",
+      "result": "存储小数位或显示格式不证明实际精度。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 规模",
+      "clause": "6.3 e)、附录 C",
+      "condition": "核存储量、去重主体、区域或业务规模及产能口径。",
+      "result": "分别写明计量对象和周期，不将记录行数直接当人数。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 深度",
+      "clause": "6.3 f)、附录 C",
+      "condition": "统计、关联或挖掘后能揭示从前看不到的关系、规律或能力。",
+      "result": "比较加工前后可以推断出的新信息。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 覆盖度",
+      "clause": "6.3 g)、附录 C",
+      "condition": "核领域、对象、地域和时段的覆盖比例与分布。",
+      "result": "注明分母和样本缺口，区分集中覆盖与分散样本。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "分级要素 · 重要性",
+      "clause": "6.3 h)、附录 C",
+      "condition": "核对社会经济发展、公共服务及行业支撑的作用。",
+      "result": "说明中断或失真的后果、持续时间和替代条件。",
+      "ruleId": "impact-assessment",
+      "exception": "单一要素不能脱离受影响对象和可能造成的危害直接定级。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 泄露",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "数据被不应获知的对象看到或扩散。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 篡改",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "信息被改变，可能导致决策失真或权益受损。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 损毁",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "数据不可用或不能及时恢复，关键业务或服务受阻。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 非法获取",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "无相应依据取得资料，造成控制范围外扩。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 非法使用",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "处理活动超出授权或适用目的，改变实际影响。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "复核",
+      "object": "风险情形 · 非法共享",
+      "clause": "6.1、6.4、附录 D",
+      "condition": "向不适当的接收方提供，扩大可接触或关联的范围。",
+      "result": "对照影响对象、危害程度和实际范围记录最高可能影响。",
+      "ruleId": "impact-assessment",
+      "exception": "与其他风险同时存在时逐项评估后就高。"
+    },
+    {
+      "kind": "分级",
+      "object": "国家安全受损",
+      "clause": "6.4.2 a)、6.5 表 1、6.6",
+      "condition": "其他直接危及国家安全的情形，对应一般危害。",
+      "result": "对照重要数据条件及规范性附录 G，核行业目录和有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "important",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "国家安全受损",
+      "clause": "6.4.2 a)、6.5 表 1、6.6",
+      "condition": "涉及其他国家安全重点领域，对应严重危害。",
+      "result": "对照核心数据条件并核有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "core",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "国家安全受损",
+      "clause": "6.4.2 a)、6.5 表 1、6.6",
+      "condition": "直接影响政治安全，对应特别严重危害。",
+      "result": "对照核心数据条件并核有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "core",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "经济运行受损",
+      "clause": "6.4.2 b)、6.5 表 1、6.6",
+      "condition": "经济运行受一般影响，未达到严重程度，对应一般危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "general",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "经济运行受损",
+      "clause": "6.4.2 b)、6.5 表 1、6.6",
+      "condition": "直接危及宏观运行或严重损害行业或地区经济发展，对应严重危害。",
+      "result": "对照重要数据条件及规范性附录 G，核行业目录和有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "important",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "经济运行受损",
+      "clause": "6.4.2 b)、6.5 表 1、6.6",
+      "condition": "关系国民经济命脉，对应特别严重危害。",
+      "result": "对照核心数据条件并核有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "core",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "社会秩序受损",
+      "clause": "6.4.2 c)、6.5 表 1、6.6",
+      "condition": "社会秩序受一般影响，未达到严重程度，对应一般危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "general",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "社会秩序受损",
+      "clause": "6.4.2 c)、6.5 表 1、6.6",
+      "condition": "直接危及社会稳定，对应严重危害。",
+      "result": "对照重要数据条件及规范性附录 G，核行业目录和有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "important",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "社会秩序受损",
+      "clause": "6.4.2 c)、6.5 表 1、6.6",
+      "condition": "关系重要民生，对应特别严重危害。",
+      "result": "对照核心数据条件并核有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "core",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "公共利益受损",
+      "clause": "6.4.2 d)、6.5 表 1、6.6",
+      "condition": "公共利益受一般影响，未达到严重程度，对应一般危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "general",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "公共利益受损",
+      "clause": "6.4.2 d)、6.5 表 1、6.6",
+      "condition": "直接危及公众健康或公共安全，对应严重危害。",
+      "result": "对照重要数据条件及规范性附录 G，核行业目录和有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "important",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "公共利益受损",
+      "clause": "6.4.2 d)、6.5 表 1、6.6",
+      "condition": "关系重大公共利益，对应特别严重危害。",
+      "result": "对照核心数据条件并核有关认定。",
+      "ruleId": "impact-assessment",
+      "exception": "以国家、社会或行业整体利益衡量。多个影响对象取高。",
+      "level": "core",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "组织权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及组织运营、声誉、公信力或知识产权，危害程度为一般，对应一般危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "组织权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及组织运营、声誉、公信力或知识产权，危害程度为严重，对应严重危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "组织权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及组织运营、声誉、公信力或知识产权，危害程度为特别严重，对应特别严重危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及个人财产、人身、隐私或个人信息权益，危害程度为一般，对应一般危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及个人财产、人身、隐私或个人信息权益，危害程度为严重，对应严重危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人权益受损",
+      "clause": "6.4.2 e)、6.5 表 1、6.6",
+      "condition": "仅涉及个人财产、人身、隐私或个人信息权益，危害程度为特别严重，对应特别严重危害。",
+      "result": "仅就该影响落入一般数据，仍须排除其他更高情形。",
+      "ruleId": "impact-assessment",
+      "exception": "涉及大规模个人或组织时加查国家安全、经济运行、社会秩序和公共利益，另核一般数据最低参考级别。",
+      "level": "general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "经评估确定的核心数据",
+      "clause": "6.5 a) 7)",
+      "condition": "有关部门已对该项数据作出有效的核心数据认定。",
+      "result": "按认定范围核核心数据。",
+      "ruleId": "core-data-identification",
+      "exception": "核认定对象、适用版本及生效范围。",
+      "level": "core"
+    },
+    {
+      "kind": "分级",
+      "object": "经评估确定的重要数据",
+      "clause": "6.5 b) 7)、6.6 b)",
+      "condition": "行业领域主管或监管部门已作出适用的重要数据评估认定。",
+      "result": "核认定范围，并按附录 G 复核。",
+      "ruleId": "important-data-identification",
+      "exception": "同名字段不当然属于认定范围。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 国土与自然资源基础",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G a)",
+      "condition": "涉及领土安全、国家统一或能反映国家自然资源基本情况。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核资料范围、公开状态和直接影响。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 战略储备与应急能力",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G b)",
+      "condition": "反映整体战略保障能力或可能严重危害国家安全。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核覆盖、精度以及能否推断实际保障能力。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 市场秩序与行业支撑",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G c)",
+      "condition": "关系关键基础设施所属行业的核心业务或重要经济领域生产。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核真实依赖和对市场秩序的直接影响。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 历史文化与民族特征",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G d)",
+      "condition": "成体系反映语言、历史、风俗或文化遗产等特征。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "个别通用词汇不代表重要历史文化资料。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 重要场所与重点对象",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G e)",
+      "condition": "涉及重点场所的未公开位置或保护资料，泄露可能导致严重损害。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核对象范围、非公开性和具体危害。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 科技竞争与受控技术",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G f)",
+      "condition": "涉及重大创新成果、关键技术实力或受管制物项的特有技术资料。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "确认成果性质、目录范围和竞争力影响，不能泛化至所有代码。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 关键信息基础设施保障",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G g)",
+      "condition": "反映关基的总体运行、安全、核心资产或供应链，可能影响其安全。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "普通单位的相同字段名不能证明关基属性。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 未公开安全风险资料",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G h)",
+      "condition": "未公开重大风险或重点对象相关的辅助资料泄露后可直接危及重点目标。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "按披露状态、目标性质与现实影响复核。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 环境基础与安全",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G i)",
+      "condition": "反映自然、生产生活环境基础状况或关系环境安全。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核未公开的监测覆盖、精度和环境影响。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 资源供给与开发",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G j)",
+      "condition": "体现水、能源、耕地、矿产等的储备、开发和保障状况。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "单条零售记录不足以证明掌握资源供给情况。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 核安全相关资料",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G k)",
+      "condition": "涉及核材料、设施、活动或可能影响核安全。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "由对应主管单位按范围和安全要求核实。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 海外利益与国际合作",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G l)",
+      "condition": "涉及境外资源、通道、人员与组织安全或国际经贸交流的重要利益。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "一般境外订单不当然涉及国家海外利益。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 太空深海极地权益",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G m)",
+      "condition": "涉及相关领域的科研考察、开发利用或人员安全和国家权益。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核项目范围、公开状态以及对实际或潜在权益的影响。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 生物资源与重大公共风险",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G n)",
+      "condition": "涉及重要生物资源、群体遗传特征、生物多样性或重大疫情风险。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核相关主管认定和影响范围，普通个人记录另查敏感性。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 整体经济与公共安全",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G o)",
+      "condition": "反映总体或重点领域经济、产业竞争和金融活动，或显著涉及公众生命安全和群体影响。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "核统计覆盖、重点企业及信息可推断程度。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 群体健康与食品药品安全",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G p)",
+      "condition": "涉及区域群体健康、疾病防治、医疗保障或食品药品安全。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "个体病历先核个人敏感性，形成区域群体规律时重评。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 其他国家安全事项",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G q)",
+      "condition": "其他可能影响国家相关领域安全的资料，包括人工智能安全等。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "具体核对附录 E.1 的影响因素。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "重要数据因素 · 其他重大社会经济影响",
+      "clause": "6.5 b)、6.6 b)、规范性附录 G r)",
+      "condition": "其他可能严重损害经济运行、社会秩序或公共利益的资料。",
+      "result": "已符合 6.5 b) 的基础上，结合该因素核重要数据候选。",
+      "ruleId": "important-data-identification",
+      "exception": "用表 F.1 对照危害程度和基准。另查核心数据条件。",
+      "level": "important"
+    },
+    {
+      "kind": "分级",
+      "object": "个人或组织权益无危害",
+      "clause": "6.6 e)、资料性附录 H.1–H.3",
+      "condition": "仅考虑个人和组织权益且不会造成危害。四级方案的第一级还应核实公共传播属性。",
+      "result": "4 级制参考 1 级，3 级制参考 1 级，2 级制参考 1 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "four": 1,
+        "three": 1,
+        "two": 1
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人或组织权益一般危害",
+      "clause": "6.6 e)、资料性附录 H.1–H.3",
+      "condition": "仅涉及个人或组织的权益，预计造成一般危害。",
+      "result": "4 级制参考 2 级，3 级制参考 1 级，2 级制参考 1 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "four": 2,
+        "three": 1,
+        "two": 1
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人或组织权益严重危害",
+      "clause": "6.6 e)、资料性附录 H.1–H.3",
+      "condition": "仅涉及个人或组织的权益，预计造成严重危害。",
+      "result": "4 级制参考 3 级，3 级制参考 2 级，2 级制参考 1 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "four": 3,
+        "three": 2,
+        "two": 1
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人或组织权益特别严重危害",
+      "clause": "6.6 e)、资料性附录 H.1–H.3",
+      "condition": "仅涉及个人或组织的权益，预计造成特别严重危害。",
+      "result": "4 级制参考 4 级，3 级制参考 3 级，2 级制参考 2 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "four": 4,
+        "three": 3,
+        "two": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "经济运行、社会秩序或公共利益一般危害",
+      "clause": "6.6 e)、资料性附录 H.1–H.3",
+      "condition": "仅对经济运行、社会秩序、公共利益造成一般危害，未直接危及国家安全。",
+      "result": "4 级制参考 4 级，3 级制参考 3 级，2 级制参考 2 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "four": 4,
+        "three": 3,
+        "two": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "敏感个人信息",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "依适用规定确认有敏感个人信息，且所评对象仍属于一般数据。",
+      "result": "4 级制不低于 4 级，3 级制不低于 3 级，2 级制不低于 2 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 4,
+        "three": 3,
+        "two": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "一般个人信息",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "确认属于一般个人信息，另查结合后是否涉及敏感属性。",
+      "result": "4 级制不低于 2 级，3 级制不低于 2 级，2 级制未按该类型单列下限。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 2,
+        "three": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "内部员工个人信息",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "属于本组织内部员工的个人信息，同时核个人信息类别。",
+      "result": "4 级制不低于 2 级，3 级制未按该类型单列下限，2 级制未按该类型单列下限。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "去标识化个人信息",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "移除直接标识，但凭额外信息仍可能对应个人。",
+      "result": "4 级制不低于 2 级，3 级制未按该类型单列下限，2 级制未按该类型单列下限。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人标签信息",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "分析加工得到的标签仍与个人相关。",
+      "result": "4 级制不低于 2 级，3 级制未按该类型单列下限，2 级制未按该类型单列下限。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "有条件开放或共享的公共数据",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "适用目录或授权文件明确限制开放或共享条件。",
+      "result": "4 级制不低于 2 级，3 级制不低于 2 级，2 级制未按该类型单列下限。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 2,
+        "three": 2
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "禁止开放或共享的公共数据",
+      "clause": "6.6 e)、资料性附录 H.4",
+      "condition": "适用目录或有关要求明确禁止开放或共享。",
+      "result": "4 级制不低于 4 级，3 级制不低于 3 级，2 级制不低于 2 级。",
+      "ruleId": "ordinary-grading",
+      "exception": "仅适用于一般数据，按选定方案同时核影响和所有适用下限，取最高。未单列不表示可降级。",
+      "terms": [
+        "最低参考级别",
+        "一般数据细分"
+      ],
+      "level": "general",
+      "subgrade": {
+        "minimum": true,
+        "four": 4,
+        "three": 3,
+        "two": 2
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "原始数据",
+      "clause": "6.6 f)、附录 I 表 I.1",
+      "condition": "仍为原本形式和内容的采集结果。",
+      "result": "按第 6 章核来源、分级要素和实际影响，保留初始判断。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "加工方式不能代替对结果本身的实际影响分析。"
+    },
+    {
+      "kind": "复核",
+      "object": "脱敏数据",
+      "clause": "6.6 f)、附录 I 表 I.1",
+      "condition": "经过处理降低了识别能力或信息敏感性。",
+      "result": "证实风险下降后可考虑调低，核是否仍能借其他资料还原及适用下限。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "加工方式不能代替对结果本身的实际影响分析。"
+    },
+    {
+      "kind": "复核",
+      "object": "标签数据",
+      "clause": "6.6 f)、附录 I 表 I.1",
+      "condition": "通过分析或画像生成属性、偏好或关系标签。",
+      "result": "比较推断深度和可识别性，可升可降，个人标签再查 H.4。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "加工方式不能代替对结果本身的实际影响分析。"
+    },
+    {
+      "kind": "复核",
+      "object": "统计数据",
+      "clause": "6.6 f)、附录 I 表 I.1",
+      "condition": "由多个对象加工成统计指标、报表或分析成果。",
+      "result": "一般统计特征可降低影响，揭示未公开经济或行业趋势则可能上调。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "加工方式不能代替对结果本身的实际影响分析。"
+    },
+    {
+      "kind": "复核",
+      "object": "融合数据",
+      "clause": "6.6 f)、附录 I 表 I.1",
+      "condition": "跨业务、区域、群体或领域关联并产生新的结果。",
+      "result": "规模和推断深度上升时核调高，确认识别能力下降时再核调低。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "加工方式不能代替对结果本身的实际影响分析。"
+    },
+    {
+      "kind": "复核",
+      "object": "跨行业流转",
+      "clause": "6.6 g)",
+      "condition": "原有数据流转至其他行业使用。",
+      "result": "原则上参考来源行业的分级规则。",
+      "ruleId": "derived-and-combined-data",
+      "exception": "如与其他行业资料融合加工，则按衍生数据重新判断。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 规模变化",
+      "clause": "6.6 h)、7.2、附录 J a)",
+      "condition": "人数、区域或业务规模改变使原等级不再适用。",
+      "result": "重算统计周期和去重数量，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 场景或时效变化",
+      "clause": "6.6 h)、7.2、附录 J b)",
+      "condition": "原内容未变但时效、规模、用途或处理方式明显改变。",
+      "result": "比较接收方、可利用性及现实影响，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 原数据合并",
+      "clause": "6.6 h)、7.2、附录 J c)",
+      "condition": "直接拼接多批原始资料。",
+      "result": "重算总体覆盖和去重规模，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 部分选取合并",
+      "clause": "6.6 h)、7.2、附录 J d)",
+      "condition": "抽取不同资料的部分内容重新合并。",
+      "result": "核新增字段组合和可关联范围，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 融合出新类型",
+      "clause": "6.6 h)、7.2、附录 J e)",
+      "condition": "跨类型融合后产生新的信息类别。",
+      "result": "重新分类并分析衍生结果可揭示的内容，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 脱敏删除或匿名处理",
+      "clause": "6.6 h)、7.2、附录 J f)",
+      "condition": "移除关键字段、脱敏、去标识或进行匿名化。",
+      "result": "验证残余识别风险，保留源数据与交付版本的判断，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 安全事件",
+      "clause": "6.6 h)、7.2、附录 J g)",
+      "condition": "事件使原先估计的敏感程度发生变化。",
+      "result": "依实际后果和影响范围复核，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 主管要求变化",
+      "clause": "6.6 h)、7.2、附录 J h)",
+      "condition": "新的国家或行业要求使原分级失效。",
+      "result": "记录适用依据和版本，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "复核",
+      "object": "动态更新 · 其他调整",
+      "clause": "6.6 h)、7.2、附录 J i)",
+      "condition": "其他需要调整数据安全级别的情况。",
+      "result": "补充变更理由和审核材料，同步复核下游使用和标识。",
+      "ruleId": "dynamic-grading",
+      "exception": "保留变更前后的证据，不能仅据动作名称自动降级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人基本资料",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "记录自然人基本情况或联系方式，公开的机构联系方式和独立代码表另判。",
+      "result": "按个人基本资料登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人身份信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "法定或业务证件指向实际持证人，号码、证件影像和核验结果各自判断。",
+      "result": "按个人身份信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别生物识别信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "生物样本或提取特征用于或能够关联个人身份，原始采集与比对模板分开核。",
+      "result": "按个人生物识别信息 / 生物识别信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别网络身份标识信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "网络活动中代表用户身份或账号资料。金融账户另按财产信息细分。",
+      "result": "按网络身份标识信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别健康状况信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "记录个人基础生理或身体情况。区分日常体测和疾病诊疗，不按测量值本身推断病情。",
+      "result": "按个人健康生理信息 / 健康状况信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别医疗健康信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "诊疗及健康服务中形成的个人记录或能揭示健康、疾病和风险的资料。",
+      "result": "按个人健康生理信息 / 医疗健康信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人教育信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "反映个人学习、受训或取得教育资质的经历，学校统计及教学资料另判。",
+      "result": "按个人教育工作信息 / 个人教育信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人工作信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "个人求职、任职、薪酬与履职记录，组织编制和岗位说明不直接代表个人。",
+      "result": "按个人教育工作信息 / 个人工作信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别金融账户信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "个人金融账户与账户鉴别资料。账号、介质号码、产品编号和交易分开确认。",
+      "result": "按个人财产信息 / 金融账户信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人交易信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "交易过程或消费行为中的个人信息，产品说明及不含个人的价格目录另列。",
+      "result": "按个人财产信息 / 个人交易信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人资产信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "体现个人拥有的有形或虚拟财产、收入、资金及缴费情况。",
+      "result": "按个人财产信息 / 个人资产信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人借贷信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "记录个人借贷、归还、债务、信用或担保情况，分清资格额度与实际负债。",
+      "result": "按个人财产信息 / 个人借贷信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别身份鉴别信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "用于验证特定自然人的身份或权限，需区分身份标识、鉴别材料和单纯验证状态。",
+      "result": "按身份鉴别信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人通信信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "区分通信事件、正文和元数据，按双方身份、实际信息和汇聚关系复核。",
+      "result": "按个人通信信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别联系人信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "能反映个人与家庭成员、同事或社交对象之间的联系，需分开记录各个主体。",
+      "result": "按联系人信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人操作记录",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "用户实际操作的时间、内容或服务记录，后台自动作业与汇总指标另查。",
+      "result": "按个人上网记录 / 个人操作记录登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别业务行为数据",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "记录用户在特定在线业务内的实际行为或业务进度，区分通用操作和交易事实。",
+      "result": "按个人上网记录 / 业务行为数据登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别可变更的唯一设备识别码",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "应用或系统侧用于区分终端、可受重置或作用域变化影响的标识。",
+      "result": "按个人设备信息 / 可变更的唯一设备识别码登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别硬件与网络接口标识",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "表 B.1 将部分硬件标识列入不可变更类示例，实际应区分固定、随机、轮换与复用情形。",
+      "result": "按个人设备信息 / 硬件与网络接口标识登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别应用软件列表",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "可还原特定用户终端上实际安装的软件清单，公开应用商店条目和企业授权目录另列。",
+      "result": "按个人设备信息 / 应用软件列表登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别粗略位置信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "只定位至行政区、城市等较粗范围，不能单凭经纬度格式认定精准定位。",
+      "result": "按个人位置信息 / 粗略位置信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别行踪轨迹信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "按本人在多个时点的活动地点和移动变化识别连续轨迹。单点精准定位仍有独立敏感属性。",
+      "result": "按个人位置信息 / 行踪轨迹信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别住宿出行信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "对应实际个人的住宿或交通出行情况，订票计划与已履约的行程需拆开。",
+      "result": "按个人位置信息 / 住宿出行信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人标签信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "分析行为资料后生成可描述个人特征、偏好或关系的标签，区分原始记录和推测结论。",
+      "result": "按个人标签信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别个人运动信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "对应个人运动活动的测量和行为资料，区分日常运动、连续位置和医疗监测。",
+      "result": "按个人运动信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    },
+    {
+      "kind": "分类",
+      "object": "识别其他个人信息",
+      "clause": "5.1、5.2、资料性附录 B 表 B.1",
+      "condition": "其他可关联个人的信息按具体含义审查，另核敏感个人信息的法定和损害条件。",
+      "result": "按其他个人信息登记，保留业务分类。",
+      "ruleId": "industry-business-classification",
+      "exception": "这些是分类示例。核可识别性、敏感性和适用的行业要求，再用第 6 章判级。"
+    }
+  ],
+  "gbt-45574-2025": [
+    {
+      "kind": "分类",
+      "object": "生物识别信息",
+      "condition": "将自然人的生理、生物或行为特征进行技术处理，所得信息能单独或结合其他信息识别本人。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 a)、表 A.1 注 a 至 d",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "人脸特征",
+        "指纹",
+        "声纹"
+      ],
+      "exception": "核实是否具备识别用途，普通照片需结合使用场景。"
+    },
+    {
+      "kind": "分类",
+      "object": "行踪轨迹",
+      "condition": "可将同一人的多个时点和地点串成连续的活动轨迹。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 f) 及注 2、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "定位记录",
+        "行程",
+        "经纬度"
+      ],
+      "exception": "特定职业如外卖员和快递员为履约使用的场景见 4.2 f) 注 2。另作画像、履约后追踪及其他敏感类别须单独判。"
+    },
+    {
+      "kind": "分类",
+      "object": "医疗健康信息",
+      "condition": "记录特定自然人的病情、诊疗或健康情况",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 d)、表 A.1 注 e",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "病历",
+        "诊断",
+        "检查报告"
+      ],
+      "exception": "单独的基本体质信息需核与个人疾病、就诊的关联性。"
+    },
+    {
+      "kind": "分类",
+      "object": "金融账户信息",
+      "condition": "信息关联特定个人的金融账户或资金情况，存在相应财产安全风险",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 e)、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "银行账号",
+        "账户余额",
+        "支付账户"
+      ],
+      "exception": "需核实信息语义，单凭字段名不足以定性。"
+    },
+    {
+      "kind": "分类",
+      "object": "未成年人个人信息",
+      "condition": "信息指向不满 14 周岁的未成年人",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 g)、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "出生日期",
+        "年龄",
+        "儿童信息"
+      ],
+      "exception": "年龄达到 14 周岁后仍须核对其他敏感属性。",
+      "threshold": {
+        "metric": "处理时年龄",
+        "unit": "周岁",
+        "op": "<",
+        "value": 14
+      }
+    },
+    {
+      "kind": "分类",
+      "object": "其他高风险个人信息",
+      "condition": "泄露或遭非法使用容易损害人格尊严，或危及人身、财产安全",
+      "result": "识别为敏感个人信息",
+      "clause": "4.1 a)、4.2 h)、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "level": "sensitive-pi",
+      "terms": [
+        "人格尊严",
+        "人身安全",
+        "财产安全"
+      ],
+      "exception": "核对实际用途和损害后果。"
+    },
+    {
+      "kind": "分类",
+      "object": "关联后的个人信息",
+      "condition": "多项一般个人信息汇聚后，整体符合 4.1 a) 中任一损害条件。",
+      "result": "按敏感个人信息保护组合结果",
+      "clause": "4.1 c)",
+      "ruleId": "sensitive-pi-combination",
+      "level": "sensitive-pi",
+      "terms": [
+        "用户画像",
+        "关联推断"
+      ],
+      "exception": "检查接收方可用的其他资料，分开记录单字段和关联结果的判断。"
+    },
+    {
+      "kind": "分类",
+      "object": "宗教信仰信息",
+      "condition": "资料指向具体个人的信仰、所属宗教团体、宗教职务、活动或习俗。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 b)、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "公开的场所清单不直接体现个人信仰。",
+      "terms": [
+        "宗教活动",
+        "宗教组织"
+      ],
+      "level": "sensitive-pi"
+    },
+    {
+      "kind": "分类",
+      "object": "特定身份信息",
+      "condition": "涉及显著影响个人尊严、社会评价或其他不适宜公开的身份。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.2 c)、表 A.1",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "一般的岗位、职级或部门不可只凭字段名认定。",
+      "terms": [
+        "残障人士",
+        "职业身份"
+      ],
+      "level": "sensitive-pi"
+    },
+    {
+      "kind": "分类",
+      "object": "人格尊严受损风险",
+      "condition": "个人信息泄露或被非法使用后，易造成名誉损害或基于身份、健康等信息的歧视性待遇。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.1 a) 1)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "核是实际能对应个人的特征还是群体统计。",
+      "terms": [
+        "人格尊严"
+      ],
+      "level": "sensitive-pi"
+    },
+    {
+      "kind": "分类",
+      "object": "人身安全受损风险",
+      "condition": "个人信息泄露或被非法使用后，易使具体个人遭受跟踪、骚扰等人身危害。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.1 a) 2)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "核暴露的位置、时效和他人能否锁定本人。",
+      "terms": [
+        "人身安全"
+      ],
+      "level": "sensitive-pi"
+    },
+    {
+      "kind": "分类",
+      "object": "财产安全受损风险",
+      "condition": "个人信息泄露或被非法使用后，易导致账户资金等个人财产受损。",
+      "result": "识别为敏感个人信息",
+      "clause": "4.1 a) 3)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "核关联账户及实际损害路径，不能只按是否有金额判。",
+      "terms": [
+        "财产安全"
+      ],
+      "level": "sensitive-pi"
+    },
+    {
+      "kind": "复核",
+      "object": "例外及适用顺序",
+      "condition": "有充分理由及证据证明达不到 4.1 a) 的任一损害条件。",
+      "result": "在无法定要求冲突时可不识别为敏感，记录证据并复核其他用途及汇聚情形。",
+      "clause": "4.1 b) 注 4、4.1 d)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "法律法规已规定为敏感的从其规定，不能用证据不足、只删姓名或未发生事故作为理由。",
+      "terms": [
+        "例外",
+        "充分证据"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "基本体质信息",
+      "condition": "血压、身高等指标关联个人疾病或在诊疗中形成。",
+      "result": "识别为敏感个人信息",
+      "clause": "表 A.1 注 e、4.2 d)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "另有未满 14 周岁等属性时同时记录。",
+      "terms": [
+        "体重",
+        "血压",
+        "血型",
+        "肺活量",
+        "身高"
+      ],
+      "level": "sensitive-pi",
+      "steps": [
+        {
+          "question": "体质指标与本人疾病或医疗就诊的关系",
+          "answer": "与疾病或就诊有关"
+        }
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "基本体质信息",
+      "condition": "有依据确认这些基础指标与个人疾病、医疗就诊均无关。",
+      "result": "可不因基本体质这一项认定敏感。",
+      "clause": "表 A.1 注 e、4.1",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "再排查儿童信息、其他风险和汇聚效果。",
+      "terms": [
+        "日常记录",
+        "体质"
+      ],
+      "steps": [
+        {
+          "question": "体质指标与本人疾病或医疗就诊的关系",
+          "answer": "已确认均无关"
+        }
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "基本体质信息",
+      "condition": "缺少采集用途或来源，不能确认关联。",
+      "result": "补查采集环节、人员范围及与病历的关联。",
+      "clause": "表 A.1 注 e、4.1",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "未知不等于无关。",
+      "terms": [
+        "来源"
+      ],
+      "steps": [
+        {
+          "question": "体质指标与本人疾病或医疗就诊的关系",
+          "answer": "暂时无法确认"
+        }
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "定位精度与连续性",
+      "condition": "通过移动终端的精准位置权限取得个人的单点位置。",
+      "result": "识别为敏感个人信息",
+      "clause": "表 A.1 注 f、4.2 h)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "单点不必构成连续轨迹也可命中其他敏感个人信息。",
+      "terms": [
+        "GPS",
+        "精准定位"
+      ],
+      "level": "sensitive-pi",
+      "steps": [
+        {
+          "question": "这条定位信息如何形成",
+          "answer": "终端精准定位，单点"
+        }
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "定位精度与连续性",
+      "condition": "连续精准点可以还原同一人的行动，且不属于特定职业履约例外。",
+      "result": "识别为敏感个人信息",
+      "clause": "表 A.1 注 f、4.2 f)",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "保留时间和对象关联依据。仅有多条无法串联的点需分别核定位精度。",
+      "terms": [
+        "轨迹",
+        "连续定位"
+      ],
+      "level": "sensitive-pi",
+      "steps": [
+        {
+          "question": "这条定位信息如何形成",
+          "answer": "连续可还原行动，非履约例外"
+        }
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "定位精度与连续性",
+      "condition": "仅从网络地址估算粗略地理范围。",
+      "result": "不适用精准定位这一判据。",
+      "clause": "表 A.1 注 f、4.1",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "与账号、地点等合并后仍按整体复核。",
+      "terms": [
+        "IP定位",
+        "粗略位置"
+      ],
+      "steps": [
+        {
+          "question": "这条定位信息如何形成",
+          "answer": "仅网络地址测算的粗略位置"
+        }
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "定位精度与连续性",
+      "condition": "外卖或快递等特定职业的轨迹用于服务履约。",
+      "result": "该场景按行踪轨迹的例外核对，不据此整体降级。",
+      "clause": "4.2 f) 注 2、表 A.1 注 f",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "履约以外用途不沿用例外。另行核查每个点是否落入精准定位或其他类别。",
+      "terms": [
+        "配送履约",
+        "快递员"
+      ],
+      "steps": [
+        {
+          "question": "这条定位信息如何形成",
+          "answer": "特定职业轨迹，仅履约"
+        }
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "定位精度与连续性",
+      "condition": "精度、来源或可关联的主体不明确。",
+      "result": "查授权来源、实际精度与主体映射后再判。",
+      "clause": "4.1、表 A.1 注 f",
+      "ruleId": "sensitive-pi-identification",
+      "exception": "字段单位和小数位数本身不能证明真实精度。",
+      "terms": [
+        "未知精度"
+      ],
+      "steps": [
+        {
+          "question": "这条定位信息如何形成",
+          "answer": "其他或证据不足"
+        }
+      ]
+    }
+  ],
+  "jrt-0197-2020": [
+    {
+      "kind": "复核",
+      "object": "金融数据项与数据集",
+      "condition": "泄露、篡改或业务中断造成的影响不同，或客户范围、金额、数据量显著放大",
+      "result": "分别评估三种安全属性，复核是否需要从高定级",
+      "clause": "5.2、5.3.2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "交易金额",
+        "账户数量",
+        "客户规模",
+        "数据集"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "主管部门确定的重要数据",
+      "condition": "已依据主管部门规定被识别为重要数据",
+      "result": "安全级别不得低于 5 级",
+      "clause": "5.3.1–5.3.2",
+      "ruleId": "highest-financial-grade",
+      "level": "l5",
+      "terms": [
+        "重要数据目录"
+      ],
+      "exception": "反向推断不成立，机构标为 5 级不等于已被认定为重要数据。"
+    },
+    {
+      "kind": "分级",
+      "object": "事关国家安全或公众权益的数据",
+      "condition": "受损危及国家安全，或会对公众权益造成严重影响",
+      "result": "对照 5 级",
+      "clause": "5.3.1–5.3.2",
+      "ruleId": "highest-financial-grade",
+      "level": "l5",
+      "terms": [
+        "国家安全",
+        "公众权益"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "C3 类个人金融信息",
+      "condition": "经业务核实属于 C3 类鉴别信息等",
+      "result": "以 4 级为定级参考",
+      "clause": "5.3.1–5.3.2、表 2",
+      "ruleId": "personal-finance-c3",
+      "level": "l4",
+      "terms": [
+        "支付密码",
+        "银行卡密码",
+        "鉴别用人脸特征",
+        "指纹"
+      ],
+      "exception": "若触发五级条件，按更高等级复核。"
+    },
+    {
+      "kind": "分级",
+      "object": "C2 类个人金融信息",
+      "condition": "已识别为 C2 类身份、账户、交易或借贷等信息",
+      "result": "以 3 级为定级参考",
+      "clause": "5.3.1–5.3.2、表 2",
+      "ruleId": "personal-finance-c2",
+      "level": "l3",
+      "terms": [
+        "身份证号",
+        "手机号",
+        "支付账号",
+        "交易流水",
+        "贷款"
+      ],
+      "exception": "规模、客户范围和影响加重时从高复核。"
+    },
+    {
+      "kind": "分级",
+      "object": "C1 类个人金融信息",
+      "condition": "已排除 C2、C3 类，且符合 C1 类条件",
+      "result": "以 2 级为定级参考",
+      "clause": "5.3.1–5.3.2、表 2",
+      "ruleId": "personal-finance-c1",
+      "level": "l2",
+      "terms": [
+        "开户机构",
+        "开户时间",
+        "支付标记"
+      ],
+      "exception": "与其他信息组合后重新评估。"
+    },
+    {
+      "kind": "分级",
+      "object": "公开金融资料",
+      "condition": "公众可合法取得该版本，受损影响也很小",
+      "result": "对照 1 级",
+      "clause": "5.3.1、表 2",
+      "ruleId": "public-financial-data",
+      "level": "l1",
+      "terms": [
+        "公开信息",
+        "产品公告"
+      ],
+      "exception": "若篡改或不可用会造成较大损失，需另评。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 国家安全",
+      "condition": "没有造成国家安全损害。",
+      "result": "无损害对应最低参考 1 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "无损害"
+        ],
+        "review": "参考 1 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 国家安全",
+      "condition": "存在轻微的国家安全损害。",
+      "result": "轻微损害对应最低参考 5 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "轻微损害"
+        ],
+        "review": "参考 5 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 国家安全",
+      "condition": "影响已达到一般损害程度。",
+      "result": "一般损害对应最低参考 5 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "一般损害"
+        ],
+        "review": "参考 5 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 国家安全",
+      "condition": "发生危及国家安全、重大国家利益受损等严重情形。",
+      "result": "严重损害对应最低参考 5 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "严重损害"
+        ],
+        "review": "参考 5 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 公众权益",
+      "condition": "公众权益未受损。",
+      "result": "无损害对应最低参考 1 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "公众权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "公众权益",
+        "degrees": [
+          "无损害"
+        ],
+        "review": "参考 1 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 公众权益",
+      "condition": "市场秩序等受到有限干扰。",
+      "result": "轻微损害对应最低参考 3 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "公众权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "公众权益",
+        "degrees": [
+          "轻微损害"
+        ],
+        "review": "参考 3 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 公众权益",
+      "condition": "造成市场秩序受损或地区范围群体争议等。",
+      "result": "一般损害对应最低参考 4 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "公众权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "公众权益",
+        "degrees": [
+          "一般损害"
+        ],
+        "review": "参考 4 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 公众权益",
+      "condition": "严重破坏金融市场秩序或影响大范围社会公众。",
+      "result": "严重损害对应最低参考 5 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "公众权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "公众权益",
+        "degrees": [
+          "严重损害"
+        ],
+        "review": "参考 5 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 个人隐私",
+      "condition": "未影响个人隐私。",
+      "result": "无损害对应最低参考 1 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "个人隐私"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "个人隐私",
+        "degrees": [
+          "无损害"
+        ],
+        "review": "参考 1 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 个人隐私",
+      "condition": "影响范围有限且损害轻微。",
+      "result": "轻微损害对应最低参考 2 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "个人隐私"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "个人隐私",
+        "degrees": [
+          "轻微损害"
+        ],
+        "review": "参考 2 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 个人隐私",
+      "condition": "一定规模的个人资料泄露、滥用或权益受损。",
+      "result": "一般损害对应最低参考 3 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "个人隐私"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "个人隐私",
+        "degrees": [
+          "一般损害"
+        ],
+        "review": "参考 3 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 个人隐私",
+      "condition": "个人信息安全风险重大或严重损害个人隐私。",
+      "result": "严重损害对应最低参考 4 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "个人隐私"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "个人隐私",
+        "degrees": [
+          "严重损害"
+        ],
+        "review": "参考 4 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 企业合法权益",
+      "condition": "企业合法权益未受损。",
+      "result": "无损害对应最低参考 1 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "企业合法权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "企业合法权益",
+        "degrees": [
+          "无损害"
+        ],
+        "review": "参考 1 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 企业合法权益",
+      "condition": "对机构权益造成轻微影响。",
+      "result": "轻微损害对应最低参考 2 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "企业合法权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "企业合法权益",
+        "degrees": [
+          "轻微损害"
+        ],
+        "review": "参考 2 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 企业合法权益",
+      "condition": "部分业务受阻或机构面临监管处罚。",
+      "result": "一般损害对应最低参考 3 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "企业合法权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "企业合法权益",
+        "degrees": [
+          "一般损害"
+        ],
+        "review": "参考 3 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据影响 · 企业合法权益",
+      "condition": "关键业务不能正常运行或机构受到严重处罚。",
+      "result": "严重损害对应最低参考 4 级。",
+      "clause": "5.2、5.3 表 1、表 2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "企业合法权益"
+      ],
+      "exception": "这里仅比较当前对象，其他对象、已认定重要数据或个人金融信息可能要求更高等级。",
+      "impact": {
+        "target": "企业合法权益",
+        "degrees": [
+          "严重损害"
+        ],
+        "review": "参考 4 级"
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融定级主要依据",
+      "condition": "明确保密、完整、可用三方面受损后的影响和该项业务最重视的属性。",
+      "result": "按业务侧重选择主要依据。三方面要求接近时优先看保密性评估。",
+      "clause": "5.2.1、5.2.2",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "保密性",
+        "完整性",
+        "可用性"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据重新定级",
+      "condition": "内容、时效、数量、用途、加工方式或监管要求变化，或数据汇集后原等级不再合适。",
+      "result": "重新按资产梳理、影响评估和机构审议流程核定，并保留前后版本。",
+      "clause": "5.4.3、5.5",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "复核周期",
+        "用途变更",
+        "聚合"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "金融加工前后示例",
+      "condition": "原先独立的资料汇合，暴露新的业务联系。",
+      "result": "示例从 3 级调整为 4 级。",
+      "clause": "5.5、资料性附录 B 表 B.1",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "升降级",
+        "汇聚",
+        "脱敏"
+      ],
+      "exception": "须验证变化对实际影响的作用，不能套用固定升降幅度。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融加工前后示例",
+      "condition": "生产明细经脱敏供内部管理使用。",
+      "result": "示例从 3 级调整为 2 级。",
+      "clause": "5.5、资料性附录 B 表 B.1",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "升降级",
+        "汇聚",
+        "脱敏"
+      ],
+      "exception": "须验证变化对实际影响的作用，不能套用固定升降幅度。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融加工前后示例",
+      "condition": "汇聚或事件使特定机构的数据敏感性提高。",
+      "result": "示例从 2 级调整为 4 级。",
+      "clause": "5.5、资料性附录 B 表 B.1",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "升降级",
+        "汇聚",
+        "脱敏"
+      ],
+      "exception": "须验证变化对实际影响的作用，不能套用固定升降幅度。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融加工前后示例",
+      "condition": "去除个人直接标识或商业秘密，或经过特定时间风险下降。",
+      "result": "示例从 4 级调整为 2 级。",
+      "clause": "5.5、资料性附录 B 表 B.1",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "升降级",
+        "汇聚",
+        "脱敏"
+      ],
+      "exception": "须验证变化对实际影响的作用，不能套用固定升降幅度。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "涉及国家安全、国防利益或对外关系的重大损害。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "国家财产、公共利益或个人合法利益受损。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "妨碍国家防范、处理重大违法犯罪活动。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "干扰依法调查或行政管理、审计监督。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "危及重要基础设施及政府信息系统的安全。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "使经济秩序或金融安全面临危险。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融重要数据识别线索",
+      "condition": "经汇集或推算可能还原国家秘密或敏感内容。",
+      "result": "结合国家和行业主管部门要求核实是否属于重要数据。",
+      "clause": "第 6 章、资料性附录 C",
+      "ruleId": "evaluate-security-properties",
+      "terms": [
+        "重要数据认定"
+      ],
+      "exception": "附录给出的风险线索不能替代主管部门认定。已认定重要数据查 5 级要求。"
+    }
+  ],
+  "jrt-0171-2020": [
+    {
+      "kind": "分类",
+      "object": "银行卡鉴别信息",
+      "condition": "卡片安全验证或银行卡鉴别涉及相应要素",
+      "result": "C3 类",
+      "clause": "4.2 a)",
+      "ruleId": "authentication-information",
+      "level": "c3",
+      "terms": [
+        "卡片有效期",
+        "银行卡密码",
+        "卡片验证码",
+        "磁道数据"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "金融账户密码",
+      "condition": "用作登录、交易确认或查询鉴别",
+      "result": "C3 类",
+      "clause": "4.2 a)",
+      "ruleId": "authentication-information",
+      "level": "c3",
+      "terms": [
+        "登录密码",
+        "交易密码",
+        "查询密码"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "金融服务中的影像与生物特征",
+      "condition": "在金融服务中用于确认用户本人身份",
+      "result": "C3 类",
+      "clause": "4.2 a)、b)",
+      "ruleId": "authentication-information",
+      "level": "c3",
+      "terms": [
+        "人脸特征",
+        "指纹",
+        "声纹"
+      ],
+      "steps": [
+        {
+          "question": "当前核对的这部分资料实际用于什么",
+          "answer": "用于用户鉴别的生物识别信息"
+        }
+      ],
+      "exception": "同时保留原始存证影像和提取特征时分别判断，不能把所有照片都视为鉴别模板。"
+    },
+    {
+      "kind": "分类",
+      "object": "辅助信息与账号组合",
+      "condition": "辅助因子配合账号即可直接完成身份鉴别",
+      "result": "C3 类",
+      "clause": "4.2 a)、b)",
+      "ruleId": "authentication-information",
+      "level": "c3",
+      "terms": [
+        "短信验证码",
+        "动态口令",
+        "账号"
+      ],
+      "steps": [
+        {
+          "question": "该辅助信息与账号结合，能否直接完成用户鉴别",
+          "answer": "能直接完成"
+        }
+      ],
+      "exception": "核对业务流程和鉴别要素定义即可，不输入或试用真实凭证。"
+    },
+    {
+      "kind": "分类",
+      "object": "支付账户与身份标识",
+      "condition": "可以定位到具体个人或其金融账户",
+      "result": "C2 类",
+      "clause": "4.2 b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "支付账号",
+        "身份证号",
+        "手机号",
+        "手机号码",
+        "护照",
+        "家庭地址"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "账户登录名",
+      "condition": "作为支付、证券、保险等账户的登录标识",
+      "result": "C2 类",
+      "clause": "4.2 b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "用户名",
+        "登录名"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "辅助信息与账号组合",
+      "condition": "辅助鉴别且与账号组合仍不能直接完成鉴别",
+      "result": "C2 类",
+      "clause": "4.2 a)、b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "动态口令",
+        "短信验证码",
+        "密码提示答案"
+      ],
+      "exception": "若与账号组合即可完成鉴别，改按 C3 类。",
+      "steps": [
+        {
+          "question": "该辅助信息与账号结合，能否直接完成用户鉴别",
+          "answer": "仍需其他独立条件"
+        }
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "财产与借贷信息",
+      "condition": "可以反映具体自然人的财务或信贷状况",
+      "result": "C2 类",
+      "clause": "4.2 b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "账户余额",
+        "贷款",
+        "授信",
+        "还款记录"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "金融产品交易数据",
+      "condition": "用于记录个人金融业务办理或资金交易",
+      "result": "C2 类",
+      "clause": "4.2 b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "交易流水",
+        "交易指令",
+        "证券委托",
+        "理赔",
+        "交易订单"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "金融服务中的影像与生物特征",
+      "condition": "用于了解客户或按监管要求留存业务过程",
+      "result": "C2 类",
+      "clause": "4.2 a)、b)",
+      "ruleId": "personal-finance-information",
+      "level": "c2",
+      "terms": [
+        "客户照片",
+        "录音录像",
+        "KYC"
+      ],
+      "exception": "影像提取成鉴别用生物特征后另核 C3。",
+      "steps": [
+        {
+          "question": "当前核对的这部分资料实际用于什么",
+          "answer": "客户尽调或监管存证影像"
+        }
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "账户管理属性",
+      "condition": "反映开户的时间或办理机构",
+      "result": "C1 类",
+      "clause": "4.2 c)",
+      "ruleId": "remaining-personal-finance-information",
+      "level": "c1",
+      "terms": [
+        "开户时间",
+        "开户机构"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "账户支付标记",
+      "condition": "由账户信息生成的支付标记",
+      "result": "C1 类",
+      "clause": "4.2 c)",
+      "ruleId": "remaining-personal-finance-information",
+      "level": "c1",
+      "terms": [
+        "支付标记",
+        "支付令牌"
+      ],
+      "exception": "属于本标准 C1 仅说明本体系类别。GB/T 45574 表 A.1 对个人账户产生的支付标记列作金融账户信息，须另核敏感属性。"
+    },
+    {
+      "kind": "分类",
+      "object": "其余个人金融信息",
+      "condition": "经核实未落入 C3、C2 类",
+      "result": "C1 类",
+      "clause": "4.2 c)",
+      "ruleId": "remaining-personal-finance-information",
+      "level": "c1",
+      "exception": "组合使用或业务作用发生变化时重新判断。"
+    },
+    {
+      "kind": "复核",
+      "object": "家庭成员资料",
+      "clause": "4.2 末两段",
+      "ruleId": "personal-finance-information",
+      "condition": "贷款等业务中本人为办理业务主动交付家庭成员的个人资料。",
+      "result": "按家庭成员每个数据项本身用途核 C3、C2、C1，不随主申请人的类别。",
+      "exception": "核实关系、用途及实际影响，类别不直接映射为一般、重要或核心数据。"
+    },
+    {
+      "kind": "复核",
+      "object": "组合与用途变化",
+      "clause": "4.2 末两段",
+      "ruleId": "personal-finance-information",
+      "condition": "低敏感类别组合后可识别新信息，或同一内容转到不同服务用途。",
+      "result": "重新审查组合结果和实际用途，满足更高类别条件时按相应类别保护。",
+      "exception": "核实关系、用途及实际影响，类别不直接映射为一般、重要或核心数据。"
+    }
+  ],
+  "pbc-order-3-2025": [
+    {
+      "kind": "分类",
+      "object": "业务数据目录项",
+      "condition": "业务系统存储或处理该数据",
+      "result": "标明个人信息属性、是否外部收集、关联系统和业务类别",
+      "clause": "第八条第一项",
+      "ruleId": "resource-catalog",
+      "terms": [
+        "数据来源",
+        "业务类型",
+        "存储系统"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "业务数据资源目录",
+      "condition": "完成分类分级或进入定期更新周期",
+      "result": "履行内部审批，目录每年至少更新一次",
+      "clause": "第七条、第十条",
+      "ruleId": "resource-catalog",
+      "terms": [
+        "年度更新",
+        "审批"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "结构化字段",
+      "condition": "可逐项识别其泄露或被滥用的危害",
+      "result": "按数据项分别标记敏感性",
+      "clause": "第八条第二项",
+      "ruleId": "sensitivity-marking",
+      "terms": [
+        "字段",
+        "数据表"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "可拆分的非结构化资料",
+      "condition": "内部各组成项的敏感性已知",
+      "result": "优先沿用其中最高敏感性",
+      "clause": "第八条第二项",
+      "ruleId": "sensitivity-marking",
+      "terms": [
+        "文档",
+        "附件",
+        "影像"
+      ],
+      "exception": "区分敏感性标记与一般、重要、核心三级。"
+    },
+    {
+      "kind": "分类",
+      "object": "个人与客户经营信息",
+      "condition": "涉及敏感个人信息、可能包含商业秘密的客户经营信息或应严格限知的业务资料",
+      "result": "标为高敏感性数据项",
+      "clause": "第八条第二项",
+      "ruleId": "sensitivity-marking",
+      "terms": [
+        "商业秘密",
+        "敏感个人信息",
+        "客户经营"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "系统可用性",
+      "condition": "根据篡改或损坏造成的运行影响评估可容忍的数据损失",
+      "result": "按不同系统明确恢复点目标",
+      "clause": "第八条第三项",
+      "ruleId": "availability-category",
+      "terms": [
+        "RPO",
+        "业务连续性",
+        "恢复点"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "机构存储的重要业务数据",
+      "condition": "覆盖度较高或精度、规模及深度达到较高要求，且非法使用或共享可能直接影响政治安全",
+      "result": "核查并申报核心数据",
+      "clause": "第九条",
+      "ruleId": "important-core-declaration",
+      "level": "core",
+      "terms": [
+        "业务数据",
+        "政治安全"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "特定范围或精度规模的业务数据",
+      "condition": "涉及特定领域、群体、区域或达到相应精度与规模，受损或滥用可能直接威胁国家安全、经济、社会稳定或公共健康安全",
+      "result": "核查并申报重要数据",
+      "clause": "第九条",
+      "ruleId": "important-core-declaration",
+      "level": "important",
+      "terms": [
+        "特定群体",
+        "特定地区"
+      ],
+      "exception": "对照主管部门审定后的目录及告知结果。"
+    }
+  ],
+  "nfra-24-2024": [
+    {
+      "kind": "分类",
+      "object": "客户信息",
+      "condition": "描述客户主体及相关属性",
+      "result": "客户数据",
+      "clause": "第十七条",
+      "ruleId": "bank-insurance-business-catalog"
+    },
+    {
+      "kind": "分类",
+      "object": "业务活动记录",
+      "condition": "反映机构业务办理过程",
+      "result": "业务数据",
+      "clause": "第十七条",
+      "ruleId": "bank-insurance-business-catalog"
+    },
+    {
+      "kind": "分类",
+      "object": "内部经营资料",
+      "condition": "反映机构的经营管理活动",
+      "result": "经营管理数据",
+      "clause": "第十七条",
+      "ruleId": "bank-insurance-business-catalog"
+    },
+    {
+      "kind": "分类",
+      "object": "运行与安全资料",
+      "condition": "描述系统运行及安全管理情况",
+      "result": "系统运行和安全管理数据",
+      "clause": "第十七条",
+      "ruleId": "bank-insurance-business-catalog"
+    },
+    {
+      "kind": "分级",
+      "object": "高覆盖或高精度的重要数据",
+      "condition": "覆盖度较高或精度、规模及深度满足条件，且滥用或共享可能直接影响政治安全、国家安全重点领域、经济命脉、重要民生或重大公共利益",
+      "result": "核查核心数据",
+      "clause": "第十八条",
+      "ruleId": "bank-insurance-important-core",
+      "level": "core",
+      "terms": [
+        "国家安全",
+        "重要民生"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "特定范围的银行保险数据",
+      "condition": "涉及特定领域、人群、区域或达到一定精度与规模，泄露、篡改或损毁可能直接危及国家安全、经济运行、社会稳定或公共健康安全",
+      "result": "核查重要数据",
+      "clause": "第十八条",
+      "ruleId": "bank-insurance-important-core",
+      "level": "important",
+      "terms": [
+        "业务数据",
+        "区域数据"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "一般数据中的公共影响情形",
+      "condition": "已排除更高级别，受损对经济、社会稳定或公共利益有一定影响",
+      "result": "一般数据中的敏感数据",
+      "clause": "第十八条",
+      "ruleId": "bank-insurance-sensitivity",
+      "level": "sensitive-general"
+    },
+    {
+      "kind": "分级",
+      "object": "一般数据中的个体影响情形",
+      "condition": "已排除更高级别，受损对机构自身或公民个人产生重要影响",
+      "result": "一般数据中的敏感数据",
+      "clause": "第十八条",
+      "ruleId": "bank-insurance-sensitivity",
+      "level": "sensitive-general",
+      "terms": [
+        "个人权益",
+        "机构权益"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "其余一般数据",
+      "condition": "已依次排除核心、重要和敏感数据",
+      "result": "其他一般数据",
+      "clause": "第十八条",
+      "ruleId": "bank-insurance-sensitivity",
+      "level": "ordinary-general"
+    },
+    {
+      "kind": "复核",
+      "object": "汇聚、融合或用途变化后的数据",
+      "condition": "原等级已不能反映当前业务属性、重要程度或受损影响",
+      "result": "按审批流程动态调整等级和保护措施",
+      "clause": "第十九条、第二十七条",
+      "ruleId": "bank-insurance-regrade",
+      "terms": [
+        "合并数据",
+        "数据融合",
+        "业务调整"
+      ]
+    }
+  ],
+  "cac-fin-info-2-2026": [
+    {
+      "kind": "分级",
+      "object": "个人用户基本信息",
+      "condition": "涉及自然人数 ≥ 1000 万人",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 个人用户基本信息",
+      "ruleId": "financial-user-basic-threshold",
+      "level": "important",
+      "terms": [
+        "姓名",
+        "手机号",
+        "证件号码",
+        "邮箱",
+        "用户画像",
+        "位置"
+      ],
+      "exception": "按人数核算，同一人的重复记录不重复计人。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": ">=",
+        "value": 10000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人用户基本信息",
+      "condition": "涉及自然人数 < 1000 万人",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 个人用户基本信息",
+      "ruleId": "financial-user-basic-threshold",
+      "level": "sensitive-general",
+      "terms": [
+        "姓名",
+        "手机号",
+        "证件号码",
+        "邮箱",
+        "用户画像",
+        "位置"
+      ],
+      "exception": "另有更高危害时继续从高复核。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": "<",
+        "value": 10000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人用户交易数据",
+      "condition": "涉及自然人数 ≥ 100 万人",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 个人用户交易数据",
+      "ruleId": "financial-user-transaction-threshold",
+      "level": "important",
+      "terms": [
+        "金融账户",
+        "金融资产",
+        "交易订单",
+        "交易持仓"
+      ],
+      "exception": "按人数核算，同一人的重复记录不重复计人。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": ">=",
+        "value": 1000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人用户交易数据",
+      "condition": "涉及自然人数 < 100 万人",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 个人用户交易数据",
+      "ruleId": "financial-user-transaction-threshold",
+      "level": "sensitive-general",
+      "terms": [
+        "金融账户",
+        "金融资产",
+        "交易订单",
+        "交易持仓"
+      ],
+      "exception": "另有更高危害时继续从高复核。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": "<",
+        "value": 1000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人用户生物特征识别信息",
+      "condition": "涉及自然人数 ≥ 10 万人",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 个人用户生物特征识别信息",
+      "ruleId": "financial-user-biometric-threshold",
+      "level": "important",
+      "terms": [
+        "人脸",
+        "指纹"
+      ],
+      "exception": "按人数核算，同一人的重复记录不重复计人。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": ">=",
+        "value": 100000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "个人用户生物特征识别信息",
+      "condition": "涉及自然人数 < 10 万人",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 个人用户生物特征识别信息",
+      "ruleId": "financial-user-biometric-threshold",
+      "level": "sensitive-general",
+      "terms": [
+        "人脸",
+        "指纹"
+      ],
+      "exception": "另有更高危害时继续从高复核。",
+      "threshold": {
+        "metric": "涉及自然人数",
+        "unit": "人",
+        "op": "<",
+        "value": 100000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "机构用户基本信息",
+      "condition": "涉及机构数 ≥ 100 万家",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 机构用户基本信息",
+      "ruleId": "financial-information-leveling",
+      "level": "important",
+      "terms": [
+        "机构名称",
+        "营业执照",
+        "统一社会信用代码"
+      ],
+      "exception": "按机构数量核算，不能用账号数或交易笔数替代。",
+      "threshold": {
+        "metric": "涉及机构数",
+        "unit": "家",
+        "op": ">=",
+        "value": 1000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "机构用户基本信息",
+      "condition": "涉及机构数 < 100 万家",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 机构用户基本信息",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "机构名称",
+        "营业执照",
+        "统一社会信用代码"
+      ],
+      "exception": "另有更高危害时继续从高复核。",
+      "threshold": {
+        "metric": "涉及机构数",
+        "unit": "家",
+        "op": "<",
+        "value": 1000000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "机构用户交易数据",
+      "condition": "涉及机构数 ≥ 10 万家",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 机构用户交易数据",
+      "ruleId": "financial-information-leveling",
+      "level": "important",
+      "terms": [
+        "金融资产",
+        "交易订单",
+        "交易持仓"
+      ],
+      "exception": "按机构数量核算，不能用账号数或交易笔数替代。",
+      "threshold": {
+        "metric": "涉及机构数",
+        "unit": "家",
+        "op": ">=",
+        "value": 100000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "机构用户交易数据",
+      "condition": "涉及机构数 < 10 万家，且不存在直接影响国家安全的情形",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 机构用户交易数据",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "金融资产",
+        "交易订单",
+        "交易持仓"
+      ],
+      "exception": "另有更高危害时继续从高复核。",
+      "threshold": {
+        "metric": "涉及机构数",
+        "unit": "家",
+        "op": "<",
+        "value": 100000
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "机构用户交易数据",
+      "condition": "泄露或篡改可能直接影响国家安全，机构数即使不足 10 万家也适用",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 机构用户交易数据",
+      "ruleId": "financial-information-leveling",
+      "level": "important",
+      "terms": [
+        "交易订单",
+        "金融资产",
+        "交易持仓"
+      ],
+      "exception": "与机构数量门槛分别判断，符合其一即需核查。"
+    },
+    {
+      "kind": "分类",
+      "object": "市场行情与资产",
+      "condition": "反映金融市场价格、交易及资产状况",
+      "result": "业务数据 › 金融市场数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "股票",
+        "基金",
+        "债券",
+        "期货"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "国家或地区经济指标",
+      "condition": "衡量宏观经济规模、运行或结构",
+      "result": "业务数据 › 宏观经济数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "GDP",
+        "CPI",
+        "贸易额"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "组织机构资料",
+      "condition": "描述组织主体及其经营等状况",
+      "result": "业务数据 › 组织机构数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "机构基本资料",
+        "企业经营"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "具体行业的统计指标",
+      "condition": "反映单个行业的产业、供需或运行情况",
+      "result": "业务数据 › 行业指标数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "旅游酒店",
+        "行业供需"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "财经分析与资讯",
+      "condition": "内容为财经资讯、研究或政策资料",
+      "result": "业务数据 › 资讯报告数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "研究报告",
+        "行业资讯",
+        "专家观点"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "自然人客户数据",
+      "condition": "服务对象为个人，记录基本资料、金融交易或生物识别要素",
+      "result": "用户数据 › 个人用户数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "手机号",
+        "证件号码",
+        "指纹",
+        "交易订单"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "机构客户数据",
+      "condition": "服务对象为机构，记录机构基础资料或其交易",
+      "result": "用户数据 › 机构用户数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "营业执照",
+        "交易订单"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "服务商管理台账",
+      "condition": "来自服务商自身的财务、结算、人力等管理活动",
+      "result": "企业数据 › 经营管理数据",
+      "clause": "4、附录 A",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "财务报表",
+        "采购明细",
+        "人力资源"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "理财产品资料",
+      "condition": "尚未公开",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 理财产品资料",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "产品净值",
+        "产品说明书"
+      ],
+      "steps": [
+        {
+          "question": "当前内容和版本的公开情况",
+          "answer": "未公开"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "理财产品资料",
+      "condition": "已公开",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A · 理财产品资料",
+      "ruleId": "financial-information-leveling",
+      "level": "ordinary-general",
+      "terms": [
+        "产品净值",
+        "产品说明书"
+      ],
+      "steps": [
+        {
+          "question": "当前内容和版本的公开情况",
+          "answer": "已公开"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "期货期权市场数据",
+      "condition": "期货实时价格，或期货期权市场的成交量、成交额等活跃度指标",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 期货期权市场数据",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "期货实时价格",
+        "成交量",
+        "成交额"
+      ],
+      "steps": [
+        {
+          "question": "是否为期货实时价格或期货期权市场活跃度指标",
+          "answer": "属于"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "期货期权市场数据",
+      "condition": "本类扣除期货实时价格及市场活跃度指标后的其他数据",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A · 期货期权市场数据",
+      "ruleId": "financial-information-leveling",
+      "level": "ordinary-general",
+      "terms": [
+        "期货",
+        "期权"
+      ],
+      "steps": [
+        {
+          "question": "是否为期货实时价格或期货期权市场活跃度指标",
+          "answer": "不属于"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "按统计地域判断的宏观经济指标",
+      "condition": "投资统计以外的宏观经济指标，反映我国境内情况",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 14—15 页 · 宏观经济数据（投资另查）",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "GDP",
+        "国民经济核算",
+        "CPI",
+        "PPI",
+        "价格指数",
+        "贸易额",
+        "宏观金融",
+        "财政",
+        "就业与工资",
+        "人民生活",
+        "人口与资源",
+        "教育与科技",
+        "景气调查",
+        "国际收支"
+      ],
+      "steps": [
+        {
+          "question": "该宏观指标反映的经济区域（不含投资统计）",
+          "answer": "境内"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "按统计地域判断的宏观经济指标",
+      "condition": "投资统计以外的宏观经济指标，反映境外情况",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 14—15 页 · 宏观经济数据（投资另查）",
+      "ruleId": "financial-information-leveling",
+      "level": "ordinary-general",
+      "terms": [
+        "GDP",
+        "国民经济核算",
+        "CPI",
+        "PPI",
+        "价格指数",
+        "贸易额",
+        "宏观金融",
+        "财政",
+        "就业与工资",
+        "人民生活",
+        "人口与资源",
+        "教育与科技",
+        "景气调查",
+        "国际收支"
+      ],
+      "steps": [
+        {
+          "question": "该宏观指标反映的经济区域（不含投资统计）",
+          "answer": "境外"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "投资统计",
+      "condition": "投资方为境内机构，或境外机构在境内投资",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 投资统计",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "固定资产投资",
+        "外商投资"
+      ],
+      "steps": [
+        {
+          "question": "投资主体所属地与资金投向",
+          "answer": "境内机构投资或境外机构投向境内"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "投资统计",
+      "condition": "境外机构在境外投资",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A · 投资统计",
+      "ruleId": "financial-information-leveling",
+      "level": "ordinary-general",
+      "terms": [
+        "境外投资"
+      ],
+      "steps": [
+        {
+          "question": "投资主体所属地与资金投向",
+          "answer": "境外机构投向境外"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "财经研究报告",
+      "condition": "相较部门现有或历史公开数据，在覆盖度、时间跨度、精度等方面更高，且能反映至少省级行政区的情况",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A · 财经研究报告",
+      "ruleId": "financial-information-leveling",
+      "level": "important",
+      "terms": [
+        "行业研究报告",
+        "投资分析"
+      ],
+      "steps": [
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "两项均符合"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "财经研究报告",
+      "condition": "未触发更高条件，且由持牌金融机构公开发布",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A · 财经研究报告",
+      "ruleId": "financial-information-leveling",
+      "level": "ordinary-general",
+      "terms": [
+        "行业研究报告",
+        "投资分析"
+      ],
+      "steps": [
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "至少一项不符合"
+        },
+        {
+          "question": "发布主体与公开情况",
+          "answer": "金融持牌机构公开发布"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "财经研究报告",
+      "condition": "既未触发更高条件，也不符合持牌机构公开发布的情形",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A · 财经研究报告",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "行业研究报告",
+        "投资分析"
+      ],
+      "steps": [
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "至少一项不符合"
+        },
+        {
+          "question": "发布主体与公开情况",
+          "answer": "其他"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "服务商经营管理资料",
+      "condition": "服务商自己的财务、结算、人力、营销、内控监督或其他经营管理资料。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 22—23 页 · 经营管理",
+      "ruleId": "financial-information-leveling",
+      "level": "sensitive-general",
+      "terms": [
+        "营业收入",
+        "银行流水",
+        "采购明细",
+        "营销计划",
+        "内部审计",
+        "风险控制",
+        "经营战略"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "重要与核心数据候选",
+      "condition": "存在主管部门目录或已收到相关告知",
+      "result": "核准适用范围并据此更新分类分级清单和重要数据目录",
+      "clause": "5.5、6",
+      "ruleId": "financial-information-important-core",
+      "terms": [
+        "主管部门通知",
+        "重要数据目录"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "已定级的金融信息",
+      "condition": "融合加工、覆盖面、精度或公开状态等改变，原等级不再适用",
+      "result": "重新定级并核查是否须重新报送",
+      "clause": "5.6、6",
+      "ruleId": "financial-information-change",
+      "terms": [
+        "数据融合",
+        "公开披露",
+        "规模变化"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "服务商运维记录",
+      "condition": "服务商维护网络设备、信息系统及监测、处置安全事件时产生。",
+      "result": "企业数据 › 系统运维数据",
+      "clause": "第 4 节 c）",
+      "ruleId": "financial-information-taxonomy",
+      "terms": [
+        "系统运行信息",
+        "运维日志",
+        "安全监测"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "服务商系统运维资料",
+      "condition": "服务商的系统配置、日志、风险监测或事件资料。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 23 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "系统运行信息",
+        "配置",
+        "日志",
+        "风险监测",
+        "安全事件"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general"
+    },
+    {
+      "kind": "分级",
+      "object": "证券现货与市场指数",
+      "condition": "属于股票、债券或金融市场指数资料。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 13—14 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "股本",
+        "K线",
+        "债券",
+        "收益率曲线",
+        "指数权重"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general"
+    },
+    {
+      "kind": "分级",
+      "object": "基金资料",
+      "condition": "产品属于私募且资料未公开。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "基金净值",
+        "基金申赎",
+        "私募备案"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general",
+      "steps": [
+        {
+          "question": "基金种类与披露状态",
+          "answer": "私募且未公开"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "基金资料",
+      "condition": "公募资料或已公开的私募资料。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "基金净值",
+        "基金申赎",
+        "私募备案"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general",
+      "steps": [
+        {
+          "question": "基金种类与披露状态",
+          "answer": "公开的私募或公募"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "外汇市场资料",
+      "condition": "货币对或统计内容涉及人民币。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "人民币",
+        "外汇",
+        "CNY",
+        "CNH",
+        "即期汇率"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general",
+      "steps": [
+        {
+          "question": "交易币种或统计范围",
+          "answer": "涉及人民币"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "外汇市场资料",
+      "condition": "不涉及人民币。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "人民币",
+        "外汇",
+        "CNY",
+        "CNH",
+        "即期汇率"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general",
+      "steps": [
+        {
+          "question": "交易币种或统计范围",
+          "answer": "不涉及人民币"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "商品市场资料",
+      "condition": "相比有关部门现在或以往公开的资料，覆盖、时间跨度或精细程度等更高，且能反映省级及以上范围。",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "商品现货",
+        "库存",
+        "交割",
+        "运价"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "important",
+      "steps": [
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "两项均符合"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "商品市场资料",
+      "condition": "未同时达到上述比较要求和地域范围。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 13 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "商品现货",
+        "库存",
+        "交割",
+        "运价"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general",
+      "steps": [
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "至少一项不符合"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "作为产品提供的市场机构资料",
+      "condition": "尚未向公众开放，限特定主体查阅。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 16 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "企业财务",
+        "经营",
+        "股东",
+        "高管",
+        "征信",
+        "监管处罚"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general",
+      "steps": [
+        {
+          "question": "当前内容和版本的公开情况",
+          "answer": "未公开"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "作为产品提供的市场机构资料",
+      "condition": "相应内容和版本已面向公众开放。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 16 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "企业财务",
+        "经营",
+        "股东",
+        "高管",
+        "征信",
+        "监管处罚"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general",
+      "steps": [
+        {
+          "question": "当前内容和版本的公开情况",
+          "answer": "已公开"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "各行业运行与供需指标",
+      "condition": "反映境内行业情况。相比有关部门现在或以往公开的资料，覆盖、时间跨度或精细程度等更高，且能反映省级及以上范围。",
+      "result": "参考下限为重要数据",
+      "clause": "附录 A 第 16—21 页 · 行业指标",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "农林牧渔",
+        "工业",
+        "能源",
+        "食品饮料",
+        "纺织服装",
+        "石油化工",
+        "汽车",
+        "交通运输",
+        "房地产及建筑业",
+        "钢铁",
+        "有色金属",
+        "建材家具",
+        "机械设备",
+        "电子电器",
+        "信息服务",
+        "轻工制造",
+        "医药生物",
+        "公用事业",
+        "金融保险业",
+        "批发零售业",
+        "旅游酒店",
+        "文教体娱及工艺品"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "important",
+      "steps": [
+        {
+          "question": "反映的行业地域",
+          "answer": "境内"
+        },
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "两项均符合"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "各行业运行与供需指标",
+      "condition": "反映境内情况，未同时具备更详尽且能反映省级及以上情况的条件。",
+      "result": "参考下限为敏感一般数据",
+      "clause": "附录 A 第 16—21 页 · 行业指标",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "农林牧渔",
+        "工业",
+        "能源",
+        "食品饮料",
+        "纺织服装",
+        "石油化工",
+        "汽车",
+        "交通运输",
+        "房地产及建筑业",
+        "钢铁",
+        "有色金属",
+        "建材家具",
+        "机械设备",
+        "电子电器",
+        "信息服务",
+        "轻工制造",
+        "医药生物",
+        "公用事业",
+        "金融保险业",
+        "批发零售业",
+        "旅游酒店",
+        "文教体娱及工艺品"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "sensitive-general",
+      "steps": [
+        {
+          "question": "反映的行业地域",
+          "answer": "境内"
+        },
+        {
+          "question": "是否较有关部门当前或历史公开资料更详尽（覆盖、跨度、精度等），且能反映省级及以上情况",
+          "answer": "至少一项不符合"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "各行业运行与供需指标",
+      "condition": "反映境外相应行业情况。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 16—21 页 · 行业指标",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "农林牧渔",
+        "工业",
+        "能源",
+        "食品饮料",
+        "纺织服装",
+        "石油化工",
+        "汽车",
+        "交通运输",
+        "房地产及建筑业",
+        "钢铁",
+        "有色金属",
+        "建材家具",
+        "机械设备",
+        "电子电器",
+        "信息服务",
+        "轻工制造",
+        "医药生物",
+        "公用事业",
+        "金融保险业",
+        "批发零售业",
+        "旅游酒店",
+        "文教体娱及工艺品"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general",
+      "steps": [
+        {
+          "question": "反映的行业地域",
+          "answer": "境外"
+        }
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "非研报类财经资讯",
+      "condition": "对外提供行业资讯、相关政策法规或专家观点。",
+      "result": "参考下限为常规一般数据",
+      "clause": "附录 A 第 21 页",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "财经新闻",
+        "金融资讯",
+        "行业评论",
+        "专家观点",
+        "政策法规"
+      ],
+      "exception": "若主管部门认定或影响分析要求更高，按较高要求复核。",
+      "level": "ordinary-general"
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对国家安全的影响",
+      "condition": "对国家安全有关领域形成威胁。",
+      "result": "一般危害对应重要数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "important",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对国家安全的影响",
+      "condition": "涉及国家安全重点领域，或对相应领域形成严重威胁。",
+      "result": "严重危害对应核心数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "core",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对国家安全的影响",
+      "condition": "直接影响政治安全。",
+      "result": "特别严重危害对应核心数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "国家安全"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "core",
+      "impact": {
+        "target": "国家安全",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对经济运行的影响",
+      "condition": "影响单一行业或局部地区，范围和持续时间有限。",
+      "result": "一般危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "经济运行"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对经济运行的影响",
+      "condition": "直接影响宏观走势或关键业务与供应链，或在市级以上、多个企业或大量用户中造成严重后果。",
+      "result": "严重危害对应重要数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "经济运行"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "important",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对经济运行的影响",
+      "condition": "危及经济命脉、关键基础设施或重大经济利益，或造成省级大范围生产中断等特别严重后果。",
+      "result": "特别严重危害对应核心数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "经济运行"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "core",
+      "impact": {
+        "target": "经济运行",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对社会秩序的影响",
+      "condition": "影响一个或多个组织的正常生产经营秩序。",
+      "result": "一般危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "社会秩序"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对社会秩序的影响",
+      "condition": "显著妨碍市级及以上公共管理、群众生活或行业正常经营。",
+      "result": "严重危害对应重要数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "社会秩序"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "important",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对社会秩序的影响",
+      "condition": "直接冲击省域社会稳定，或使重大民生保障严重受损。",
+      "result": "特别严重危害对应核心数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "社会秩序"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "core",
+      "impact": {
+        "target": "社会秩序",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对公共利益的影响",
+      "condition": "公共设施、公开资源或服务受到短时、局部干扰。",
+      "result": "一般危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "公共利益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对公共利益的影响",
+      "condition": "市级范围公共资源长时间受阻，或重大安全事件等严重损害公众利益。",
+      "result": "严重危害对应重要数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "公共利益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "important",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对公共利益的影响",
+      "condition": "省域大部分地区公共服务大面积长期瘫痪，或特别重大安全事件带来特别严重影响。",
+      "result": "特别严重危害对应核心数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "公共利益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "core",
+      "impact": {
+        "target": "公共利益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对组织权益的影响",
+      "condition": "经营受轻微影响，声誉、知识产权或公平竞争受一般影响。",
+      "result": "一般危害对应常规一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "组织权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "ordinary-general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对组织权益的影响",
+      "condition": "机构部分业务停摆或经济、技术、声誉等遭受较大损害。",
+      "result": "严重危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "组织权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对组织权益的影响",
+      "condition": "重要业务受阻，出现重大损失、严重声誉破坏或生存风险。",
+      "result": "特别严重危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "组织权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "组织权益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对个人权益的影响",
+      "condition": "产生能够克服的困扰、额外支出或短期服务障碍。",
+      "result": "一般危害对应常规一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "个人权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "ordinary-general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "一般危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对个人权益的影响",
+      "condition": "人格、人身或财产受到重大影响，须付出较高代价恢复。",
+      "result": "严重危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "个人权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "分级",
+      "object": "金融信息服务对个人权益的影响",
+      "condition": "对人格、人身或财产的重大损害无法消除。",
+      "result": "特别严重危害对应敏感一般数据。",
+      "clause": "第 5.3—5.5 节，表 1、表 2",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "个人权益"
+      ],
+      "exception": "大规模权益受损还须核查是否影响经济运行、公共利益、社会秩序或国家安全。",
+      "level": "sensitive-general",
+      "impact": {
+        "target": "个人权益",
+        "degrees": [
+          "特别严重危害"
+        ]
+      }
+    },
+    {
+      "kind": "复核",
+      "object": "金融数据集组合",
+      "condition": "一个数据集汇集多个已定级项，或原有资料经加工改变业务用途和影响。",
+      "result": "可按所含项最高级别从严判断，结合变化重新复核。",
+      "clause": "第 5.5、5.6 节",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "多项数据",
+        "聚合",
+        "最高级",
+        "衍生"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "金融服务分级因素",
+      "condition": "准备确定业务资料、服务用户或服务商数据的等级。",
+      "result": "核对覆盖、时长、精度、谁能获取，以及数据反映的是境内还是境外情况。",
+      "clause": "第 5.2 节",
+      "ruleId": "financial-information-leveling",
+      "terms": [
+        "上架",
+        "付费",
+        "内部",
+        "公开",
+        "时点",
+        "地区"
+      ],
+      "exception": "仅部分订阅者能访问不当然属于公开。应核实公众实际能否获取该版本。"
+    },
+    {
+      "kind": "复核",
+      "object": "金融信息服务目录报送",
+      "condition": "按二级、三级业务细分并审核分级后，形成清单和重要数据目录。",
+      "result": "按主管部门要求报送，保留统计单位、业务用途、处理范围与变化记录。",
+      "clause": "第 6 节、附录 B",
+      "ruleId": "financial-information-important-core",
+      "terms": [
+        "重要数据目录",
+        "报送"
+      ]
+    }
+  ],
+  "gbt-42775-2023": [
+    {
+      "kind": "分类",
+      "object": "证券交易资料",
+      "condition": "反映交易环节的业务活动",
+      "result": "按交易业务归类，再区分管理主体与范围",
+      "clause": "6.4.1–6.4.2",
+      "ruleId": "securities-business-data",
+      "terms": [
+        "交易指令",
+        "委托记录"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "证券监管资料",
+      "condition": "用于监管业务活动",
+      "result": "按监管业务归类，再区分管理主体与范围",
+      "clause": "6.4.1–6.4.2",
+      "ruleId": "securities-business-data",
+      "terms": [
+        "监管数据",
+        "监管报送"
+      ]
+    },
+    {
+      "kind": "分类",
+      "object": "信息披露资料",
+      "condition": "为履行披露业务产生",
+      "result": "按信息披露业务归类，再区分管理主体与范围",
+      "clause": "6.4.1–6.4.2",
+      "ruleId": "securities-business-data",
+      "terms": [
+        "披露材料",
+        "公告"
+      ]
+    },
+    {
+      "kind": "分级",
+      "object": "证券期货数据项",
+      "condition": "分别判断跨子行业、多机构、单机构和客户等层面的影响，结合受损程度及实际访问范围",
+      "result": "对照 4 级极高、3 级高、2 级中、1 级低逐级核定",
+      "clause": "7.1–7.3",
+      "ruleId": "securities-grading",
+      "terms": [
+        "客户权益",
+        "机构影响",
+        "访问范围"
+      ],
+      "exception": "不可仅按机构数量或交易字段名称直接定级。"
+    },
+    {
+      "kind": "分级",
+      "object": "附录有对应项的数据",
+      "condition": "机构类型、业务场景和数据语义与附录相符",
+      "result": "用相应最低参考级别校验评估结果",
+      "clause": "7.3、附录 A（资料性）",
+      "ruleId": "securities-level-reference",
+      "terms": [
+        "业务条线",
+        "最低参考级别"
+      ],
+      "exception": "附录为资料性，具体级别仍需评估。"
+    },
+    {
+      "kind": "复核",
+      "object": "汇总及衍生数据",
+      "condition": "规模改变，或聚合、加工后形成新的关联和影响范围",
+      "result": "按加工后的对象重评级别",
+      "clause": "8.1–8.5",
+      "ruleId": "securities-dataset-change",
+      "terms": [
+        "交易汇总",
+        "衍生指标"
+      ]
+    },
+    {
+      "kind": "复核",
+      "object": "对外提供或披露的数据",
+      "condition": "时效或访问范围发生变化",
+      "result": "按实际提供场景重新核定",
+      "clause": "8.1–8.5",
+      "ruleId": "securities-dataset-change",
+      "terms": [
+        "公开披露",
+        "披露底稿"
+      ],
+      "exception": "区分披露前、后两个版本。"
+    }
+  ]
+}
