@@ -37,7 +37,7 @@ func (s *server) receiveEndpointAIDiscovery(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var report aiendpointdiscovery.Report
-	if !readCustomerJSON(w, r, &report, 64<<10) {
+	if !readCustomerJSON(w, r, &report, aiendpointdiscovery.MaxReportBytes) {
 		return
 	}
 	if report.ValidateResult() != nil {

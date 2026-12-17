@@ -83,7 +83,7 @@ func (rules catalogRules) hits(hits []collector.DiscoveryHit) []collector.Discov
 	out := []collector.DiscoveryHit{}
 	for _, h := range hits {
 		r, ok := rules[catalogRuleVersion{h.RuleKey, h.RuleVersion}]
-		if ok && h.Category == r.Category && h.MatchCount > 0 && h.ScannedCount >= 0 && h.ScannedCount <= 200 && h.MatchCount <= max(1, h.ScannedCount) && slices.Contains([]string{"metadata", "source_aggregate", "bounded_customer_sample", "bounded_local_file"}, h.Method) {
+		if ok && collector.ValidHitBasis(h) && h.Category == r.Category && h.MatchCount > 0 && h.ScannedCount >= 0 && h.ScannedCount <= 200 && h.MatchCount <= max(1, h.ScannedCount) && slices.Contains([]string{"metadata", "source_aggregate", "bounded_customer_sample", "bounded_local_file"}, h.Method) {
 			out = append(out, h)
 		}
 	}
@@ -183,13 +183,15 @@ func (rules catalogRules) observed(raw []byte) map[string]any {
 
 func catalogEvaluation(e classificationstandards.Evaluation) classificationstandards.Evaluation {
 	out := resultClassification(&AutomaticClassification{Evaluation: e}).Evaluation
-	out.Version = resultEnum(e.Version, "catalog-bounded-rules-v1")
+	out.Version = resultEnum(e.Version, "catalog-bounded-rules-v1", "catalog-bounded-rules-v2")
 	projectFacts := func(facts []classificationstandards.Fact) []classificationstandards.Fact {
 		safe := []classificationstandards.Fact{}
 		for _, f := range facts {
 			f.Kind = resultEnum(f.Kind, "column_count", "constraint_count", "estimated_row_count", "row_security", "metadata_candidate", "content_scope", "sampled_row_count", "format_match")
 			f.Source = resultEnum(f.Source, "catalog", "column_name", "column_comment", "source_aggregate", "customer_collector_aggregate")
-			f.Category = resultEnum(f.Category, "email", "phone", "national_id", "financial_account", "credential", "personal_name", "address", "ip_address", "personal_information", "business")
+			if !collector.IsRecognitionCategory(f.Category) {
+				f.Category = resultEnum(f.Category, "credential", "address", "business")
+			}
 			if f.Kind == "" || f.Source == "" {
 				continue
 			}

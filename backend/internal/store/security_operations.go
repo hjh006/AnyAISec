@@ -383,6 +383,25 @@ func receiveSecurityEvent(ctx context.Context, db interface {
 		if err := tx.QueryRow(ctx, `INSERT INTO plume.operations_security_events(workspace_id,source_id,event_id,digest,observed_at,category,rule,scope_key,severity,asset_id,check_id,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11::bigint,0),$12) RETURNING id`, workspaceID, source.ID, input.EventID, digest, input.ObservedAt, input.Category, input.Rule, scopeKey, input.Severity, assetID, checkID, input).Scan(&result.ID); err != nil {
 			return err
 		}
+		if d := input.DataContext; d != nil && input.Outcome == "observed" && (d.Kind == "ai" || input.Category == "data_leak" || input.Category == "key") {
+			signal := "data_exposure"
+			if d.Kind == "ai" {
+				signal = "sensitive_input"
+				if len(d.Categories) == 0 {
+					signal = "policy_denied"
+				}
+			}
+			if slices.Contains(d.Categories, "credential") || input.Category == "key" {
+				signal = "secret"
+			}
+			outcome := "observed"
+			if d.Enforcement == "blocked" {
+				outcome = "reported_denied"
+			}
+			if _, err = defenseHits(ctx, tx, workspaceID, "endpoint", source.ID, defenseBinding{}, []defenseHit{{Ref: result.ID, Operation: d.Channel, Signal: signal, Outcome: outcome, Categories: d.Categories, ObservedAt: input.ObservedAt}}); err != nil {
+				return err
+			}
+		}
 		if status == "draft" || status == "needs_work" {
 			check, err := scanCheck(tx.QueryRow(ctx, checkSelect+" WHERE c.workspace_id=$1 AND c.id=$2", workspaceID, checkID))
 			if err != nil {

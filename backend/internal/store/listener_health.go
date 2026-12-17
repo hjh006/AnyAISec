@@ -12,6 +12,8 @@ func listenerSource(channel string) string {
 	switch channel {
 	case "gateway", "otlp":
 		return "plume.runtime_security_sources"
+	case "ai_observer":
+		return "plume.ai_observer_sources"
 	case "security_events":
 		return "plume.operations_sources"
 	}

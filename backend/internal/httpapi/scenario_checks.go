@@ -59,13 +59,11 @@ func (s *server) createScenarioCheck(w http.ResponseWriter, r *http.Request, u s
 	if !readJSONLimit(w, r, &input, 4<<10) {
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, 429, "技术检查任务繁忙，请稍后重试。")
+	releasePermit := s.take(w, batchLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	item, err := s.store.CreateScenarioCheckRun(r.Context(), ws.ID, u.ID, input)
 	if err != nil {
 		operationsFailure(w, err)

@@ -25,7 +25,7 @@ func checkCustomerUpload(w http.ResponseWriter, r *http.Request) bool {
 		fail(w, http.StatusBadRequest, "结果请求不接受附加参数。")
 		return false
 	}
-	for _, name := range []string{"Authorization", "X-Scarlet-Node-Protocol", "X-Scarlet-Workspace", "X-Scarlet-Receipt", receipt.GatewayNonceHeader} {
+	for _, name := range []string{"Authorization", "X-Scarlet-Node-Protocol", "X-Scarlet-Workspace", "X-Scarlet-Receipt", aisecurity.GatewayDenialHeader, receipt.GatewayNonceHeader} {
 		if len(r.Header.Values(name)) > 1 {
 			fail(w, http.StatusBadRequest, "结果请求标头重复。")
 			return false
@@ -119,7 +119,8 @@ func (s *server) receiveGatewayResult(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请选择结果所属工作区。")
 		return
 	}
-	if !gatewayMachine(w, r, slug) {
+	ctx, authenticated := s.gatewayMachine(w, r, slug, false)
+	if !authenticated {
 		return
 	}
 	nonce, ok := gatewayReceiptChallenge(w, r)
@@ -130,7 +131,7 @@ func (s *server) receiveGatewayResult(w http.ResponseWriter, r *http.Request) {
 	if !readResult(w, r, &in) {
 		return
 	}
-	out, err := s.store.ReceiveGatewayResult(r.Context(), slug, in)
+	out, err := s.store.ReceiveGatewayResultWithProof(ctx, slug, in, r.Header.Get(aisecurity.GatewayDenialHeader))
 	if err != nil {
 		gatewayFailure(w, err)
 		return

@@ -12,7 +12,7 @@ import (
 
 func TestStartupRequiresSchemaBeforeStartingWorkers(t *testing.T) {
 	var checked bool
-	err := serve(nil, func(ctx context.Context) error {
+	err := serve(serviceStores{}, func(ctx context.Context) error {
 		checked = true
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > readinessTimeout {
 			t.Error("unbounded startup probe")

@@ -40,10 +40,11 @@ func (s *server) securityOperationsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+legacyHostProtectionSnapshotsPath, receiveHostSnapshot)
 	mux.HandleFunc("GET "+base+hostProtectionNodesPath, listHostNodes)
 	mux.HandleFunc("GET "+base+legacyHostProtectionNodesPath, listHostNodes)
-	mux.HandleFunc("GET "+runtimeControlsPath, s.operationsExternal("gateway", s.runtimeControlCommands))
-	mux.HandleFunc("POST "+runtimeControlReceiptsPath, s.operationsExternal("gateway", s.runtimeControlReceipt))
-	mux.HandleFunc("POST "+postgresControlClaimPath, s.operationsExternal("postgres_control", s.claimPostgresControl))
-	mux.HandleFunc("POST "+postgresControlReceiptsPath, s.operationsExternal("postgres_control", s.postgresControlReceipt))
+	priority := s.priority()
+	mux.HandleFunc("GET "+runtimeControlsPath, priority.operationsLane(heartbeatLane, "gateway", priority.runtimeControlCommands))
+	mux.HandleFunc("POST "+runtimeControlReceiptsPath, priority.operationsLane(receiptLane, "gateway", priority.runtimeControlReceipt))
+	mux.HandleFunc("POST "+postgresControlClaimPath, priority.operationsLane(heartbeatLane, "postgres_control", priority.claimPostgresControl))
+	mux.HandleFunc("POST "+postgresControlReceiptsPath, priority.operationsLane(receiptLane, "postgres_control", priority.postgresControlReceipt))
 }
 
 func operationsFailure(w http.ResponseWriter, err error) {
@@ -340,20 +341,21 @@ func (s *server) rollbackControlAction(w http.ResponseWriter, r *http.Request, u
 }
 
 func (s *server) operationsExternal(kind string, action func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+	return s.operationsLane(ingestLane, kind, action)
+}
+
+func (s *server) operationsLane(lane, kind string, action func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		digest := runtimeDigest(r.Header.Get("Authorization"))
 		if digest == "" {
 			operationsFailure(w, store.ErrAutomationUnauthorized)
 			return
 		}
-		select {
-		case s.runtimeSlots <- struct{}{}:
-			defer func() { <-s.runtimeSlots }()
-		default:
-			w.Header().Set("Retry-After", "2")
-			fail(w, 429, "接收繁忙，请稍后重试。")
+		releasePermit := s.take(w, lane)
+		if releasePermit == nil {
 			return
 		}
+		defer releasePermit()
 		var err error
 		if kind == "gateway" {
 			err = s.store.AuthorizeRuntimeSource(r.Context(), kind, digest)

@@ -29,20 +29,23 @@ type ClassificationBatchReviewInput struct {
 	TaxonomyID        *int64                        `json:"taxonomyId"`
 }
 type ClassificationCatalogReference struct {
-	Kind       string    `json:"kind"`
-	Source     string    `json:"source"`
-	SourceRef  string    `json:"sourceRef"`
-	System     string    `json:"system"`
-	Database   string    `json:"database"`
-	Schema     string    `json:"schema"`
-	Table      string    `json:"table"`
-	Field      string    `json:"field"`
-	Current    bool      `json:"current"`
-	ObservedAt time.Time `json:"observedAt"`
-	SourceID   *int64    `json:"sourceId,omitempty"`
-	RunID      *int64    `json:"runId,omitempty"`
+	Sampled      *int64    `json:"sampled,omitempty"`
+	SampleStatus string    `json:"sampleStatus,omitempty"`
+	Kind         string    `json:"kind"`
+	Source       string    `json:"source"`
+	SourceRef    string    `json:"sourceRef"`
+	System       string    `json:"system"`
+	Database     string    `json:"database"`
+	Schema       string    `json:"schema"`
+	Table        string    `json:"table"`
+	Field        string    `json:"field"`
+	Current      bool      `json:"current"`
+	ObservedAt   time.Time `json:"observedAt"`
+	SourceID     *int64    `json:"sourceId,omitempty"`
+	RunID        *int64    `json:"runId,omitempty"`
 }
 type ClassificationWorkbenchItem struct {
+	Recommendation *ClassificationRecommendation `json:"recommendation,omitempty"`
 	AssetClassificationItem
 	StandardDefinition *classificationstandards.Standard `json:"standardDefinition,omitempty"`
 	Catalog            *ClassificationCatalogReference   `json:"catalog,omitempty"`
@@ -76,6 +79,7 @@ type ClassificationWorkbenchFacets struct {
 	Kind              []ClassificationFacet `json:"kind"`
 }
 type ClassificationWorkbenchCounts struct {
+	NeedsReview int64 `json:"needsReview"`
 	AssetClassificationCounts
 	Changed     int64 `json:"changed"`
 	Unpublished int64 `json:"unpublished"`
@@ -146,7 +150,15 @@ const classificationCatalogCurrent = `(` + discoveryRunFresh + ` AND ds.revision
     AND (NOT ds.rules_pending OR (ce.kind IN ('table','field','file') AND observed_rules.versions=published_rules.versions)))`
 
 func classificationBuiltinRulesSQL() string {
-	encoded, _ := json.Marshal(collector.BuiltinDiscoveryRules())
+	type version struct {
+		Key     string `json:"key"`
+		Version int    `json:"version"`
+	}
+	var versions []version
+	for _, r := range collector.BuiltinDiscoveryRules() {
+		versions = append(versions, version{r.Key, r.Version})
+	}
+	encoded, _ := json.Marshal(versions)
 	return "$classification_builtin_rules$" + string(encoded) + "$classification_builtin_rules$::jsonb"
 }
 
@@ -161,14 +173,23 @@ var classificationWorkbenchCTE = `WITH RECURSIVE taxonomy_tree AS (
  UNION ALL
  SELECT jsonb_build_object('key',rule_key,'version',version)
  FROM plume.discovery_rule_versions WHERE workspace_id=$1 AND status='published'
-), published_rules AS (
+), version_set AS (
  SELECT COALESCE(jsonb_agg(rule ORDER BY rule->>'key'),'[]'::jsonb) AS versions FROM rule_entries
+), published_rules AS MATERIALIZED (
+ SELECT versions,encode(sha256(convert_to(versions::text,'UTF8')),'hex') AS policy_digest FROM version_set
 ), raw_rows AS (
  SELECT a.*,
- CASE WHEN ce.id IS NULL THEN NULL ELSE jsonb_build_object('kind',ce.kind,'source',ce.source,'sourceRef',ce.source_ref,'system',ce.system,'database',ce.database_name,'schema',ce.schema_name,'table',ce.table_name,'field',ce.field_name,'current',COALESCE(` + classificationCatalogCurrent + `,ce.source_id IS NULL),'observedAt',ce.observed_at,'sourceId',ce.source_id,'runId',ce.run_id) END AS catalog,
+ CASE WHEN ce.id IS NULL THEN NULL ELSE jsonb_build_object('kind',ce.kind,'source',ce.source,'sourceRef',ce.source_ref,'system',ce.system,'database',ce.database_name,'schema',ce.schema_name,'table',ce.table_name,'field',ce.field_name,'current',CASE WHEN ce.source_id IS NULL THEN COALESCE(a.source_provider,'') NOT LIKE 'discovery:%' ELSE COALESCE(` + classificationCatalogCurrent + `,false) END,'observedAt',ce.observed_at,'sourceId',ce.source_id,'runId',ce.run_id,
+ 'sampleStatus',CASE
+   WHEN ds.provider='openmetadata' THEN 'metadata_only'
+   WHEN ce.kind='file' AND ce.metadata#>>'{fileEvidence,coverage,status}' IN ('partial','unknown') THEN ce.metadata#>>'{fileEvidence,coverage,status}'
+   WHEN ce.kind='table' AND (ce.metadata->'warnings') ?| ARRAY['sample_incomplete','sample_permission_or_query_unavailable','columns_without_select','content_budget_exceeded','sample_limit_200_fields_16','source_relation_changed','custom_content_sample_unavailable','custom_content_unavailable'] THEN 'partial'
+   END,
+ 'sampled',CASE WHEN ce.kind='file' AND jsonb_typeof(ce.metadata#>'{fileEvidence,coverage,unitsScanned}')='number' THEN ce.metadata#>'{fileEvidence,coverage,unitsScanned}'
+                WHEN ce.kind IN ('table','field') AND ds.provider<>'openmetadata' AND jsonb_typeof(ce.metadata->'scannedRows')='number' THEN ce.metadata->'scannedRows' END) END AS catalog,
  COALESCE(ce.kind,'asset') AS catalog_kind,
  ce.source_id IS NULL OR ` + catalogSourceVerified + ` AS source_verified,
- ce.source_id IS NOT NULL AND NOT COALESCE(` + classificationCatalogCurrent + `,false) AS catalog_unsafe,
+ CASE WHEN ce.source_id IS NULL THEN COALESCE(a.source_provider,'') LIKE 'discovery:%' ELSE NOT COALESCE(` + classificationCatalogCurrent + `,false) END AS catalog_unsafe,
  a.classification_taxonomy IS NOT NULL AND (tt.id IS NULL OR NOT tt.enabled OR a.classification_taxonomy IS DISTINCT FROM jsonb_build_object('id',tt.id,'name',tt.name,'path',tt.path,'revision',tt.revision,'signature',tt.signature)) AS taxonomy_stale,
  COALESCE((pi.classification IS NOT NULL AND (
    (pi.classification->>'classificationRevision')::bigint<>a.classification_revision OR pi.classification->>'comparison'='conflict'
@@ -177,8 +198,13 @@ var classificationWorkbenchCTE = `WITH RECURSIVE taxonomy_tree AS (
    OR pi.automation_run_id IS DISTINCT FROM (SELECT max(ar.id) FROM plume.automation_runs ar WHERE ar.job_id=aj.id)
  )),false)
  OR COALESCE(ca.classification_revision<>a.classification_revision,false)
- OR COALESCE(ce.kind IN ('table','field','file') AND published_rules.versions IS DISTINCT FROM observed_rules.versions,false)
- OR COALESCE(ce.kind='field' AND ce.metadata ? 'classification' AND (ce.metadata->>'classificationRevision')::bigint IS DISTINCT FROM a.classification_revision,false)
+ OR COALESCE(ce.source_id IS NOT NULL AND ce.kind IN ('table','field','file') AND published_rules.versions IS DISTINCT FROM observed_rules.versions,false)
+ OR (dr.collection_started_at IS NOT NULL AND a.classification_revision>0 AND a.classification_origin='manual' AND ce.kind IN ('table','field','file')
+     AND ce.metadata ? 'classification' AND NOT EXISTS (
+        SELECT 1 FROM plume.asset_classification_history h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.id
+          AND h.revision=a.classification_revision AND h.origin='manual'
+          AND h.created_at < dr.collection_started_at AND h.created_at < ce.observed_at))
+ OR COALESCE(ce.kind IN ('field','file') AND ce.metadata ? 'classification' AND (ce.metadata->>'classificationRevision')::bigint IS DISTINCT FROM a.classification_revision,false)
  OR COALESCE(CASE COALESCE(ca.assessment#>>'{evaluation,category}',ce.metadata#>>'{classification,category}') WHEN 'sensitive_personal' THEN 2 WHEN 'personal' THEN 1 ELSE 0 END > CASE a.category WHEN 'sensitive_personal' THEN 2 WHEN 'personal' THEN 1 ELSE 0 END,false)
  OR COALESCE(CASE COALESCE(ca.assessment#>>'{evaluation,businessLevel}',ce.metadata#>>'{classification,businessLevel}') WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END > CASE a.business_level WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END,false) AS automatic_unsafe,
  jsonb_build_object('projectionVersion',2,'catalogId',ce.id,'sourceId',ce.source_id,'sourceRevision',ce.source_revision,
@@ -187,8 +213,9 @@ var classificationWorkbenchCTE = `WITH RECURSIVE taxonomy_tree AS (
  'matchedCount',(SELECT COALESCE(sum(h.match_count),0) FROM plume.discovery_rule_hits h WHERE h.workspace_id=a.workspace_id AND h.asset_id=a.id AND h.run_id=ce.run_id),
  'autoRevision',CASE WHEN jsonb_typeof(pi.classification->'classificationRevision')='number' THEN pi.classification->'classificationRevision' END,
  'autoCategory',CASE WHEN pi.classification#>>'{evaluation,category}' IN ('business','personal','sensitive_personal') THEN pi.classification#>>'{evaluation,category}' END,
- 'catalogCategory',CASE WHEN ca.assessment#>>'{evaluation,category}' IN ('business','personal','sensitive_personal') THEN ca.assessment#>>'{evaluation,category}' END,
- 'publishedDiscoveryRules',CASE WHEN ce.kind IN ('table','field','file') THEN published_rules.versions ELSE NULL END) AS facts,
+ 'catalogCategory',CASE WHEN ca.assessment#>>'{evaluation,category}' IN ('business','personal','sensitive_personal') THEN ca.assessment#>>'{evaluation,category}' END) AS base_facts,
+ CASE WHEN ce.source_id IS NOT NULL AND ce.kind IN ('table','field','file') THEN published_rules.versions END AS rule_versions,
+ CASE WHEN ce.source_id IS NOT NULL AND ce.kind IN ('table','field','file') THEN published_rules.policy_digest END AS rules_digest,
  pub.revision AS published_revision,pub.facts AS published_facts,
  tt.ids AS taxonomy_ids
  FROM plume.assets a
@@ -202,20 +229,27 @@ var classificationWorkbenchCTE = `WITH RECURSIVE taxonomy_tree AS (
  LEFT JOIN plume.automation_jobs aj ON aj.id=pi.job_id AND aj.workspace_id=a.workspace_id
  LEFT JOIN plume.managed_postgres_jobs mp ON mp.job_id=aj.id
  LEFT JOIN LATERAL(SELECT classification_revision,assessment FROM plume.catalog_classification_assessments ca WHERE ca.workspace_id=a.workspace_id AND ca.asset_id=a.id ORDER BY ca.id DESC LIMIT 1) ca ON true
- LEFT JOIN LATERAL(SELECT parent_assessment.assessment FROM plume.catalog_entries parent JOIN plume.catalog_classification_assessments parent_assessment ON parent_assessment.workspace_id=parent.workspace_id AND parent_assessment.asset_id=parent.asset_id AND parent_assessment.run_id=ce.run_id WHERE ce.kind='field' AND parent.workspace_id=a.workspace_id AND parent.source_id=ce.source_id AND parent.source_ref=ce.parent_ref ORDER BY parent_assessment.id DESC LIMIT 1) parent_ca ON true
- LEFT JOIN LATERAL(SELECT COALESCE(jsonb_agg(jsonb_build_object('key',r.value->'key','version',r.value->'version') ORDER BY r.value->>'key'),'[]'::jsonb) AS versions FROM jsonb_array_elements(COALESCE(ca.assessment->'appliedRules',parent_ca.assessment->'appliedRules',ce.metadata->'appliedRules','[]'::jsonb)) r) observed_rules ON true
+ LEFT JOIN LATERAL(SELECT parent_assessment.assessment FROM plume.catalog_entries parent JOIN plume.catalog_classification_assessments parent_assessment ON parent_assessment.workspace_id=parent.workspace_id AND parent_assessment.asset_id=parent.asset_id AND parent_assessment.run_id=ce.run_id WHERE dr.classification_rules IS NULL AND ce.kind='field' AND parent.workspace_id=a.workspace_id AND parent.source_id=ce.source_id AND parent.source_ref=ce.parent_ref ORDER BY parent_assessment.id DESC LIMIT 1) parent_ca ON true
+ LEFT JOIN LATERAL(SELECT COALESCE(dr.classification_rules,
+   (SELECT jsonb_agg(jsonb_build_object('key',r.value->'key','version',r.value->'version') ORDER BY r.value->>'key')
+    FROM jsonb_array_elements(COALESCE(ca.assessment->'appliedRules',parent_ca.assessment->'appliedRules',ce.metadata->'appliedRules','[]'::jsonb)) r),
+   '[]'::jsonb) AS versions) observed_rules ON true
  LEFT JOIN LATERAL(SELECT i.revision,i.facts FROM plume.classification_publication_items i JOIN plume.classification_publications p ON p.id=i.publication_id AND p.workspace_id=i.workspace_id WHERE i.workspace_id=a.workspace_id AND i.asset_id=a.id AND p.status='published' ORDER BY p.reviewed_at DESC,p.id DESC LIMIT 1) pub ON true
  WHERE a.workspace_id=$1
+), prepared_rows AS (
+ SELECT *,base_facts || jsonb_build_object('publishedDiscoveryRules',rule_versions) AS facts,
+     base_facts || jsonb_build_object('policyDigest',rules_digest) AS review_facts
+ FROM raw_rows
 ), workbench AS (
  SELECT *, (catalog_unsafe OR automatic_unsafe OR taxonomy_stale) AS needs_review, CASE WHEN published_revision IS NULL THEN 'unpublished' WHEN published_revision<>classification_revision OR catalog_unsafe OR taxonomy_stale OR automatic_unsafe OR facts IS DISTINCT FROM published_facts THEN 'changed' ELSE 'published' END AS publication_state
- FROM raw_rows
+ FROM prepared_rows
 )`
 
 const classificationWorkbenchWhere = ` WHERE ($2='' OR strpos(lower(` + resultAssetName + `||' '||system||' '||` + resultAssetSource + `||' '||COALESCE(source_ref,'')||' '||COALESCE(catalog->>'database','')||' '||COALESCE(catalog->>'table','')||' '||COALESCE(catalog->>'field','')),lower($2))>0)
  AND ($3='' OR source=$3) AND ($4='' OR system=$4) AND ($5='' OR catalog_kind=$5)
  AND ($6='' OR category=$6) AND ($7='' OR business_level=$7) AND ($8='' OR statutory_category=$8)
  AND ($9::bigint=0 OR $9=ANY(taxonomy_ids))
- AND CASE $10::text WHEN 'pending' THEN classification_revision=0 WHEN 'reviewed' THEN classification_revision>0 AND classification_origin='manual' WHEN 'automatic' THEN classification_revision>0 AND classification_origin='automatic' WHEN 'changed' THEN publication_state='changed' WHEN 'unpublished' THEN publication_state='unpublished' ELSE true END`
+ AND CASE $10::text WHEN 'pending' THEN classification_revision=0 WHEN 'reviewed' THEN classification_revision>0 AND classification_origin='manual' WHEN 'automatic' THEN classification_revision>0 AND classification_origin='automatic' WHEN 'needs_review' THEN needs_review WHEN 'changed' THEN publication_state='changed' WHEN 'unpublished' THEN publication_state='unpublished' ELSE true END`
 
 func scanClassificationWorkbenchItem(row pgx.Row) (ClassificationWorkbenchItem, error) {
 	var item ClassificationWorkbenchItem
@@ -225,7 +259,11 @@ func scanClassificationWorkbenchItem(row pgx.Row) (ClassificationWorkbenchItem, 
 	return item, e
 }
 
-const classificationWorkbenchColumns = assetColumns + `,classification_revision,classification_standard,classification_origin,classification_taxonomy,taxonomy_stale,catalog,publication_state,facts,needs_review`
+// Use one hash per current version set on interactive reads. Retain every
+// immutable version reference for publications and their comparisons.
+const classificationAssetColumns = assetColumns + `,classification_revision,classification_standard,classification_origin,classification_taxonomy,taxonomy_stale,catalog,publication_state,`
+const classificationWorkbenchColumns = classificationAssetColumns + `review_facts,needs_review`
+const classificationSnapshotColumns = classificationAssetColumns + `facts,needs_review`
 
 // Facets describe the full inventory. Their only catalog dependency is the
 // unique entry for each workspace/asset, not any assessment or publication.
@@ -238,7 +276,15 @@ const classificationWorkbenchFacetsSQL = `SELECT facet,key,count(*)
  WHERE a.workspace_id=$1 GROUP BY facet,key ORDER BY facet,key`
 
 func readClassificationWorkbenchItems(ctx context.Context, tx pgx.Tx, ws int64, ids []int64) ([]ClassificationWorkbenchItem, error) {
-	rows, e := tx.Query(ctx, classificationWorkbenchCTE+` SELECT `+classificationWorkbenchColumns+` FROM workbench WHERE id=ANY($2) ORDER BY id`, ws, ids)
+	return readClassificationSelection(ctx, tx, ws, ids, true)
+}
+
+func readClassificationSelection(ctx context.Context, tx pgx.Tx, ws int64, ids []int64, snapshot bool) ([]ClassificationWorkbenchItem, error) {
+	columns := classificationWorkbenchColumns
+	if snapshot {
+		columns = classificationSnapshotColumns
+	}
+	rows, e := tx.Query(ctx, classificationWorkbenchCTE+` SELECT `+columns+` FROM workbench WHERE id=ANY($2) ORDER BY id`, ws, ids)
 	if e != nil {
 		return nil, e
 	}
@@ -262,6 +308,7 @@ func loadClassificationWorkbenchCandidates(ctx context.Context, tx pgx.Tx, ws in
 	}
 	for i := range items {
 		items[i].AssetClassificationItem = base[i]
+		items[i].Recommendation = classificationRecommendation(items[i])
 	}
 	return nil
 }
@@ -273,7 +320,7 @@ func (s *Store) ClassificationWorkbench(ctx context.Context, ws, actor int64, f 
 	if f.PageSize == 0 {
 		f.PageSize = 50
 	}
-	if f.Page < 1 || f.Page > 1000000 || f.PageSize < 1 || f.PageSize > 100 || f.TaxonomyID < 0 || utf8.RuneCountInString(f.Q) > 100 || len(f.Source) > 240 || len(f.System) > 240 || !classificationFilterValue(f.Status, "", "pending", "reviewed", "automatic", "changed", "unpublished") || !classificationFilterValue(f.Kind, "", "asset", "business", "application", "database", "table", "field", "file") || !classificationFilterValue(f.Category, "", "unknown", "business", "personal", "sensitive_personal") || !classificationFilterValue(f.BusinessLevel, "", "unknown", "internal", "confidential") || f.StatutoryCategory != "" && !validStatutoryCategory(f.StatutoryCategory) {
+	if f.Page < 1 || f.Page > 1000000 || f.PageSize < 1 || f.PageSize > 100 || f.TaxonomyID < 0 || utf8.RuneCountInString(f.Q) > 100 || len(f.Source) > 240 || len(f.System) > 240 || !classificationFilterValue(f.Status, "", "pending", "reviewed", "automatic", "needs_review", "changed", "unpublished") || !classificationFilterValue(f.Kind, "", "asset", "business", "application", "database", "table", "field", "file") || !classificationFilterValue(f.Category, "", "unknown", "business", "personal", "sensitive_personal") || !classificationFilterValue(f.BusinessLevel, "", "unknown", "internal", "confidential") || f.StatutoryCategory != "" && !validStatutoryCategory(f.StatutoryCategory) {
 		return ClassificationWorkbenchPage{}, ErrInvalid
 	}
 	result := ClassificationWorkbenchPage{Items: []ClassificationWorkbenchItem{}, Page: f.Page, PageSize: f.PageSize}
@@ -290,11 +337,12 @@ func (s *Store) ClassificationWorkbench(ctx context.Context, ws, actor int64, f 
 			count(*) FILTER (WHERE statutory_category IN ('important','core')),
 			count(*) FILTER (WHERE publication_state='changed'),
 			count(*) FILTER (WHERE publication_state='unpublished'),
+			count(*) FILTER (WHERE needs_review),
 			count(*) FILTER (`+classificationWorkbenchWhere+`)
 			FROM workbench`, args...).Scan(
 			&result.Counts.Total, &result.Counts.Pending, &result.Counts.Reviewed,
 			&result.Counts.Automatic, &result.Counts.ImportantOrCore, &result.Counts.Changed,
-			&result.Counts.Unpublished, &result.Total,
+			&result.Counts.Unpublished, &result.Counts.NeedsReview, &result.Total,
 		)
 		if e != nil {
 			return e

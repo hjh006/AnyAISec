@@ -31,12 +31,19 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 	if !gatewayText(in.WorkspaceSlug, 128) || !gatewayHash.MatchString(in.TokenHash) {
 		return out, ErrInvalid
 	}
-	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	var refused bool
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var ws int64
 		if e := tx.QueryRow(ctx, `SELECT c.workspace_id,c.id,c.application_id FROM plume.ai_gateway_credentials c JOIN plume.workspaces w ON w.id=c.workspace_id WHERE w.slug=$1 AND c.token_hash=$2 AND c.enabled AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())`, in.WorkspaceSlug, in.TokenHash).Scan(&ws, &out.CredentialID, &out.ApplicationID); e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrForbidden
 			}
+			return e
+		}
+		if e := checkNodeAuthority(ctx, tx, ws, "gateway"); e != nil {
+			return e
+		}
+		if e := tenantAccepting(ctx, tx, ws); e != nil {
 			return e
 		}
 		cfg, e := gatewayConfig(ctx, tx, ws, "")
@@ -45,6 +52,13 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 		}
 		if !cfg.Enabled {
 			return ErrForbidden
+		}
+		if refused, e = witnessDefenseHold(ctx, tx, ws, out.CredentialID); e != nil || refused {
+			// Commit only the witness before returning an unconditional denial.
+			return e
+		}
+		if out.RepairRevision, e = defenseRepairRevision(ctx, tx, ws, out.CredentialID, cfg.Revision); e != nil {
+			return e
 		}
 		for _, a := range cfg.Applications {
 			if a.ID == out.ApplicationID && a.Enabled {
@@ -113,6 +127,9 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 		}
 		return ErrForbidden
 	})
+	if refused {
+		return GatewayIdentity{}, ErrForbidden
+	}
 	return
 }
 
@@ -131,6 +148,7 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		return out, ErrInvalid
 	}
 	requestHash := gatewayDigest(in)
+	var refused bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var ws, credID int64
 		var appID string
@@ -140,6 +158,12 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 			return ErrForbidden
 		}
 		if e != nil {
+			return e
+		}
+		if e = checkNodeAuthority(ctx, tx, ws, "gateway"); e != nil {
+			return e
+		}
+		if refused, e = witnessDefenseHold(ctx, tx, ws, credID); e != nil || refused {
 			return e
 		}
 		toolFact := gatewaygovernance.TaskCheckInput{TargetRef: in.TargetRef, TaskContext: in.TaskContext, ApprovalID: in.ApprovalID, RequestID: in.RequestID, RequestDigest: in.RequestDigest, Kind: in.Kind, CatalogDigest: in.CatalogDigest, ApplicationID: in.ApplicationID, PrincipalID: in.PrincipalID, ModelID: in.ModelID, ToolID: in.ToolID, Action: in.Action, Target: in.Target}
@@ -155,6 +179,13 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		c, e := gatewayConfig(ctx, tx, ws, " FOR SHARE")
 		if e != nil {
 			return e
+		}
+		repair, e := defenseRepairRevision(ctx, tx, ws, credID, c.Revision)
+		if e != nil {
+			return e
+		}
+		if repair != in.RepairRevision {
+			return ErrForbidden
 		}
 		if !c.Enabled || c.CatalogDigest != in.CatalogDigest {
 			return ErrForbidden
@@ -213,6 +244,9 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		var prior []byte
 		e = tx.QueryRow(ctx, `SELECT request_hash,authorized FROM plume.ai_gateway_reservations WHERE workspace_id=$1 AND request_id=$2`, ws, in.RequestID).Scan(&priorHash, &prior)
 		if e == nil {
+			if e = tenantAccepting(ctx, tx, ws); e != nil {
+				return e
+			}
 			if priorHash != requestHash {
 				return ErrConflict
 			}
@@ -275,8 +309,11 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 				return e
 			}
 		}
-		raw, e := json.Marshal(gatewayReservationEvidence{GatewayAuthorization: out, RequiredMediaInspectionVersion: aisecurity.MediaInspectionVersion, TaskSources: taskSources})
+		raw, e := json.Marshal(gatewayReservationEvidence{GatewayAuthorization: out, RepairRevision: repair, RequiredMediaInspectionVersion: aisecurity.MediaInspectionVersion, TaskSources: taskSources})
 		if e != nil {
+			return e
+		}
+		if e = useTenantQuota(ctx, tx, ws, "gateway", 1); e != nil {
 			return e
 		}
 		_, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_reservations(id,workspace_id,application_id,credential_id,request_id,request_hash,model_id,reserved_micros,reserved_tokens,input_price,output_price,authorized,window_start,parent_request_id,root_model_id,attempt,previous_reservation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, id, ws, appID, credID, in.RequestID, requestHash, in.ModelID, cost, tokens, inputPrice, outputPrice, raw, window, in.ParentRequestID, in.RootModelID, in.Attempt, in.PreviousReservationID)
@@ -291,6 +328,9 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		}
 		return identityAudit(ctx, tx, ws, 0, "gateway.call_reserved", id, gatewayCallSummary{Version: 1, Kind: in.Kind, CredentialID: credID, Revision: c.Revision, ReservedTokens: tokens, ReservedMicros: cost, Attempt: in.Attempt})
 	})
+	if refused {
+		return GatewayAuthorization{}, ErrForbidden
+	}
 	return
 }
 
@@ -460,6 +500,14 @@ func (s *Store) GatewayHeartbeat(ctx context.Context, slug string, node GatewayN
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var ws int64
 		var changed, recovered bool
+		if a, ok := ctx.Value(nodeAuthorityKey{}).(nodeAuthority); ok {
+			if a.id != 0 && a.ref != node.ID {
+				return ErrForbidden
+			}
+			if e := checkNodeAuthority(ctx, tx, a.ws, "gateway"); e != nil {
+				return e
+			}
+		}
 		// PostgreSQL 18 returns the row actually replaced by this upsert,
 		// including when two first heartbeats overlap for the same node.
 		e := tx.QueryRow(ctx, `
@@ -473,6 +521,9 @@ func (s *Store) GatewayHeartbeat(ctx context.Context, slug string, node GatewayN
 			slug, node.ID, node.Status, node.Failures, node.Capabilities, node.Version).Scan(&ws, &changed, &recovered)
 		if e != nil {
 			return storeError(e)
+		}
+		if a, ok := ctx.Value(nodeAuthorityKey{}).(nodeAuthority); ok && a.ws != ws {
+			return ErrForbidden
 		}
 		if changed || recovered {
 			if err := queueControlCheck(ctx, tx, ws); err != nil {

@@ -152,14 +152,11 @@ func (s *server) receiveRuntime(kind, mediaType string, limit int64, parse func(
 			unauthorized()
 			return
 		}
-		select {
-		case s.runtimeSlots <- struct{}{}:
-			defer func() { <-s.runtimeSlots }()
-		default:
-			w.Header().Set("Retry-After", "2")
-			bad(429, "采集接收繁忙，请稍后重试。")
+		releasePermit := s.take(w, ingestLane)
+		if releasePermit == nil {
 			return
 		}
+		defer releasePermit()
 		if err := s.store.AuthorizeRuntimeSource(r.Context(), kind, token); err != nil {
 			if errors.Is(err, store.ErrAutomationUnauthorized) {
 				unauthorized()

@@ -29,13 +29,11 @@ func (s *server) preflightFeed(w http.ResponseWriter, r *http.Request) {
 		operationsFailure(w, store.ErrAutomationUnauthorized)
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, http.StatusTooManyRequests, "来源授权核对繁忙，请稍后重试。")
+	releasePermit := s.take(w, heartbeatLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	if err := s.store.PreflightFeed(r.Context(), sessionHash(token), input.Scope); err != nil {
 		operationsFailure(w, err)
 		return
@@ -57,7 +55,7 @@ func validFeedToken(channel, token string) bool {
 		return e == nil && len(b) == 32
 	case "kubernetes":
 		return aiagentinventory.ValidToken(token)
-	case "artifact", "security_events", "gateway", "otlp":
+	case "artifact", "security_events", "gateway", "otlp", "ai_observer":
 		return runtimesecurity.ValidSourceToken(token)
 	}
 	return false
@@ -75,13 +73,11 @@ func (s *server) listenerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		operationsFailure(w, store.ErrAutomationUnauthorized)
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, 429, "监听状态接收繁忙，请稍后重试。")
+	releasePermit := s.take(w, heartbeatLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	if err := s.store.RecordListenerHeartbeat(r.Context(), digest, input); err != nil {
 		operationsFailure(w, err)
 		return

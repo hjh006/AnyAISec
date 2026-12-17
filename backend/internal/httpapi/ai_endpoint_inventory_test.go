@@ -3,13 +3,13 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aiendpointdiscovery"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
@@ -88,7 +88,17 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	report := aiendpointdiscovery.Report{
 		DeviceRef: strings.Repeat("a", 64), OS: "darwin", ObservedAt: now.Add(-time.Minute), ProcessScan: aiendpointdiscovery.Complete,
-		Tools: []string{"cursor", "codex", "claude"}, SkillScans: []aiendpointdiscovery.SkillScan{
+		Assets: &aiendpointdiscovery.Assets{
+			Scans:  []aiendpointdiscovery.AssetScan{{Source: "vscode", Status: "complete"}, {Source: "ollama", Status: "partial"}, {Source: "settings", Status: "complete"}, {Source: "modelscope", Status: "complete"}},
+			Agents: []aiendpointdiscovery.Agent{{ID: "copilot", Source: "vscode"}, {ID: "cline", Source: "vscode"}, {ID: "tongyi-lingma", Source: "vscode"}},
+			Models: []aiendpointdiscovery.Model{
+				{Ref: "model-" + strings.Repeat("e", 32), Source: "ollama", Format: "manifest", Family: "Qwen", Kind: "code", Parameters: "7B", Quantization: "Q4_K_M"},
+				{Ref: "model-" + strings.Repeat("a", 32), Source: "settings", Format: "config", Family: "GPT", Kind: "unknown", Parameters: "unknown", Quantization: "unknown", Agent: "codex", Provider: "OpenAI"},
+				{Ref: "model-" + strings.Repeat("f", 32), Source: "modelscope", Format: "cache", Family: "DeepSeek", Variant: "DeepSeek R1", Kind: "reasoning", Parameters: "7B", Quantization: "unknown"},
+				{Ref: "model-" + strings.Repeat("d", 32), Source: "settings", Format: "config", Family: "Llama", Kind: "text", Parameters: "unknown", Quantization: "unknown", Agent: "kimi", Provider: "DashScope"},
+			},
+		},
+		Tools: []string{"cursor", "codex", "claude", "workbuddy"}, SkillScans: []aiendpointdiscovery.SkillScan{
 			{Runtime: "codex", Status: aiendpointdiscovery.Partial}, {Runtime: "claude", Status: aiendpointdiscovery.Unavailable},
 		}, Skills: []aiendpointdiscovery.Skill{{Runtime: "codex", Name: endpointTestSkill}},
 	}
@@ -109,6 +119,19 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 		}
 	}
 	for _, unsafe := range []string{
+		strings.Replace(body, `"family":"Qwen"`, `"family":"private-workspace"`, 1),
+		strings.Replace(body, `"family":"Qwen"`, `"family":"Qwen","cnName":"私有名称"`, 1),
+		strings.Replace(body, `"id":"copilot"`, `"id":"copilot","aliases":["私有名称"]`, 1),
+		strings.Replace(body, `"provider":"OpenAI"`, `"provider":"OpenAI","providerCnName":"私有名称"`, 1),
+		strings.Replace(body, `"provider":"OpenAI"`, `"provider":"https://private.example"`, 1),
+		strings.Replace(body, `"format":"manifest"`, `"format":"manifest","filename":"private.gguf"`, 1),
+		strings.Replace(body, `"parameters":"7B"`, `"parameters":"private"`, 1),
+		strings.Replace(body, `"quantization":"Q4_K_M"`, `"quantization":"Q4_K_M","Quantization":"BF16"`, 1),
+		strings.Replace(body, `"id":"copilot"`, `"id":"ollama"`, 1),
+		strings.Replace(body, `"id":"copilot"`, `"id":"cline"`, 1),
+		strings.Replace(body, `"source":"ollama","status":"partial"`, `"source":"ollama","status":"unavailable"`, 1),
+		strings.Replace(body, "model-"+strings.Repeat("e", 32), "private-model", 1),
+		strings.Replace(body, "model-"+strings.Repeat("e", 32), "model-"+strings.Repeat("a", 32), 1),
 		strings.Replace(body, endpointTestSkill, "raw-skill-name", 1),
 		`{"os":"hidden",` + body[1:],
 		`{"workspaceId":2,` + body[1:],
@@ -129,7 +152,8 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 		t.Fatal("first report incorrectly replayed")
 	}
 	permuted := report
-	permuted.Tools = []string{"claude", "cursor", "codex"}
+	permuted.Assets = report.Assets.Canonical()
+	permuted.Tools = []string{"claude", "cursor", "codex", "workbuddy"}
 	permuted.SkillScans = []aiendpointdiscovery.SkillScan{report.SkillScans[1], report.SkillScans[0]}
 	replay := post(permuted, token, http.StatusOK)
 	if !replay.Replayed || !replay.ReceivedAt.Equal(first.ReceivedAt) {
@@ -147,6 +171,16 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 	provisional := read(f)
 	if len(provisional.Items) != 1 || provisional.Items[0].SourceID != source.ID || provisional.Items[0].Tools[0].Management != "unverified" {
 		t.Fatal("unpublished catalog or cross-workspace handling was incorrect", provisional)
+	}
+	a := provisional.Items[0].Assets
+	if a == nil || len(a.Models) != 4 || a.Models[0].Agent != "codex" || a.Models[2].Quantization != "Q4_K_M" ||
+		len(a.Agents) != 3 || a.Agents[1].Name != "GitHub Copilot" || a.Agents[1].Category != "coding" || provisional.Items[0].Tools[0].Category == "" {
+		t.Fatal("missing or incorrectly projected agent and model metadata", a)
+	}
+	if a.Models[1].CNName != "" || a.Models[1].ProviderCNName != "阿里云百炼" || a.Models[2].CNName != "通义千问" ||
+		a.Models[3].CNName != "深度求索" || len(a.Models[2].Aliases) == 0 || a.Agents[2].CNName != "通义灵码" ||
+		len(provisional.Items[0].Tools) != 4 || provisional.Items[0].Tools[3].CNName != "腾讯 WorkBuddy" {
+		t.Fatal("incorrect product, family or provider localization", a)
 	}
 
 	config := aisecurity.DefaultConfig()
@@ -171,8 +205,9 @@ func TestEndpointAIInventoryHTTPBoundariesAndLatestSnapshots(t *testing.T) {
 		}
 	}
 	permuted.ObservedAt = now
+	permuted.Assets = nil
 	post(permuted, token, http.StatusOK)
-	if updated := read(f); len(updated.Items) != 2 || len(updated.Items[0].Tools) != 1 || updated.Items[0].Tools[0].ID != "codex" {
+	if updated := read(f); len(updated.Items) != 2 || len(updated.Items[0].Tools) != 1 || updated.Items[0].Tools[0].ID != "codex" || updated.Items[0].Assets != nil {
 		t.Fatal("newer snapshot didn't replace older tool clues", updated)
 	}
 	if err := f.repo.RevokeOperationsSource(ctx, f.ws.ID, f.owner.ID, source.ID); err != nil {

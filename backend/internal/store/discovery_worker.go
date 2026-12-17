@@ -66,8 +66,13 @@ func finishDiscovery(ctx context.Context, tx pgx.Tx, ws, actor int64, source Dis
 	coverage, _ := json.Marshal(in.Result.Coverage)
 	var id int64
 	var recorded time.Time
-	e = tx.QueryRow(ctx, `INSERT INTO plume.discovery_runs(workspace_id,source_id,source_revision,run_ref,mode,status,error_code,observed_at,coverage,payload_digest,trigger_kind)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,created_at`,
+	e = tx.QueryRow(ctx, `INSERT INTO plume.discovery_runs(workspace_id,source_id,source_revision,run_ref,mode,status,error_code,observed_at,coverage,payload_digest,trigger_kind,collection_started_at,classification_rules)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,ds.lease_until-interval '2 minutes',
+               CASE WHEN $5='collect' AND $6='success' THEN
+                   (SELECT jsonb_agg(jsonb_build_object('key',r.value->'key','version',r.value->'version') ORDER BY r.value->>'key')
+                    FROM jsonb_array_elements(ds.lease_rules) r)
+               END
+        FROM plume.discovery_sources ds WHERE ds.workspace_id=$1 AND ds.id=$2 RETURNING id,created_at`,
 		ws, source.ID, source.Revision, in.RunRef, mode, in.Status, in.ErrorCode, in.ObservedAt, coverage, discoveryDigest(in), source.LeaseTrigger).Scan(&id, &recorded)
 	if e != nil {
 		return out, e
@@ -147,6 +152,9 @@ func finishDiscovery(ctx context.Context, tx pgx.Tx, ws, actor int64, source Dis
 		if e = captureDataFlowSnapshot(ctx, tx, ws, actor, "discovery"); e != nil {
 			return out, e
 		}
+	}
+	if e = projectDiscoveryCoverage(ctx, tx, ws, source.ID, id, mode, in.Status, in.ErrorCode, recorded); e != nil {
+		return out, e
 	}
 	return readDiscoveryRun(ctx, tx, ws, source.ID, id)
 }

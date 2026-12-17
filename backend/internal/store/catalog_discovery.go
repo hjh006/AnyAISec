@@ -185,7 +185,13 @@ func (s *Store) SaveDiscoverySource(ctx context.Context, workspaceID, actorID, i
 		if e != nil {
 			return e
 		}
-		next := calendar.next(time.Now())
+		// ClaimDiscovery compares against the database clock. Use it here
+		// too so a small host clock skew cannot defer an immediately due job.
+		var now time.Time
+		if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); e != nil {
+			return e
+		}
+		next := calendar.next(now)
 		scope, _ := json.Marshal(i.Scopes)
 		if id == 0 {
 			e = tx.QueryRow(ctx, `INSERT INTO plume.discovery_sources(workspace_id,source,provider,system,database_name,scopes,service,interval_minutes,enabled,token_hash,created_by,schedule,next_run_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, workspaceID, i.Source, i.Provider, i.System, i.Database, scope, i.Service, i.IntervalMinutes, i.Enabled, tokenHash, actorID, schedule, next).Scan(&id)
@@ -394,6 +400,11 @@ func (s *Store) ClaimDiscovery(ctx context.Context, tokenHash, runRef string) (*
 				_, e = tx.Exec(ctx, `UPDATE plume.discovery_sources SET last_contact_at=$3
                     WHERE id=$1 AND token_hash=$2 AND enabled AND (last_contact_at IS NULL OR last_contact_at<=$3::timestamptz-interval '1 minute')`, id, tokenHash, now)
 			}
+			return e
+		}
+		if e = tenantAccepting(ctx, tx, ws); errors.Is(e, ErrTenantPaused) {
+			return nil
+		} else if e != nil {
 			return e
 		}
 		var requested *string

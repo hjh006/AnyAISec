@@ -24,6 +24,16 @@ func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// PoolUsage is a local snapshot for operator telemetry. It acquires no
+// connection and exposes neither connection details nor tenant identifiers.
+func (s *Store) PoolUsage() map[string]int64 {
+	stat := s.pool.Stat()
+	return map[string]int64{
+		"capacity": int64(stat.MaxConns()), "inUse": int64(stat.AcquiredConns()), "open": int64(stat.TotalConns()),
+		"waits": stat.EmptyAcquireCount(), "waitMs": stat.EmptyAcquireWaitTime().Milliseconds(), "canceled": stat.CanceledAcquireCount(),
+	}
+}
+
 type User struct {
 	ID           int64  `json:"id"`
 	Username     string `json:"username"`

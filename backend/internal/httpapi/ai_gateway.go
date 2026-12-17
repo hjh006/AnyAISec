@@ -1,16 +1,20 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"github.com/hjh006/scarlet-plume/backend/internal/store"
-	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
+	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 )
 
 func (s *server) gatewayRoutes(mux *http.ServeMux) {
@@ -36,13 +40,13 @@ func (s *server) gatewayRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/get", retiredGatewayCache)
 	mux.HandleFunc("POST /api/v1/internal/ai-gateway/cache/put", retiredGatewayCache)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/resolve", privateGatewayNode(s.resolveGateway))
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/authorize", privateGatewayNode(s.authorizeGateway))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/resolve", privateGatewayNode(s.bounded(controlLane, s.priority().resolveGateway)))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/authorize", privateGatewayNode(s.bounded(controlLane, s.priority().authorizeGateway)))
 	mux.HandleFunc("POST /api/v1/internal/ai-gateway/settle", retiredGatewayAuditUpload)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/heartbeat", privateGatewayNode(s.heartbeatGateway))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/heartbeat", privateGatewayNode(s.bounded(heartbeatLane, s.priority().heartbeatGateway)))
 	mux.HandleFunc("POST /api/v1/internal/ai-gateway/events", retiredGatewayAuditUpload)
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/results", s.receiveGatewayResult)
-	mux.HandleFunc("GET /api/v1/internal/ai-gateway/audit/export", s.exportGatewayMachineAudit)
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/results", s.bounded(receiptLane, s.priority().receiveGatewayResult))
+	mux.HandleFunc("GET /api/v1/internal/ai-gateway/audit/export", s.bounded(batchLane, s.exportGatewayMachineAudit))
 }
 
 // Negotiate before parsing anything from a legacy process. A refused
@@ -98,23 +102,38 @@ func gatewayFailure(w http.ResponseWriter, err error) {
 		storeFailure(w, err)
 	}
 }
+
+// Keep only the current immutable configuration. No per-request scan of all
+// legacy workspaces. A repeated token is disabled for every affected workspace.
+type legacyControls struct {
+	raw         string
+	byWorkspace map[string]string
+}
+
+var legacyConfig atomic.Pointer[legacyControls]
+
 func gatewayControlToken(slug string) string {
-	// Each node credential is bound to one workspace; no all-tenant default exists.
 	if raw := os.Getenv("SCARLET_GATEWAY_CONTROL_TOKENS"); raw != "" {
+		if cached := legacyConfig.Load(); cached != nil && cached.raw == raw {
+			return cached.byWorkspace[slug]
+		}
+		cfg := &legacyControls{raw: raw}
 		var tokens map[string]string
-		if len(raw) > 1<<20 || json.Unmarshal([]byte(raw), &tokens) != nil || len(tokens) > 1000 {
-			return ""
-		}
-		token := tokens[slug]
-		for workspace, other := range tokens {
-			if workspace != slug && other == token && token != "" {
-				return ""
+		if len(raw) <= 1<<20 && dataformat.UniqueJSONKeys(json.NewDecoder(strings.NewReader(raw))) &&
+			json.Unmarshal([]byte(raw), &tokens) == nil && len(tokens) <= 1000 {
+			count := make(map[string]int, len(tokens))
+			for _, token := range tokens {
+				count[token]++
 			}
+			for name, token := range tokens {
+				if count[token] != 1 || len(token) < 32 || len(token) > 512 {
+					delete(tokens, name)
+				}
+			}
+			cfg.byWorkspace = tokens
 		}
-		if len(token) < 32 || len(token) > 512 {
-			return ""
-		}
-		return token
+		legacyConfig.Store(cfg)
+		return cfg.byWorkspace[slug]
 	}
 	if os.Getenv("SCARLET_GATEWAY_WORKSPACE") != slug {
 		return ""
@@ -125,18 +144,40 @@ func gatewayControlToken(slug string) string {
 	}
 	return token
 }
-func gatewayMachine(w http.ResponseWriter, r *http.Request, slug string) bool {
-	configured := gatewayControlToken(slug)
-	if configured == "" {
-		fail(w, 503, "此工作区未配置网关节点认证。")
-		return false
+
+const nodeCredentialPrefix = "scarlet_node_v1_"
+
+func (s *server) gatewayMachine(w http.ResponseWriter, r *http.Request, slug string, audit bool) (context.Context, bool) {
+	auth := r.Header.Get("Authorization")
+	token, present := strings.CutPrefix(auth, "Bearer ")
+	registered := strings.HasPrefix(token, nodeCredentialPrefix) && len(token) == len(nodeCredentialPrefix)+43
+	legacy := false
+	if !registered {
+		configured := gatewayControlToken(slug)
+		if configured == "" {
+			fail(w, 503, "此工作区未匹配可用的节点凭据。")
+			return nil, false
+		}
+		legacy = subtle.ConstantTimeCompare([]byte(configured), []byte(token)) == 1
 	}
-	received := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare([]byte(configured), []byte(received)) != 1 {
+	if !present || len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Scarlet-Node-Ref")) > 1 || !legacy && !registered {
 		fail(w, 401, "网关节点认证失败。")
-		return false
+		return nil, false
 	}
-	return true
+	purpose := "gateway"
+	if audit {
+		purpose = "audit"
+	}
+	ctx, err := s.store.AuthenticateNode(r.Context(), slug, sessionHash(token), purpose, r.Header.Get("X-Scarlet-Node-Ref"), legacy)
+	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			fail(w, 401, "节点凭据已失效、用途不符或工作区错误。")
+		} else {
+			storeFailure(w, err)
+		}
+		return nil, false
+	}
+	return ctx, true
 }
 func (s *server) getGateway(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	out, e := s.store.GatewayOverview(r.Context(), ws.ID, u.ID)
@@ -147,7 +188,11 @@ func (s *server) getGateway(w http.ResponseWriter, r *http.Request, u store.User
 	for i := range out.Config.Applications {
 		out.Config.Applications[i].CachePolicy = store.GatewayCachePolicy{}
 	}
-	out.Runtime.Configured = gatewayControlToken(ws.Slug) != ""
+	out.Runtime.Configured, e = s.store.GatewayControlConfigured(r.Context(), ws.ID, gatewayControlToken(ws.Slug) != "")
+	if e != nil {
+		gatewayFailure(w, e)
+		return
+	}
 	respond(w, 200, out)
 }
 func (s *server) saveGateway(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
@@ -373,10 +418,14 @@ func (s *server) getGatewayReservations(w http.ResponseWriter, r *http.Request, 
 }
 func (s *server) resolveGateway(w http.ResponseWriter, r *http.Request) {
 	var in store.GatewayResolveInput
-	if !readCustomerJSON(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 8192) {
 		return
 	}
-	out, e := s.store.ResolveGateway(r.Context(), in)
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
+		return
+	}
+	out, e := s.store.ResolveGateway(ctx, in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
@@ -385,7 +434,11 @@ func (s *server) resolveGateway(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) authorizeGateway(w http.ResponseWriter, r *http.Request) {
 	var in store.GatewayAuthorizeInput
-	if !readCustomerJSON(w, r, &in, 16384) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 16384) {
+		return
+	}
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
 		return
 	}
 	if !gatewayOpaqueRef(in.RequestID) || in.ParentRequestID != "" && !gatewayOpaqueRef(in.ParentRequestID) || !validNodeTaskRefs(in.TaskContext) || in.Kind == "tool" && in.TargetRef <= 0 {
@@ -393,7 +446,7 @@ func (s *server) authorizeGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ResultsOnly = true
-	out, e := s.store.AuthorizeGateway(r.Context(), in)
+	out, e := s.store.AuthorizeGateway(ctx, in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
@@ -410,7 +463,15 @@ func (s *server) heartbeatGateway(w http.ResponseWriter, r *http.Request) {
 		Capabilities  []string `json:"capabilities"`
 		Version       string   `json:"version"`
 	}
-	if !readCustomerJSON(w, r, &in, 8192) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 8192) {
+		return
+	}
+	if ref := r.Header.Get("X-Scarlet-Node-Ref"); ref != "" && ref != in.ID {
+		fail(w, 400, "节点引用与心跳不一致。")
+		return
+	}
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
 		return
 	}
 	if len(in.ID) != 64 || !gatewayOpaqueRef(in.ID) || in.Version != "scarlet-gateway-v4" {
@@ -421,7 +482,7 @@ func (s *server) heartbeatGateway(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if e := s.store.GatewayHeartbeat(r.Context(), in.WorkspaceSlug, store.GatewayNode{ID: in.ID, Status: in.Status, Failures: in.Failures, Capabilities: in.Capabilities, Version: in.Version}); e != nil {
+	if e := s.store.GatewayHeartbeat(ctx, in.WorkspaceSlug, store.GatewayNode{ID: in.ID, Status: in.Status, Failures: in.Failures, Capabilities: in.Capabilities, Version: in.Version}); e != nil {
 		gatewayFailure(w, e)
 		return
 	}
@@ -430,7 +491,8 @@ func (s *server) heartbeatGateway(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) exportGatewayMachineAudit(w http.ResponseWriter, r *http.Request) {
 	slug := r.URL.Query().Get("workspaceSlug")
-	if !gatewayMachine(w, r, slug) {
+	ctx, authenticated := s.gatewayMachine(w, r, slug, true)
+	if !authenticated {
 		return
 	}
 	after, limit, e := gatewayPagination(r)
@@ -438,7 +500,7 @@ func (s *server) exportGatewayMachineAudit(w http.ResponseWriter, r *http.Reques
 		gatewayFailure(w, store.ErrInvalid)
 		return
 	}
-	page, e := s.store.GatewayAuditMachine(r.Context(), slug, after, limit)
+	page, e := s.store.GatewayAuditMachine(ctx, slug, after, limit)
 	if e != nil {
 		gatewayFailure(w, e)
 		return

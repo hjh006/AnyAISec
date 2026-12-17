@@ -55,13 +55,15 @@ func loopback(host string) bool {
 }
 
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, project-history, transfer-inventory, bootstrap, or add-reviewer")
+	mode := flag.String("mode", "serve", "serve, migrate, tenant-info, tenant-plan, check-runtime-role, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
+	tenantHome := flag.String("tenant-workspace", "", "home workspace for tenant-info or tenant-plan")
 	inventoryWorkspace := flag.String("inventory-workspace", "", "workspace slug for transfer-inventory")
 	inventoryJob := flag.Int64("inventory-job", 0, "existing managed PostgreSQL job ID")
 	inventoryRevision := flag.Int64("inventory-revision", 0, "expected connection revision")
 	applyInventory := flag.Bool("apply-inventory", false, "replace a legacy connection with a customer-side inventory binding")
-	historyWorkspace := flag.String("history-workspace", "", "one workspace slug for project-history")
-	applyHistory := flag.Bool("apply-history", false, "commit the history projection instead of rolling it back")
+	historyWorkspace := flag.String("history-workspace", "", "one workspace slug for a history or compaction operation")
+	applyHistory := flag.Bool("apply-history", false, "commit the selected history operation instead of previewing it")
+	compactAfter := flag.Int64("compact-after", 0, "continue a compact-assessments page after this receipt ID")
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	web := flag.String("web", "", "path to built Vue dist (optional)")
 	allowLoopback := flag.Bool("allow-insecure-loopback", false, "allow a localhost HTTP origin and plaintext PostgreSQL on literal loopback only")
@@ -73,7 +75,22 @@ func run() error {
 	if *mode != "transfer-inventory" && (*inventoryWorkspace != "" || *inventoryJob != 0 || *inventoryRevision != 0 || *applyInventory) {
 		return errors.New("inventory flags require transfer-inventory mode")
 	}
+	if *compactAfter < 0 || *mode != "compact-assessments" && *compactAfter != 0 {
+		return errors.New("invalid compaction cursor")
+	}
+	if *tenantHome != "" && *mode != "tenant-plan" && *mode != "tenant-info" {
+		return errors.New("tenant-workspace requires tenant-info or tenant-plan mode")
+	}
 	switch *mode {
+	case "tenant-info", "tenant-plan":
+		if !store.ExistingWorkspaceSlug(*tenantHome) || *applyHistory || *historyWorkspace != "" {
+			return errors.New("tenant administration requires a home workspace")
+		}
+
+	case "compact-assessments":
+		if !store.ExistingWorkspaceSlug(*historyWorkspace) {
+			return errors.New("compact-assessments requires a workspace slug")
+		}
 	case "transfer-inventory":
 		if !slugPattern.MatchString(*inventoryWorkspace) || *inventoryJob < 1 || *historyWorkspace != "" || *applyHistory || *applyInventory && *inventoryRevision < 1 {
 			return errors.New("select one workspace, job and (to apply) revision for transfer-inventory")
@@ -82,12 +99,12 @@ func run() error {
 		if !slugPattern.MatchString(*historyWorkspace) {
 			return errors.New("project-history requires a workspace slug")
 		}
-	case "serve", "migrate", "bootstrap", "add-reviewer":
+	case "serve", "migrate", "bootstrap", "add-reviewer", "check-runtime-role":
 		if *applyHistory || *historyWorkspace != "" {
 			return errors.New("history flags require project-history mode")
 		}
 	default:
-		return errors.New("mode must be serve, migrate, project-history, transfer-inventory, bootstrap, or add-reviewer")
+		return errors.New("mode must be serve, migrate, tenant-info, tenant-plan, check-runtime-role, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
 	}
 
 	origin := envDefault("SCARLET_ORIGIN", "http://127.0.0.1:5173")
@@ -122,6 +139,19 @@ func run() error {
 	}
 	poolConfig.ConnConfig.RuntimeParams["application_name"] = "scarlet-plume-go"
 	poolConfig.MaxConns = 10
+	if *mode == "serve" {
+		if os.Getenv("SCARLET_SERVICE_ROLE") == "worker" && !*localDockerHTTPS {
+			poolConfig.MaxConns, err = poolLimit("SCARLET_WORKER_MAX_CONNS", 3)
+		} else {
+			poolConfig.MaxConns, err = poolLimit("SCARLET_DB_MAX_CONNS", 10)
+		}
+		if err != nil {
+			return err
+		}
+		if poolConfig.MinConns > poolConfig.MaxConns || poolConfig.MinIdleConns > poolConfig.MaxConns {
+			return errors.New("database minimum exceeds pool budget")
+		}
+	}
 
 	timeout := 30 * time.Second
 	if *mode == "project-history" {
@@ -140,6 +170,28 @@ func run() error {
 
 	st := store.New(pool)
 	switch *mode {
+	case "tenant-info":
+		if err := st.Ready(ctx); err != nil {
+			return errors.New("apply migrations before tenant-info")
+		}
+		contract, err := st.TenantContract(ctx, *tenantHome)
+		if err != nil {
+			return errors.New("could not read contract for home workspace")
+		}
+		return json.NewEncoder(os.Stdout).Encode(contract)
+	case "tenant-plan":
+		return configureTenant(ctx, st, *tenantHome, os.Stdin)
+	case "check-runtime-role":
+		return st.CheckRuntimeRole(ctx)
+	case "compact-assessments":
+		if err := st.Ready(ctx); err != nil {
+			return errors.New("apply migrations before compact-assessments")
+		}
+		result, err := st.CompactAssessments(ctx, *historyWorkspace, *compactAfter, *applyHistory)
+		if err != nil {
+			return errors.New("assessment page not committed, check workspace and migration state")
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	case "transfer-inventory":
 		if err := st.Ready(ctx); err != nil {
 			return errors.New("apply migrations before transfer-inventory")
@@ -177,7 +229,7 @@ func run() error {
 		return addReviewer(ctx, st)
 	default:
 		// Database source credentials stay on the customer's collection agent.
-		return serve(st, st.Ready, *addr, *web, origin, secure, *tlsCert, *tlsKey)
+		return runServices(ctx, st, poolConfig, *addr, *web, origin, secure, *tlsCert, *tlsKey, (secure || !*allowLoopback) && !*localDocker && !*localDockerHTTPS)
 	}
 }
 
@@ -272,7 +324,42 @@ func validateLocalDockerHTTPSOrigin(origin, addr string) error {
 	return nil
 }
 
-func serve(st *store.Store, checkDatabase func(context.Context) error, addr, web, origin string, secure bool, tlsCert, tlsKey string) error {
+func classificationManager() (*classificationai.Manager, error) {
+	var err error
+	aiKey := os.Getenv("SCARLET_CLASSIFICATION_AI_KEY")
+	if aiKey == "" {
+		aiKey = os.Getenv("SCARLET_MANAGED_PG_KEY")
+	}
+	var ai *classificationai.Manager
+	if path := os.Getenv("SCARLET_CLASSIFICATION_AI_CA_FILE"); path != "" {
+		certificate, readErr := os.Open(path)
+		if readErr != nil {
+			return nil, errors.New("could not read configured classification AI CA certificate")
+		}
+		pem, readErr := io.ReadAll(io.LimitReader(certificate, (1<<20)+1))
+		_ = certificate.Close()
+		if readErr != nil || len(pem) > 1<<20 {
+			return nil, errors.New("invalid classification AI CA certificate file")
+		}
+		roots, rootErr := x509.SystemCertPool()
+		if rootErr != nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("invalid classification AI CA certificates")
+		}
+		ai, err = classificationai.NewWithRootCAs(aiKey, os.Getenv("SCARLET_CLASSIFICATION_AI_HOSTS"), roots)
+	} else {
+		ai, err = classificationai.New(aiKey, os.Getenv("SCARLET_CLASSIFICATION_AI_HOSTS"))
+	}
+	if err != nil {
+		return nil, errors.New("could not configure classification AI; check its encryption key and allowed hosts")
+	}
+
+	return ai, nil
+}
+
+func serve(services serviceStores, checkDatabase func(context.Context) error, addr, web, origin string, secure bool, tlsCert, tlsKey string) error {
 	shutdown, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// A successful pool ping alone does not mean workers can safely write.
@@ -283,36 +370,11 @@ func serve(st *store.Store, checkDatabase func(context.Context) error, addr, web
 	if err != nil {
 		return errors.New("database is not ready; check access and apply required migrations before serving")
 	}
-	aiKey := os.Getenv("SCARLET_CLASSIFICATION_AI_KEY")
-	if aiKey == "" {
-		aiKey = os.Getenv("SCARLET_MANAGED_PG_KEY")
-	}
-	var ai *classificationai.Manager
-	if path := os.Getenv("SCARLET_CLASSIFICATION_AI_CA_FILE"); path != "" {
-		certificate, readErr := os.Open(path)
-		if readErr != nil {
-			return errors.New("could not read configured classification AI CA certificate")
-		}
-		pem, readErr := io.ReadAll(io.LimitReader(certificate, (1<<20)+1))
-		_ = certificate.Close()
-		if readErr != nil || len(pem) > 1<<20 {
-			return errors.New("invalid classification AI CA certificate file")
-		}
-		roots, rootErr := x509.SystemCertPool()
-		if rootErr != nil {
-			roots = x509.NewCertPool()
-		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return errors.New("invalid classification AI CA certificates")
-		}
-		ai, err = classificationai.NewWithRootCAs(aiKey, os.Getenv("SCARLET_CLASSIFICATION_AI_HOSTS"), roots)
-	} else {
-		ai, err = classificationai.New(aiKey, os.Getenv("SCARLET_CLASSIFICATION_AI_HOSTS"))
-	}
+	api, err := services.apiHandler(origin, secure)
 	if err != nil {
-		return errors.New("could not configure classification AI; check its encryption key and allowed hosts")
+		return err
 	}
-	handler, err := newHandler(httpapi.NewWithClassificationAI(st, origin, secure, nil, ai), web, ready)
+	handler, err := newHandler(api, web, ready)
 	if err != nil {
 		return err
 	}
@@ -320,14 +382,14 @@ func serve(st *store.Store, checkDatabase func(context.Context) error, addr, web
 		Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
-	if tlsCert == "" {
+	if st := services.worker; st != nil {
 		go runGatewayResultMaintenance(shutdown, st)
 		go runDiscoveryWorker(shutdown, st)
 		go runAIMonitorWorker(shutdown, st)
 		go runAssessmentWorker(shutdown, st)
 		go runOperationsReportWorker(shutdown, st)
 	}
-	slog.Info("Scarlet Plume API starting", "local_https_companion", tlsCert != "")
+	slog.Info("Scarlet Plume service starting", "role", services.role, "local_https_companion", tlsCert != "")
 	listen := server.ListenAndServe
 	if tlsCert != "" {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}

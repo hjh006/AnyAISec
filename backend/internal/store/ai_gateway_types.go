@@ -123,7 +123,8 @@ type GatewayOverview struct {
 // These DTOs form the authenticated control-plane protocol used by every gateway node.
 // A request ID is unique within a workspace for its entire retention period.
 type GatewayAuthorizeInput struct {
-	ResultsOnly bool `json:"-"`
+	RepairRevision int64 `json:"repairRevision,omitempty"`
+	ResultsOnly    bool  `json:"-"`
 	gatewaygovernance.TaskContext
 	ApprovalID             string   `json:"approvalId,omitempty"`
 	SourceDigests          []string `json:"sourceDigests,omitempty"`
@@ -205,6 +206,7 @@ type GatewayResolveInput struct {
 	ModelDiscovery bool   `json:"modelDiscovery,omitempty"`
 }
 type GatewayIdentity struct {
+	RepairRevision int64               `json:"repairRevision,omitempty"`
 	RequireTask    bool                `json:"requireTask,omitempty"`
 	OpenModelIDs   []string            `json:"openModelIds"`
 	Fallbacks      map[string][]string `json:"fallbacks"`

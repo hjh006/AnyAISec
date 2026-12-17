@@ -186,6 +186,11 @@ func (s *Store) gatewayAudit(ctx context.Context, ws, actor, after int64, limit 
 	out.Valid = true
 	out.NextCursor = after
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if machine {
+			if e := checkNodeAuthority(ctx, tx, ws, "audit"); e != nil {
+				return e
+			}
+		}
 		if !machine {
 			if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 				return e

@@ -20,8 +20,8 @@ func (s *server) classificationDeliveryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/deliveries", s.workspace(false, s.classificationDeliveries))
 	mux.HandleFunc("POST "+base+"/publications/{id}/deliveries", s.workspace(false, s.createClassificationDelivery))
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/operations/events/{id}/deliveries", s.workspace(false, s.createSecurityEventDelivery))
-	mux.HandleFunc("POST "+classificationDeliveryClaimPath, s.claimClassificationDelivery)
-	mux.HandleFunc("POST "+classificationDeliveryReceiptPath, s.receiveClassificationDelivery)
+	mux.HandleFunc("POST "+classificationDeliveryClaimPath, s.bounded(heartbeatLane, s.priority().claimClassificationDelivery))
+	mux.HandleFunc("POST "+classificationDeliveryReceiptPath, s.bounded(receiptLane, s.priority().receiveClassificationDelivery))
 }
 func (s *server) classificationDeliveryTargets(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	out, e := s.store.ClassificationDeliveryTargets(r.Context(), ws.ID, u.ID)

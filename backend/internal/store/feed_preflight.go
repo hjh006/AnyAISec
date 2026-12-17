@@ -22,6 +22,13 @@ func (s *Store) PreflightFeed(ctx context.Context, digest string, scope agentpol
 			return ErrInvalid
 		}
 		return s.AuthorizeRuntimeSource(ctx, scope.Channel, digest)
+	case "ai_observer":
+		if scope.AssetID != 0 || scope.NamespaceRef != "" {
+			return ErrInvalid
+		}
+		row = s.pool.QueryRow(ctx, `SELECT 1 FROM plume.ai_observer_sources s
+        JOIN plume.memberships m ON m.workspace_id=s.workspace_id AND m.user_id=s.actor_id AND m.role='owner'
+        WHERE s.token_digest=$1 AND s.revoked_at IS NULL`, digest)
 	case "ai_receipts":
 		if scope.AssetID != 0 || scope.NamespaceRef != "" {
 			return ErrInvalid

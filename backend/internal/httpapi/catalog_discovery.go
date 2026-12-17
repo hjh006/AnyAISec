@@ -38,8 +38,8 @@ func (s *server) catalogDiscoveryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+base+"/catalog/{id}/metadata", s.workspace(false, s.confirmCatalog))
 	mux.HandleFunc("POST "+base+"/catalog/cmdb", s.workspace(false, s.importCMDB))
 	mux.HandleFunc("POST "+CatalogDiscoveryPreflightPath, s.preflightDiscovery)
-	mux.HandleFunc("POST "+CatalogDiscoveryClaimPath, s.claimDiscovery)
-	mux.HandleFunc("POST "+CatalogDiscoveryRunPath, s.submitDiscovery)
+	mux.HandleFunc("POST "+CatalogDiscoveryClaimPath, s.bounded(heartbeatLane, s.priority().claimDiscovery))
+	mux.HandleFunc("POST "+CatalogDiscoveryRunPath, s.bounded(ingestLane, s.submitDiscovery))
 }
 func discoveryID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, e := strconv.ParseInt(r.PathValue("id"), 10, 64)

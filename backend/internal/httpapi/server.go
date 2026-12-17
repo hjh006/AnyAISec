@@ -35,7 +35,7 @@ type server struct {
 	origin             string
 	secure             bool
 	loginSlots         chan struct{}
-	runtimeSlots       chan struct{}
+	traffic            Traffic
 	identityHTTPClient *http.Client
 }
 
@@ -85,8 +85,16 @@ func NewWithManaged(st *store.Store, origin string, secure bool, manager *manage
 }
 
 func NewWithClassificationAI(st *store.Store, origin string, secure bool, manager *managed.Manager, ai *classificationai.Manager) http.Handler {
-	s := &server{store: st, managed: manager, classificationAI: ai, origin: origin, secure: secure, loginSlots: make(chan struct{}, 4), runtimeSlots: make(chan struct{}, 8)}
+	traffic, _ := NewTraffic(st, "", "")
+	return NewWithTraffic(st, origin, secure, manager, ai, traffic)
+}
+
+func NewWithTraffic(st *store.Store, origin string, secure bool, manager *managed.Manager, ai *classificationai.Manager, traffic Traffic) http.Handler {
+	s := &server{store: st, managed: manager, classificationAI: ai, origin: origin, secure: secure, loginSlots: make(chan struct{}, 4), traffic: traffic}
 	mux := http.NewServeMux()
+	if traffic.tokenHash != "" {
+		mux.HandleFunc("GET /api/v1/internal/capacity", s.capacity)
+	}
 	mux.HandleFunc("GET /api/v1/session", s.getSession)
 	mux.HandleFunc("POST /api/v1/session", s.signIn)
 	mux.HandleFunc("DELETE /api/v1/session", s.signOut)
@@ -127,7 +135,10 @@ func NewWithClassificationAI(st *store.Store, origin string, secure bool, manage
 	s.aiSecurityRuntimeRoutes(mux)
 	s.aiSecurityRoutes(mux)
 	s.identityRoutes(mux)
+	s.tenantRoutes(mux)
 	s.gatewayRoutes(mux)
+	s.defenseRoutes(mux)
+	s.alertRoutes(mux)
 	s.gatewayCredentialPageRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "找不到此接口。")
@@ -137,13 +148,49 @@ func NewWithClassificationAI(st *store.Store, origin string, secure bool, manage
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead &&
-			r.Header.Get("Origin") != s.origin && !strings.HasPrefix(r.URL.Path, "/scim/v2/") && !gatewayMachineOriginExempt(r) && !gatewayWorkloadTokenOriginExempt(r) && !gatewayTaskLeaseRenewalOriginExempt(r) && !agentKubernetesOriginExempt(r) && !(r.Method == http.MethodPost && (r.URL.Path == aiSecurityRuntimePath || r.URL.Path == applicationObservationsPath || (r.URL.Path == applicationResultsPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == automationRunPath || r.URL.Path == inventoryPreflightPath || r.URL.Path == feedPreflightPath || r.URL.Path == listenerHeartbeatPath || r.URL.Path == store.ArtifactCheckPath || r.URL.Path == legacyGatewayRuntimePath || (r.URL.Path == gatewayRuntimePath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == otlpRuntimePath || (r.URL.Path == otlpResultsPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == CatalogDiscoveryClaimPath || r.URL.Path == CatalogDiscoveryPreflightPath || r.URL.Path == CatalogDiscoveryRunPath || r.URL.Path == securityEventsPath || r.URL.Path == hostProtectionSnapshotsPath || r.URL.Path == legacyHostProtectionSnapshotsPath || r.URL.Path == runtimeControlReceiptsPath || r.URL.Path == postgresControlClaimPath || r.URL.Path == postgresControlReceiptsPath || r.URL.Path == apiValidationClaimPath || r.URL.Path == apiValidationResultPath || r.URL.Path == classificationDeliveryClaimPath || r.URL.Path == classificationDeliveryReceiptPath || r.URL.Path == legacyCryptoTransformPath || (r.URL.Path == CryptoTransformPath && len(r.Header.Values("Origin")) == 0) || r.URL.Path == endpointHeartbeatPath || r.URL.Path == endpointReceiptsPath || r.URL.Path == endpointSessionEventsPath || r.URL.Path == endpointAIDiscoveryPath || (r.URL.Path == endpointAIResultsPath && len(r.Header.Values("Origin")) == 0))) {
+			r.Header.Get("Origin") != s.origin && !strings.HasPrefix(r.URL.Path, "/scim/v2/") && !machineWrite(r) {
 			fail(w, http.StatusForbidden, "请求来源不受信任。")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// Use the same exact machine paths for the optional ingestion deployment
+// and the browser origin policy. Existing per-route authentication still runs.
+func machineWrite(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	if gatewayMachineOriginExempt(r) || gatewayWorkloadTokenOriginExempt(r) || gatewayTaskLeaseRenewalOriginExempt(r) || agentKubernetesOriginExempt(r) {
+		return true
+	}
+	switch r.URL.Path {
+	case aiObservationsPath, alertPath + "/ack", applicationResultsPath, gatewayRuntimePath,
+		otlpResultsPath, CryptoTransformPath, endpointAIResultsPath:
+		return len(r.Header.Values("Origin")) == 0
+	case aiSecurityRuntimePath, applicationObservationsPath, automationRunPath, inventoryPreflightPath,
+		feedPreflightPath, listenerHeartbeatPath, store.ArtifactCheckPath, legacyGatewayRuntimePath,
+		otlpRuntimePath, CatalogDiscoveryClaimPath, CatalogDiscoveryPreflightPath, CatalogDiscoveryRunPath,
+		securityEventsPath, hostProtectionSnapshotsPath, legacyHostProtectionSnapshotsPath, runtimeControlReceiptsPath,
+		postgresControlClaimPath, postgresControlReceiptsPath, apiValidationClaimPath, apiValidationResultPath,
+		classificationDeliveryClaimPath, classificationDeliveryReceiptPath, legacyCryptoTransformPath, endpointHeartbeatPath,
+		endpointReceiptsPath, endpointSessionEventsPath, endpointAIDiscoveryPath:
+		return true
+	}
+	return false
+}
+
+func IngestOnly(api http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		machineRead := r.Method == http.MethodGet && (r.URL.Path == alertPath || r.URL.Path == endpointPolicyPath || r.URL.Path == runtimeControlsPath || r.URL.Path == "/api/v1/internal/capacity" || r.URL.Path == "/api/v1/internal/ai-gateway/audit/export")
+		if len(r.Header.Values("Cookie")) > 0 || len(r.Header.Values("Origin")) > 0 || (!machineRead && !machineWrite(r)) {
+			http.NotFound(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
 	})
 }
 
@@ -177,6 +224,16 @@ func storeFailure(w http.ResponseWriter, err error) {
 		return
 	case errors.Is(err, store.ErrInvalid):
 		fail(w, http.StatusBadRequest, "请检查提交的字段，名称和标签中请勿填写敏感信息。")
+	case errors.Is(err, store.ErrTenantRate):
+		w.Header().Set("Retry-After", "60")
+		w.Header().Set("X-Scarlet-Limit", "tenantHour")
+		fail(w, 429, "组织本小时额度已用尽，请保留原始回执并稍后重试。")
+	case errors.Is(err, store.ErrTenantPaused):
+		fail(w, 403, "组织已暂停新任务和模型调用。")
+	case errors.Is(err, store.ErrTenantCapacity):
+		fail(w, 422, "已达到组织配额，请联系平台管理员。")
+	case errors.Is(err, store.ErrForbidden):
+		fail(w, 403, "当前账号无权执行此操作。")
 	case errors.Is(err, store.ErrNotFound):
 		fail(w, http.StatusNotFound, "找不到此工作区或记录。")
 	case errors.Is(err, store.ErrConflict):

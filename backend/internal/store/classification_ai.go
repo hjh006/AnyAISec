@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
+	"github.com/hjh006/scarlet-plume/backend/internal/dataformat"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -51,16 +54,20 @@ type ClassificationAIField struct {
 	Type string `json:"type"`
 }
 type ClassificationAIMetadata struct {
-	AssetID              int64                   `json:"assetId"`
-	Revision             int64                   `json:"revision"`
-	Name                 string                  `json:"name"`
-	System               string                  `json:"system"`
-	Kind                 string                  `json:"kind"`
-	Fields               []ClassificationAIField `json:"fields"`
-	CurrentCategory      string                  `json:"currentCategory"`
-	CurrentBusinessLevel string                  `json:"currentBusinessLevel"`
+	Projected            classificationai.Metadata `json:"-"`
+	InputDigest          string                    `json:"-"`
+	AssetID              int64                     `json:"assetId"`
+	Revision             int64                     `json:"revision"`
+	Name                 string                    `json:"name"`
+	System               string                    `json:"system"`
+	Kind                 string                    `json:"kind"`
+	Fields               []ClassificationAIField   `json:"fields"`
+	CurrentCategory      string                    `json:"currentCategory"`
+	CurrentBusinessLevel string                    `json:"currentBusinessLevel"`
 }
 type ClassificationAISuggestionInput struct {
+	InputDigest      string                             `json:"inputDigest,omitempty"`
+	EngineRevision   int64                              `json:"-"`
 	AssetID          int64                              `json:"assetId"`
 	AssetRevision    int64                              `json:"assetRevision"`
 	ProfileID        int64                              `json:"profileId"`
@@ -166,6 +173,13 @@ func (s *Store) SaveClassificationAIProfile(ctx context.Context, ws, actor, id i
 			key = old.EncryptedAPIKey
 		}
 		out, e = scanClassificationAIProfile(tx.QueryRow(ctx, `UPDATE plume.classification_ai_profiles SET name=$3,base_url=$4,protocol=$5,model=$6,enabled=$7,allow_metadata=$8,encrypted_api_key=$9,revision=revision+1,updated_by=$10,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING `+classificationAIProfileColumns, ws, id, input.Name, input.BaseURL, input.Protocol, input.Model, input.Enabled, input.AllowMetadata, key, actor), false)
+		if e == nil && (!out.Enabled || !out.AllowMetadata) {
+			// Revocation must not leave a defunct default or silently arm
+			// the next profile selected by an operator.
+			_, e = tx.Exec(ctx, `UPDATE plume.classification_engine_settings
+				SET mode='local',default_profile_id=NULL,updated_by=$3,updated_at=clock_timestamp(),revision=revision+1
+				WHERE workspace_id=$1 AND default_profile_id=$2`, ws, id, actor)
+		}
 		return e
 	})
 	return out, storeError(e)
@@ -242,19 +256,41 @@ func (s *Store) ClassificationAIInput(ctx context.Context, ws, actor, assetID, r
 	if assetID < 1 || revision < 0 {
 		return ClassificationAIMetadata{}, ErrInvalid
 	}
-	out := ClassificationAIMetadata{Fields: []ClassificationAIField{}}
+	var out ClassificationAIMetadata
 	e := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		if e := classificationAIEditor(ctx, tx, ws, actor, false); e != nil {
-			return e
+		if err := classificationAIEditor(ctx, tx, ws, actor, false); err != nil {
+			return err
 		}
-		e := tx.QueryRow(ctx, `SELECT a.id,a.classification_revision,left(`+eventAssetNameSQL+`,300),left(a.system,120),COALESCE(ce.kind,'asset'),a.category,a.business_level FROM plume.assets a LEFT JOIN plume.catalog_entries ce ON ce.asset_id=a.id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.id=$2`, ws, assetID).Scan(&out.AssetID, &out.Revision, &out.Name, &out.System, &out.Kind, &out.CurrentCategory, &out.CurrentBusinessLevel)
-		if e != nil {
-			return e
-		}
-		if out.Revision != revision {
-			return ErrConflict
-		}
-		rows, e := tx.Query(ctx, `SELECT left(f.field_name,120),left(COALESCE(f.metadata->>'type',''),120) FROM plume.catalog_entries parent JOIN plume.catalog_entries f ON f.workspace_id=parent.workspace_id AND f.source=parent.source AND (f.id=parent.id AND parent.kind='field' OR f.parent_ref=parent.source_ref AND parent.kind='table') AND f.kind='field' AND f.source_id IS NOT DISTINCT FROM parent.source_id AND f.run_id IS NOT DISTINCT FROM parent.run_id WHERE parent.workspace_id=$1 AND parent.asset_id=$2 ORDER BY f.id LIMIT 50`, ws, assetID)
+		return readClassificationAIInput(ctx, tx, ws, assetID, revision, &out)
+	})
+	return out, storeError(e)
+}
+
+// The preview, request and final transactional recheck use the same projection.
+// Only fixed topic and detector codes can cross the provider boundary.
+func readClassificationAIInput(ctx context.Context, tx pgx.Tx, ws, assetID, revision int64, out *ClassificationAIMetadata) error {
+	var provider string
+	e := tx.QueryRow(ctx, `SELECT a.id,a.classification_revision,left(`+eventAssetNameSQL+`,300),left(a.system,120),COALESCE(ce.kind,'asset'),a.category,a.business_level,COALESCE(a.source_provider,'') FROM plume.assets a LEFT JOIN plume.catalog_entries ce ON ce.asset_id=a.id AND ce.workspace_id=a.workspace_id WHERE a.workspace_id=$1 AND a.id=$2`, ws, assetID).Scan(&out.AssetID, &out.Revision, &out.Name, &out.System, &out.Kind, &out.CurrentCategory, &out.CurrentBusinessLevel, &provider)
+	if e != nil {
+		return e
+	}
+	if out.Revision != revision {
+		return ErrConflict
+	}
+	rows, e := tx.Query(ctx, `SELECT left(f.field_name,120),left(COALESCE(f.metadata->>'type',''),120) FROM plume.catalog_entries parent JOIN plume.catalog_entries f ON f.workspace_id=parent.workspace_id AND f.source=parent.source AND (f.id=parent.id AND parent.kind='field' OR f.parent_ref=parent.source_ref AND parent.kind='table') AND f.kind='field' AND f.source_id IS NOT DISTINCT FROM parent.source_id AND f.run_id IS NOT DISTINCT FROM parent.run_id WHERE parent.workspace_id=$1 AND parent.asset_id=$2 ORDER BY f.id LIMIT 50`, ws, assetID)
+	if e != nil {
+		return e
+	}
+	out.Fields, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationAIField, error) {
+		var f ClassificationAIField
+		e := row.Scan(&f.Name, &f.Type)
+		return f, e
+	})
+	if e != nil {
+		return e
+	}
+	if len(out.Fields) == 0 {
+		rows, e = tx.Query(ctx, `SELECT left(field->>'name',120),left(COALESCE(field->>'type',''),120) FROM plume.postgres_asset_inspections pi CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(pi.inspection->'columns')='array' THEN pi.inspection->'columns' ELSE '[]'::jsonb END) field JOIN plume.assets a ON a.id=pi.asset_id WHERE a.workspace_id=$1 AND a.id=$2 ORDER BY field->>'name' LIMIT 50`, ws, assetID)
 		if e != nil {
 			return e
 		}
@@ -266,32 +302,48 @@ func (s *Store) ClassificationAIInput(ctx context.Context, ws, actor, assetID, r
 		if e != nil {
 			return e
 		}
-		if len(out.Fields) == 0 {
-			rows, e = tx.Query(ctx, `SELECT left(field->>'name',120),left(COALESCE(field->>'type',''),120) FROM plume.postgres_asset_inspections pi CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(pi.inspection->'columns')='array' THEN pi.inspection->'columns' ELSE '[]'::jsonb END) field JOIN plume.assets a ON a.id=pi.asset_id WHERE a.workspace_id=$1 AND a.id=$2 ORDER BY field->>'name' LIMIT 50`, ws, assetID)
-			if e != nil {
-				return e
-			}
-			out.Fields, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationAIField, error) {
-				var f ClassificationAIField
-				e := row.Scan(&f.Name, &f.Type)
-				return f, e
-			})
-			return e
+	}
+	for len(out.Fields) > 0 {
+		if encoded, _ := json.Marshal(out); len(encoded) <= 24<<10 {
+			break
 		}
-		return nil
-	})
-	if e == nil {
-		// Count encoded bytes as metadata identifiers can contain multibyte or
-		// escaped characters. Keep the exact preview below the client budget.
-		for len(out.Fields) > 0 {
-			encoded, _ := json.Marshal(out)
-			if len(encoded) <= 24<<10 {
-				break
+		out.Fields = out.Fields[:len(out.Fields)-1]
+	}
+	kind := out.Kind
+	if !slices.Contains([]string{"asset", "table", "field", "database", "file", "api"}, kind) {
+		kind = "asset"
+	}
+	m := classificationai.Metadata{AssetName: "asset", Kind: kind, Fields: []classificationai.MetadataField{}}
+	items := []AssetClassificationItem{{Asset: Asset{ID: assetID, Name: out.Name, SourceProvider: provider}, Revision: revision}}
+	if e := loadClassificationEvidence(ctx, tx, ws, items); e != nil {
+		return e
+	}
+	if provider == "" {
+		m.AddTopics(out.Name)
+	}
+	for _, candidate := range items[0].Candidates {
+		if candidate.Current != nil && !*candidate.Current {
+			continue
+		}
+		if candidate.RuleKey != "" {
+			if _, ok := collector.RecognitionPolicyFor(candidate.RuleKey, candidate.RuleVersion, candidate.Category); !ok {
+				continue
 			}
-			out.Fields = out.Fields[:len(out.Fields)-1]
+		}
+		if collector.IsRecognitionCategory(candidate.Category) && len(m.Signals) < 20 && !slices.Contains(m.Signals, candidate.Category) {
+			m.Signals = append(m.Signals, candidate.Category)
+		}
+		if candidate.MatchCount != nil && candidate.ScannedCount != nil {
+			m.AddSampleEvidence(collector.DiscoveryHit{RuleKey: candidate.RuleKey, RuleVersion: candidate.RuleVersion, Category: candidate.Category,
+				Method: candidate.Method, Basis: candidate.Basis, MatchCount: *candidate.MatchCount, ScannedCount: *candidate.ScannedCount}, candidate.Corroborated)
 		}
 	}
-	return out, storeError(e)
+	for _, f := range out.Fields {
+		m.AddField(f.Name, f.Type)
+	}
+	out.Projected = m
+	out.InputDigest = discoveryDigest(m)
+	return nil
 }
 
 // Keep configuration names, model prose and document text out of frozen results.
@@ -323,7 +375,7 @@ func (s *Store) SaveClassificationAISuggestion(ctx context.Context, ws, actor in
 		if e != nil {
 			return e
 		}
-		if settings.Mode != "hybrid" {
+		if settings.Mode != "hybrid" || input.EngineRevision != 0 && settings.Revision != input.EngineRevision {
 			return ErrConflict
 		}
 		var profileRevision int64
@@ -343,11 +395,20 @@ func (s *Store) SaveClassificationAISuggestion(ctx context.Context, ws, actor in
 		if revision != input.AssetRevision {
 			return ErrConflict
 		}
+		if input.InputDigest != "" {
+			var current ClassificationAIMetadata
+			if e = readClassificationAIInput(ctx, tx, ws, input.AssetID, revision, &current); e != nil {
+				return e
+			}
+			if current.InputDigest != input.InputDigest {
+				return ErrConflict
+			}
+		}
 		if e = validateClassificationKnowledgeContext(ctx, tx, ws, input.KnowledgeContext); e != nil {
 			return e
 		}
 		out.projectResult()
-		return tx.QueryRow(ctx, `INSERT INTO plume.classification_ai_suggestions(workspace_id,asset_id,asset_revision,profile_id,profile_revision,model,category,business_level,rationale,created_by,knowledge_context) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,created_at`, ws, input.AssetID, input.AssetRevision, input.ProfileID, input.ProfileRevision, out.Model, input.Category, input.BusinessLevel, out.Rationale, actor, out.KnowledgeContext).Scan(&out.ID, &out.CreatedAt)
+		return tx.QueryRow(ctx, `INSERT INTO plume.classification_ai_suggestions(workspace_id,asset_id,asset_revision,profile_id,profile_revision,model,category,business_level,rationale,created_by,knowledge_context,input_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,created_at`, ws, input.AssetID, input.AssetRevision, input.ProfileID, input.ProfileRevision, out.Model, input.Category, input.BusinessLevel, out.Rationale, actor, out.KnowledgeContext, input.InputDigest).Scan(&out.ID, &out.CreatedAt)
 	})
 	return out, storeError(e)
 }
@@ -364,13 +425,13 @@ func (s *Store) ListClassificationAISuggestions(ctx context.Context, ws, actor, 
 		if !exists {
 			return ErrNotFound
 		}
-		rows, e := tx.Query(ctx, `SELECT s.id,s.asset_id,s.asset_revision,s.profile_id,s.profile_revision,s.category,s.business_level,s.created_by,s.created_at,s.knowledge_context FROM plume.classification_ai_suggestions s WHERE s.workspace_id=$1 AND s.asset_id=$2 ORDER BY s.id DESC LIMIT 20`, ws, assetID)
+		rows, e := tx.Query(ctx, `SELECT s.id,s.asset_id,s.asset_revision,s.profile_id,s.profile_revision,s.category,s.business_level,s.created_by,s.created_at,s.knowledge_context,s.input_digest FROM plume.classification_ai_suggestions s WHERE s.workspace_id=$1 AND s.asset_id=$2 ORDER BY s.id DESC LIMIT 20`, ws, assetID)
 		if e != nil {
 			return e
 		}
 		items, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ClassificationAISuggestion, error) {
 			var s ClassificationAISuggestion
-			e := row.Scan(&s.ID, &s.AssetID, &s.AssetRevision, &s.ProfileID, &s.ProfileRevision, &s.Category, &s.BusinessLevel, &s.CreatedBy, &s.CreatedAt, &s.KnowledgeContext)
+			e := row.Scan(&s.ID, &s.AssetID, &s.AssetRevision, &s.ProfileID, &s.ProfileRevision, &s.Category, &s.BusinessLevel, &s.CreatedBy, &s.CreatedAt, &s.KnowledgeContext, &s.InputDigest)
 			s.projectResult()
 			return s, e
 		})

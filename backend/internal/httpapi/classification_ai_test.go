@@ -141,6 +141,29 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 	if engine.Settings.Mode != "local" || !engine.EncryptionReady || requests.Load() != 0 {
 		t.Fatal("default engine performed external inference or reported incorrect capability")
 	}
+	call("GET", base+"/policies", nil, "", 401)
+	call("GET", base+"/policies", nil, otherCookie, 404)
+	var catalog struct {
+		Examples []struct {
+			Title string `json:"title"`
+		} `json:"examples"`
+		Version string `json:"version"`
+		Items   []struct {
+			Key       string   `json:"key"`
+			Aliases   []string `json:"aliases"`
+			Automatic bool     `json:"automatic"`
+			Target    string   `json:"target"`
+		} `json:"items"`
+	}
+	must(json.Unmarshal(call("GET", base+"/policies", nil, read, 200).Body.Bytes(), &catalog))
+	if catalog.Version == "" || len(catalog.Items) < 350 || len(catalog.Examples) < 6 || requests.Load() != 0 {
+		t.Fatal("incomplete policy catalog")
+	}
+	for _, p := range catalog.Items {
+		if !strings.HasPrefix(p.Key, "builtin.") || p.Automatic && p.Target != "content" {
+			t.Fatal("unexpected catalog policy")
+		}
+	}
 	payload := map[string]any{"name": "Private fixture Chat", "baseUrl": upstream.URL + "/v1/", "protocol": "chat_completions", "model": "fixture-chat", "enabled": true, "allowMetadata": false, "apiKey": fixtureKey}
 	call("POST", base+"/ai/profiles", payload, read, 403)
 	var profile store.ClassificationAIProfile
@@ -180,9 +203,28 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 	if strings.Contains(preview.Body.String(), "description") || strings.Contains(preview.Body.String(), marker) || !strings.Contains(preview.Body.String(), "field-1") || !strings.Contains(preview.Body.String(), "email") {
 		t.Fatal("preview is not the exact restricted model input")
 	}
+	var expected struct {
+		InputDigest string `json:"inputDigest"`
+	}
+	must(json.Unmarshal(preview.Body.Bytes(), &expected))
+	if len(expected.InputDigest) != 64 {
+		t.Fatal("preview not bound to input")
+	}
+	suggest["inputDigest"] = strings.Repeat("0", 64)
+	call("POST", base+"/ai/suggestions", suggest, own, 409)
+	suggest["inputDigest"] = expected.InputDigest
+	suggest["engineRevision"] = engine.Settings.Revision + 1
+	call("POST", base+"/ai/suggestions", suggest, own, 409)
+	suggest["engineRevision"] = engine.Settings.Revision
+	suggest["profileRevision"] = profile.Revision + 1
+	call("POST", base+"/ai/suggestions", suggest, own, 409)
+	suggest["profileRevision"] = profile.Revision
+	if requests.Load() != 1 {
+		t.Fatal("stale preview or provider settings led to an outbound call")
+	}
 	var aiSuggestion store.ClassificationAISuggestion
 	must(json.Unmarshal(call("POST", base+"/ai/suggestions", suggest, own, 201).Body.Bytes(), &aiSuggestion))
-	if aiSuggestion.ProfileID != profile.ID || aiSuggestion.AssetRevision != 0 || aiSuggestion.Model != fmt.Sprintf("模型配置 #%d v%d", profile.ID, profile.Revision) || chat.Load() != 1 {
+	if aiSuggestion.InputDigest != expected.InputDigest || aiSuggestion.ProfileID != profile.ID || aiSuggestion.AssetRevision != 0 || aiSuggestion.Model != fmt.Sprintf("模型配置 #%d v%d", profile.ID, profile.Revision) || chat.Load() != 1 {
 		t.Fatal("AI candidate lost profile or classification revision provenance")
 	}
 	unchanged, err := repo.GetAssetClassification(ctx, ws.ID, owner.ID, asset.ID)
@@ -196,6 +238,7 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 	var second store.ClassificationAIProfile
 	must(json.Unmarshal(call("POST", base+"/ai/profiles", secondPayload, own, 201).Body.Bytes(), &second))
 	suggest["profileId"] = second.ID
+	suggest["profileRevision"] = second.Revision
 	must(json.Unmarshal(call("POST", base+"/ai/suggestions", suggest, own, 201).Body.Bytes(), &aiSuggestion))
 	if aiSuggestion.ProfileID != second.ID || responses.Load() != 1 {
 		t.Fatal("user-selected alternate model or Responses protocol did not execute")
@@ -207,6 +250,37 @@ func TestClassificationAIHTTPOptionalModelChoiceAndMetadataConsent(t *testing.T)
 		}
 	}
 	call("GET", base+"/ai/profiles", nil, otherCookie, 404)
+	// Review uses a separate, editor-only, versioned operation. A valid
+	// suggestion on its own has not changed the asset.
+	var ledger store.ClassificationWorkbenchPage
+	response := call("GET", base+"/workbench", nil, own, 200)
+	must(json.Unmarshal(response.Body.Bytes(), &ledger))
+	if len(ledger.Items) != 1 || ledger.Items[0].Asset.ID != asset.ID || ledger.Items[0].Recommendation == nil || len(ledger.Items[0].Facts) > 0 {
+		t.Fatal("invalid workbench projection")
+	}
+	if ledger.Items[0].Recommendation.Blocked != "" || ledger.Items[0].NeedsReview {
+		t.Fatalf("registered asset treated as stale: %v", ledger.Items[0].Recommendation)
+	}
+	decision := map[string]any{"assetId": asset.ID, "revision": 0, "digest": ledger.Items[0].Recommendation.Digest, "suggestionId": aiSuggestion.ID,
+		"category": aiSuggestion.Category, "businessLevel": aiSuggestion.BusinessLevel}
+	review := map[string]any{"items": []any{decision}, "standardId": "gbt-43697-2024", "ruleId": "industry-business-classification"}
+	reviewPath := base + "/assets/review-recommendations"
+	call("POST", reviewPath, review, read, 403)
+	call("POST", reviewPath, review, otherCookie, 404)
+	decision["revision"] = 1
+	call("POST", reviewPath, review, own, 409)
+	decision["revision"] = 0
+	review["items"] = []any{decision, decision}
+	call("POST", reviewPath, review, own, 400)
+	review["items"] = []any{decision}
+	call("POST", reviewPath, review, own, 200)
+	call("POST", reviewPath, review, own, 409)
+	accepted, err := repo.GetAssetClassification(ctx, ws.ID, owner.ID, asset.ID)
+	must(err)
+	if accepted.Revision != 1 || accepted.Origin != "manual" || accepted.Asset.Category != aiSuggestion.Category || accepted.Asset.StatutoryCategory != "unknown" ||
+		len(accepted.History) != 1 || accepted.History[0].RecommendationSource != "ai" || accepted.History[0].SuggestionID == nil || *accepted.History[0].SuggestionID != aiSuggestion.ID {
+		t.Fatal("human decision and model provenance missing")
+	}
 	// Changing a destination cannot silently carry its saved key to a new URL.
 	payload["baseUrl"] = upstream.URL + "/different"
 	payload["revision"] = profile.Revision

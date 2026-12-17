@@ -63,13 +63,11 @@ func (s *server) receiveAIAgentKubernetesObservation(w http.ResponseWriter, r *h
 		fail(w, http.StatusUnauthorized, "请使用有效的 Kubernetes 盘点来源令牌。")
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, http.StatusTooManyRequests, "盘点接收繁忙，请稍后重试。")
+	releasePermit := s.take(w, ingestLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	var observation aiagentinventory.KubernetesObservation
 	if !readCustomerJSON(w, r, &observation, 64<<10) {
 		return

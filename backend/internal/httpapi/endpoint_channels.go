@@ -23,10 +23,11 @@ func (s *server) endpointChannelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/policies/{policy}", s.workspace(false, s.endpointPolicyDetail))
 	mux.HandleFunc("POST "+base+"/policies/{policy}/{decision}", s.workspace(false, s.decideEndpointPolicy))
 	mux.HandleFunc("GET "+base+"/exports/{export}/export", s.workspace(false, s.exportEndpointEvidence))
-	mux.HandleFunc("POST "+endpointHeartbeatPath, s.operationsExternal("security_events", s.endpointHeartbeat))
-	mux.HandleFunc("GET "+endpointPolicyPath, s.operationsExternal("security_events", s.endpointAgentPolicy))
+	priority := s.priority()
+	mux.HandleFunc("POST "+endpointHeartbeatPath, priority.operationsLane(heartbeatLane, "security_events", priority.endpointHeartbeat))
+	mux.HandleFunc("GET "+endpointPolicyPath, priority.operationsLane(heartbeatLane, "security_events", priority.endpointAgentPolicy))
 	mux.HandleFunc("POST "+endpointSessionEventsPath, s.operationsExternal("security_events", s.endpointSessionEvent))
-	mux.HandleFunc("POST "+endpointReceiptsPath, s.operationsExternal("security_events", s.endpointReceipt))
+	mux.HandleFunc("POST "+endpointReceiptsPath, priority.operationsLane(receiptLane, "security_events", priority.endpointReceipt))
 }
 func (s *server) endpointDevices(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	items, err := s.store.ListEndpointDevices(r.Context(), ws.ID, u.ID)

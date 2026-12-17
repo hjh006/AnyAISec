@@ -154,7 +154,7 @@ func (s *server) dataSecurityAIReference(w http.ResponseWriter, r *http.Request,
 		operationsFailure(w, store.ErrForbidden)
 		return
 	}
-	release, ok := s.classificationAISlot(w)
+	release, ok := s.classificationAISlot(w, r, ws.ID, u.ID)
 	if !ok {
 		return
 	}

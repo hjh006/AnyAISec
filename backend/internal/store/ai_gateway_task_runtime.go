@@ -83,6 +83,14 @@ func gatewayCheckTaskScope(ctx context.Context, tx pgx.Tx, in gatewaygovernance.
 	if err != nil {
 		return
 	}
+	if err = checkNodeAuthority(ctx, tx, ws, "gateway"); err != nil {
+		return
+	}
+	if currentAuthority {
+		if err = checkDefenseHold(ctx, tx, ws, credential); err != nil {
+			return
+		}
+	}
 	var toolPolicy gatewayCatalogPolicy
 	if currentAuthority || in.TargetRef != 0 || len(in.DocumentRefs) != 0 {
 		toolPolicy, err = gatewayCurrentCatalogPolicy(ctx, tx, ws, in, true)
@@ -221,6 +229,9 @@ func gatewayAdmitTask(ctx context.Context, tx pgx.Tx, in gatewaygovernance.TaskC
 	ws, chain, out, err := gatewayCheckTask(ctx, tx, in)
 	if err != nil || in.TaskID == "" {
 		return
+	}
+	if err = tenantAccepting(ctx, tx, ws); err != nil {
+		return out, err
 	}
 	if len(in.DocumentRefs) > 0 {
 		in.DocumentIDs = out.SelectedDocumentIDs

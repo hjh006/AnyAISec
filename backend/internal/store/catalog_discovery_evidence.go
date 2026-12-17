@@ -104,7 +104,7 @@ func persistCatalogAssessment(ctx context.Context, tx pgx.Tx, ws, actor, assetID
 	if e = tx.QueryRow(ctx, `SELECT lease_until-interval '2 minutes' FROM plume.discovery_sources WHERE workspace_id=$1 AND id=$2`, ws, source.ID).Scan(&a.CollectionStartedAt); e != nil {
 		return e
 	}
-	if item.Origin == "manual" {
+	if item.Origin == "manual" && item.Revision > 0 {
 		var confirmedAt time.Time
 		e = tx.QueryRow(ctx, `SELECT created_at FROM plume.asset_classification_history WHERE workspace_id=$1 AND asset_id=$2 AND revision=$3 AND origin='manual'`, ws, assetID, item.Revision).Scan(&confirmedAt)
 		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
@@ -115,7 +115,7 @@ func persistCatalogAssessment(ctx context.Context, tx pgx.Tx, ws, actor, assetID
 			a.MissingConditions = append(a.MissingConditions, "fresh_source_after_manual_confirmation_required")
 		}
 	}
-	if item.Origin != "manual" {
+	if item.Origin != "manual" || item.Revision == 0 {
 		a.MissingConditions = append(a.MissingConditions, "manual_classification_confirmation_required")
 	}
 	if !catalogContentAvailable(table, in.Result.Coverage) {

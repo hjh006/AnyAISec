@@ -163,6 +163,9 @@ func TestDjangoHistory(t *testing.T) {
 	if applied.Mode != "applied" || applied.CompletedAt == nil || applied.Counts != preflight.Counts {
 		t.Fatalf("unexpected apply report: %+v", applied)
 	}
+	if contract, e := repo.TenantContract(ctx, slug); e != nil || contract.ExpectedRevision != 1 || contract.Suspended {
+		t.Fatalf("imported workspace did not retain its original slug and active plan: %v", e)
+	}
 	repeated, err := legacy.Import(ctx, pool, true)
 	if err != nil || repeated.Mode != "already-applied" || repeated.Counts != applied.Counts ||
 		repeated.CompletedAt == nil || !repeated.CompletedAt.Equal(*applied.CompletedAt) {

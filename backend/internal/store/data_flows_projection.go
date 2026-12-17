@@ -102,12 +102,10 @@ func (k flowResultKey) details(e DataFlowEvidence, issued bool) map[string]any {
 			}
 			hits := []collector.DiscoveryHit{}
 			for _, h := range f.Facts.RuleHits[:min(len(f.Facts.RuleHits), 20)] {
-				if !slices.Contains([]string{"metadata", "source_aggregate", "bounded_customer_sample", "bounded_local_file"}, h.Method) || h.MatchCount <= 0 || h.MatchCount > max(h.ScannedCount, 1) || h.ScannedCount < 0 || h.ScannedCount > 200 || h.RuleVersion < 1 || h.Category == "" {
+				if !collector.ValidHitBasis(h) || !slices.Contains([]string{"metadata", "source_aggregate", "bounded_customer_sample", "bounded_local_file"}, h.Method) || h.MatchCount <= 0 || h.MatchCount > max(h.ScannedCount, 1) || h.ScannedCount < 0 || h.ScannedCount > 200 || h.RuleVersion < 1 || h.Category == "" {
 					continue
 				}
-				known := slices.ContainsFunc(collector.BuiltinDiscoveryRules(), func(r collector.DiscoveryRule) bool {
-					return r.Key == h.RuleKey && r.Category == h.Category && r.Version == h.RuleVersion
-				})
+				_, known := collector.RecognitionPolicyFor(h.RuleKey, h.RuleVersion, h.Category)
 				if !known {
 					h.RuleKey = k.value("rule", h.RuleKey, issued)
 				}

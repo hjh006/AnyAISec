@@ -23,8 +23,9 @@ func (s *server) apiValidationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/plans/{plan}/runs", s.workspace(false, s.apiValidationRuns))
 	mux.HandleFunc("GET "+base+"/plans/{plan}/export", s.workspace(false, s.apiValidationExport))
 	mux.HandleFunc("POST "+base+"/plans/{plan}/runs/{run}/retry", s.workspace(false, s.retryAPIValidation))
-	mux.HandleFunc("POST "+apiValidationClaimPath, s.operationsExternal("security_events", s.claimAPIValidation))
-	mux.HandleFunc("POST "+apiValidationResultPath, s.operationsExternal("security_events", s.resultAPIValidation))
+	priority := s.priority()
+	mux.HandleFunc("POST "+apiValidationClaimPath, priority.operationsLane(heartbeatLane, "security_events", priority.claimAPIValidation))
+	mux.HandleFunc("POST "+apiValidationResultPath, priority.operationsLane(receiptLane, "security_events", priority.resultAPIValidation))
 }
 func apiValidationFailure(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrAPIValidationProjection) {

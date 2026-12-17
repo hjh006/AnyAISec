@@ -15,7 +15,7 @@ func (s *server) gatewayWorkloadRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+base+"/workloads", s.workspace(true, s.createGatewayWorkload))
 	mux.HandleFunc("PUT "+base+"/workloads/{binding}", s.workspace(true, s.updateGatewayWorkload))
 	mux.HandleFunc("POST "+base+"/workloads/{binding}/revoke", s.workspace(true, s.revokeGatewayWorkload))
-	mux.HandleFunc("POST "+base+"/workload-token", s.exchangeGatewayWorkloadToken)
+	mux.HandleFunc("POST "+base+"/workload-token", s.priority().exchangeGatewayWorkloadToken)
 }
 
 // This is the only browser-Origin exemption required by workload exchange. No
@@ -106,13 +106,11 @@ func (s *server) exchangeGatewayWorkloadToken(w http.ResponseWriter, r *http.Req
 		fail(w, 401, "工作负载JWT断言无效。")
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, 429, "工作负载认证繁忙，请稍后重试。")
+	releasePermit := s.take(w, controlLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	var in struct {
 		BindingID int64 `json:"bindingId"`
 	}

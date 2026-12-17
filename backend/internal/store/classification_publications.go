@@ -51,6 +51,7 @@ func publicationResult(item ClassificationWorkbenchItem) ClassificationWorkbench
 	a := item.Asset
 	item.Asset = Asset{ID: a.ID, Name: fmt.Sprintf("资产 #%d", a.ID), Category: a.Category, BusinessLevel: a.BusinessLevel, StatutoryCategory: a.StatutoryCategory}
 	item.Candidates = []ClassificationCandidate{}
+	item.Recommendation = nil
 	item.Automatic = resultClassification(item.Automatic)
 	if c := item.Catalog; c != nil {
 		item.Catalog = &ClassificationCatalogReference{Kind: resultEnum(c.Kind, "business", "application", "database", "table", "field", "file"), Current: c.Current, SourceID: c.SourceID, RunID: c.RunID, ObservedAt: c.ObservedAt}

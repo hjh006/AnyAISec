@@ -68,7 +68,13 @@ func insertResult(ctx context.Context, tx pgx.Tx, ws int64, sourceID *int64, in 
 }
 
 func (s *Store) ReceiveGatewayResult(ctx context.Context, slug string, in aisecurity.ResultEnvelope) (out ResultReceipt, err error) {
+	return s.ReceiveGatewayResultWithProof(ctx, slug, in, "")
+}
+func (s *Store) ReceiveGatewayResultWithProof(ctx context.Context, slug string, in aisecurity.ResultEnvelope, proof string) (out ResultReceipt, err error) {
 	r := in.Result
+	if proof != "" && (in.ReservationID != "" || !r.GatewayKind() || r.Decision != "deny" || r.Execution.Attempted) {
+		return out, ErrInvalid
+	}
 	if !validReport(in) || in.ReservationID != "" && (!aisecurity.ValidResultID(in.ReservationID) || !gatewayHash.MatchString(in.Binding)) || in.ReservationID == "" && in.Binding != "" {
 		return out, ErrInvalid
 	}
@@ -83,6 +89,9 @@ func (s *Store) ReceiveGatewayResult(ctx context.Context, slug string, in aisecu
 		var ws int64
 		if e := tx.QueryRow(ctx, `SELECT id FROM plume.workspaces WHERE slug=$1`, slug).Scan(&ws); e != nil {
 			return storeError(e)
+		}
+		if e := checkNodeAuthority(ctx, tx, ws, "gateway"); e != nil {
+			return e
 		}
 		var saved gatewayReservationEvidence
 		if in.ReservationID != "" {
@@ -101,6 +110,23 @@ func (s *Store) ReceiveGatewayResult(ctx context.Context, slug string, in aisecu
 		var e error
 		out, e = insertResult(ctx, tx, ws, nil, in)
 		if e != nil || out.Replayed {
+			return e
+		}
+		binding := defenseBinding{CredentialID: saved.CredentialID, GatewayRevision: saved.ConfigRevision}
+		if in.ReservationID == "" {
+			if binding, e = gatewayDenialBinding(ctx, tx, ws, slug, proof, r); e != nil {
+				return e
+			}
+		}
+		if r.TextRepair != "" {
+			if saved.RepairRevision <= 0 || saved.Kind != "model" || saved.ResponseFormat != "openai_chat" {
+				return ErrForbidden
+			}
+			if e = defenseAction(ctx, tx, ws, 0, saved.CredentialID, 0, saved.RepairRevision, "repair_"+r.TextRepair, nil); e != nil {
+				return e
+			}
+		}
+		if e = defenseResult(ctx, tx, ws, "gateway", 0, out.ID, r, binding); e != nil {
 			return e
 		}
 		if in.ReservationID != "" {
@@ -127,7 +153,13 @@ func (s *Store) ReceiveGatewayResult(ctx context.Context, slug string, in aisecu
 			}
 			// Only references already pinned on admission may be used for settlement.
 			d.SourceDigests, d.MediaDigests, d.MediaInspectionVersion = saved.SourceDigests, saved.MediaDigests, saved.MediaInspectionVersion
-			return settleGatewayTx(ctx, tx, GatewaySettlement{WorkspaceSlug: slug, ReservationID: in.ReservationID, RequestDigest: saved.RequestDigest, Audit: &audit})
+			if e = settleGatewayTx(ctx, tx, GatewaySettlement{WorkspaceSlug: slug, ReservationID: in.ReservationID, RequestDigest: saved.RequestDigest, Audit: &audit}); e != nil {
+				return e
+			}
+			if r.Stage == "completed" && r.Decision == "allow" && r.Execution.Attempted && !r.Execution.CacheHit && r.Execution.Outcome == "succeeded" {
+				return witnessDefenseRecovery(ctx, tx, ws, saved.CredentialID, out.ID, in.ReservationID)
+			}
+			return nil
 		}
 		if !r.GatewayKind() {
 			return nil
@@ -184,7 +216,7 @@ func (s *Store) StructuredResults(ctx context.Context, ws, actor, after int64, l
 // Independent source tokens grant reporting only; they cannot reserve or settle.
 // Preserve the existing runtime evidence view using server-bound source scope.
 func (s *Store) ReceiveSourceResult(ctx context.Context, tokenHash string, in aisecurity.ResultEnvelope) (out AISecurityRuntimeReceipt, err error) {
-	if !validReport(in) || in.ReservationID != "" || in.Binding != "" || !securityHex(tokenHash, 64) {
+	if !validReport(in) || in.Result.TextRepair != "" || in.ReservationID != "" || in.Binding != "" || !securityHex(tokenHash, 64) {
 		return out, ErrInvalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -245,6 +277,9 @@ func (s *Store) ReceiveSourceResult(ctx context.Context, tokenHash string, in ai
 			if e = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_runtime_events(source_id,event_id,payload_digest,record) VALUES($1,$2,$3,$4) RETURNING id`, source, a.EventID, assessmentDigest(scenarioCanonicalJSON(body)), body).Scan(&out.ID); e != nil {
 				return storeError(e)
 			}
+		}
+		if e = defenseResult(ctx, tx, ws, "runtime", source, rc.ID, in.Result, defenseBinding{}); e != nil {
+			return e
 		}
 		_, e = tx.Exec(ctx, `UPDATE plume.ai_security_runtime_sources SET receipt_count=receipt_count+1,last_seen=GREATEST(last_seen,now()),last_observed_at=GREATEST(last_observed_at,$2) WHERE id=$1`, source, in.Result.ObservedAt)
 		return e

@@ -18,6 +18,12 @@ func runAIMonitorWorker(ctx context.Context, st *store.Store) {
 		if e != nil && ctx.Err() == nil {
 			log.Print("AI monitor cycle incomplete")
 		}
+		cycle, cancel = context.WithTimeout(ctx, 10*time.Second)
+		e = st.MaintainDefense(cycle)
+		cancel()
+		if e != nil && ctx.Err() == nil {
+			log.Print("AI defense maintenance incomplete")
+		}
 		select {
 		case <-ctx.Done():
 			return

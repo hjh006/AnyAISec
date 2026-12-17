@@ -17,6 +17,7 @@ func (s *server) classificationWorkbenchRoutes(mux *http.ServeMux) {
 	s.classificationIntelligenceRoutes(mux)
 	const base = "/api/v1/workspaces/{slug}/classification"
 	mux.HandleFunc("GET "+base+"/workbench", s.workspace(false, s.classificationWorkbench))
+	mux.HandleFunc("POST "+base+"/assets/review-recommendations", s.workspace(false, s.reviewClassificationRecommendations))
 	mux.HandleFunc("POST "+base+"/assets/batch-review", s.workspace(false, s.classificationBatchReview))
 	mux.HandleFunc("GET "+base+"/taxonomy", s.workspace(false, s.classificationTaxonomy))
 	mux.HandleFunc("POST "+base+"/taxonomy", s.workspace(false, s.saveClassificationTaxonomy))
@@ -73,8 +74,25 @@ func (s *server) classificationWorkbench(w http.ResponseWriter, r *http.Request,
 		classificationWorkbenchFailure(w, err)
 		return
 	}
+	// Publication snapshots retain the complete evidence version set. The
+	// interactive ledger only needs its bound recommendation digest.
+	for i := range result.Items {
+		result.Items[i].Facts = nil
+	}
 	respond(w, 200, result)
 }
+func (s *server) reviewClassificationRecommendations(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	var input store.ReviewRecommendationsInput
+	if !readJSONLimit(w, r, &input, 64<<10) {
+		return
+	}
+	if err := s.store.ReviewClassificationRecommendations(r.Context(), ws.ID, u.ID, input); err != nil {
+		classificationWorkbenchFailure(w, err)
+		return
+	}
+	respond(w, 200, map[string]int{"reviewed": len(input.Items)})
+}
+
 func (s *server) classificationBatchReview(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var input store.ClassificationBatchReviewInput
 	if !readJSONLimit(w, r, &input, 64<<10) {

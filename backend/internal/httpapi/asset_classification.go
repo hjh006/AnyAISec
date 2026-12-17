@@ -120,7 +120,16 @@ func (s *server) classificationStandards(w http.ResponseWriter, r *http.Request,
 		storeFailure(w, err)
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"items": items, "defaultStandardId": id, "catalogAsOf": classificationstandards.CatalogAsOf})
+	payload := map[string]any{"items": items, "defaultStandardId": id, "catalogAsOf": classificationstandards.CatalogAsOf}
+	if r.URL.Query().Get("include") == "guides" {
+		guides, err := classificationstandards.Guides()
+		if err != nil {
+			storeFailure(w, err)
+			return
+		}
+		payload["guides"], payload["guidesAsOf"] = guides, classificationstandards.GuidesAsOf
+	}
+	respond(w, http.StatusOK, payload)
 }
 
 func (s *server) setClassificationStandardDefault(w http.ResponseWriter, r *http.Request, user store.User, ws store.Workspace) {

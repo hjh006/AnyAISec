@@ -494,8 +494,12 @@ func TestSecurityOperationsHTTPBoundariesAndSourceCredentials(t *testing.T) {
 }
 
 func TestOperationsExternalConcurrencyLimitBeforePayload(t *testing.T) {
-	s := &server{runtimeSlots: make(chan struct{}, 1)}
-	s.runtimeSlots <- struct{}{}
+	traffic, e := NewTraffic(nil, `{"ingest":1}`, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := &server{traffic: traffic}
+	s.traffic.gates[ingestLane].slots <- struct{}{}
 	called := false
 	handler := s.operationsExternal("security_events", func(http.ResponseWriter, *http.Request, string) { called = true })
 	r := httptest.NewRequest(http.MethodPost, securityEventsPath, strings.NewReader(strings.Repeat("x", operationsBodyLimit+1)))

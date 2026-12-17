@@ -71,7 +71,7 @@ func saveDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws, actor int64, sourc
 		return err
 	}
 	if source.Provider == "local_files" {
-		return saveFileDiscoveryCatalog(ctx, tx, ws, source, runID, in, rules)
+		return saveFileDiscoveryCatalog(ctx, tx, ws, actor, source, runID, in, rules)
 	}
 	dbref := catalogRef(source.System, source.Database)
 	if _, e := upsertDiscoveryEntry(ctx, tx, ws, source, runID, in, rules, "database", dbref, "", source.Database, "", "", "", map[string]any{"discoveryProvider": source.Provider, "coverage": in.Result.Coverage}); e != nil {
@@ -79,9 +79,12 @@ func saveDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws, actor int64, sourc
 	}
 	for _, table := range in.Result.Tables {
 		ref := catalogRef(source.System, table.Database, table.Schema, table.Name)
-		metadata := map[string]any{"catalogRef": table.CatalogRef, "comment": table.Comment, "permissionsStatus": table.PermissionsStatus, "permissionCount": table.PermissionCount, "constraints": table.Constraints, "lineage": table.Lineage, "warnings": table.Warnings, "scannedRows": table.ScannedRows}
+		metadata := map[string]any{"catalogRef": table.CatalogRef, "comment": table.Comment, "permissionsStatus": table.PermissionsStatus, "permissionCount": table.PermissionCount, "constraints": table.Constraints, "lineage": table.Lineage, "warnings": table.Warnings, "scannedRows": table.ScannedRows, "ruleHits": table.Context}
 		tableAssetID, e := upsertDiscoveryEntry(ctx, tx, ws, source, runID, in, rules, "table", ref, dbref, table.Name, table.Schema, table.Name, "", metadata)
 		if e != nil {
+			return e
+		}
+		if e = saveContextHits(ctx, tx, ws, runID, tableAssetID, table.Context); e != nil {
 			return e
 		}
 		evaluation, e := persistCatalogClassification(ctx, tx, ws, actor, tableAssetID, table)
@@ -94,19 +97,24 @@ func saveDiscoveryCatalog(ctx context.Context, tx pgx.Tx, ws, actor int64, sourc
 		for _, field := range table.Fields {
 			fref := catalogRef(source.System, table.Database, table.Schema, table.Name, field.Name)
 			meta := map[string]any{"type": field.Type, "comment": field.Comment, "nullable": field.Nullable, "sensitivityCandidate": field.Sensitivity, "ruleHits": field.Hits}
+			if field.Sampled != nil {
+				meta["scannedRows"] = *field.Sampled
+			}
 			assetID, e := upsertDiscoveryEntry(ctx, tx, ws, source, runID, in, rules, "field", fref, ref, field.Name, table.Schema, table.Name, field.Name, meta)
 			if e != nil {
 				return e
 			}
 			if len(field.Hits) > 0 {
 				one := table
+				one.Context = nil
 				one.Fields = []collector.DiscoveryField{field}
 				if _, e = persistCatalogClassification(ctx, tx, ws, actor, assetID, one); e != nil {
 					return e
 				}
 			}
+			support := collector.CorroboratedHits(field.Hits)
 			for _, hit := range field.Hits {
-				scope, _ := json.Marshal(map[string]any{"database": table.Database, "schema": table.Schema, "table": table.Name, "field": field.Name, "coverage": in.Result.Coverage})
+				scope, _ := json.Marshal(map[string]any{"basis": hit.Basis, "corroborated": support[hit.RuleKey], "database": table.Database, "schema": table.Schema, "table": table.Name, "field": field.Name, "coverage": in.Result.Coverage})
 				_, e = tx.Exec(ctx, `INSERT INTO plume.discovery_rule_hits(workspace_id,run_id,asset_id,rule_key,rule_version,category,method,match_count,scanned_count,scope) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`, ws, runID, assetID, hit.RuleKey, hit.RuleVersion, hit.Category, hit.Method, hit.MatchCount, hit.ScannedCount, scope)
 				if e != nil {
 					return e
@@ -305,4 +313,14 @@ func recordDiscoveryChanges(ctx context.Context, tx pgx.Tx, ws int64, source Dis
 	}
 	_, err = tx.Exec(ctx, `UPDATE plume.discovery_runs SET changes=$3,file_cycle_id=$4 WHERE workspace_id=$1 AND id=$2`, ws, run, counts, cycle)
 	return err
+}
+
+func saveContextHits(ctx context.Context, tx pgx.Tx, ws, runID, assetID int64, hits []collector.DiscoveryHit) error {
+	for _, h := range hits {
+		scope, _ := json.Marshal(map[string]any{"basis": h.Basis})
+		if _, err := tx.Exec(ctx, `INSERT INTO plume.discovery_rule_hits(workspace_id,run_id,asset_id,rule_key,rule_version,category,method,match_count,scanned_count,scope) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ws, runID, assetID, h.RuleKey, h.RuleVersion, h.Category, h.Method, h.MatchCount, h.ScannedCount, scope); err != nil {
+			return err
+		}
+	}
+	return nil
 }

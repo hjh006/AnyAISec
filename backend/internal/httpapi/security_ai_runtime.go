@@ -22,7 +22,7 @@ func (s *server) aiSecurityRuntimeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+base+"/runtime-sources", s.workspace(true, s.createAISecurityRuntimeSource))
 	mux.HandleFunc("POST "+base+"/runtime-sources/{source}/rotate-token", s.workspace(true, s.rotateAISecurityRuntimeSource))
 	mux.HandleFunc("POST "+base+"/runtime-sources/{source}/revoke", s.workspace(true, s.revokeAISecurityRuntimeSource))
-	mux.HandleFunc("POST "+aiSecurityRuntimePath, s.receiveAISecurityRuntimeEvent)
+	mux.HandleFunc("POST "+aiSecurityRuntimePath, s.priority().receiveAISecurityRuntimeEvent)
 }
 
 func runtimeEvidenceApplicationScope(query url.Values) (string, string, error) {
@@ -178,13 +178,11 @@ func (s *server) receiveAISecurityRuntimeEvent(w http.ResponseWriter, r *http.Re
 		fail(w, 401, "请使用有效的独立AI运行时来源令牌。")
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, 429, "运行回执接收繁忙，请保留本地审计后重试。")
+	releasePermit := s.take(w, receiptLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	var in aisecurity.ResultEnvelope
 	if !readResult(w, r, &in) {
 		return

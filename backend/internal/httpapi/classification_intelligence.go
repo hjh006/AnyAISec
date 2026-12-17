@@ -78,9 +78,12 @@ func (s *server) suggestClassificationKnowledge(w http.ResponseWriter, r *http.R
 	}
 	var input struct {
 		classificationIntelligenceScope
-		ProfileID      int64                                    `json:"profileId"`
-		AllowKnowledge bool                                     `json:"allowKnowledge"`
-		References     []store.ClassificationKnowledgeSelection `json:"references"`
+		ProfileID       int64                                    `json:"profileId"`
+		ProfileRevision int64                                    `json:"profileRevision"`
+		EngineRevision  int64                                    `json:"engineRevision"`
+		InputDigest     string                                   `json:"inputDigest"`
+		AllowKnowledge  bool                                     `json:"allowKnowledge"`
+		References      []store.ClassificationKnowledgeSelection `json:"references"`
 	}
 	if !readJSONLimit(w, r, &input, 8<<10) {
 		return
@@ -114,12 +117,18 @@ func (s *server) suggestClassificationKnowledge(w http.ResponseWriter, r *http.R
 		classificationAIFailure(w, e)
 		return
 	}
+	if input.ProfileRevision != 0 && input.ProfileRevision != stored.Revision ||
+		input.EngineRevision != 0 && input.EngineRevision != settings.Revision ||
+		input.InputDigest != "" && input.InputDigest != metadata.InputDigest {
+		fail(w, 409, "模型配置或匿名特征已变化，请刷新后重新预览。")
+		return
+	}
 	references, e := s.store.SelectClassificationKnowledge(r.Context(), ws.ID, u.ID, input.AssetID, input.Revision, input.References)
 	if e != nil {
 		classificationAIFailure(w, e)
 		return
 	}
-	release, ok := s.classificationAISlot(w)
+	release, ok := s.classificationAISlot(w, r, ws.ID, u.ID)
 	if !ok {
 		return
 	}
@@ -128,12 +137,12 @@ func (s *server) suggestClassificationKnowledge(w http.ResponseWriter, r *http.R
 	for _, v := range references {
 		refs = append(refs, classificationai.Reference{Name: v.Name, SourceURL: v.SourceURL, Revision: v.Revision, Digest: v.Digest, Excerpt: v.Excerpt})
 	}
-	result, e := s.classificationAI.SuggestWithReferences(r.Context(), profile, classificationAIMetadata(metadata), refs)
+	result, e := s.classificationAI.SuggestWithReferences(r.Context(), profile, metadata.Projected, refs)
 	if e != nil {
 		fail(w, 502, "模型未返回可用的知识增强建议，请核对所选连接与发送范围。")
 		return
 	}
-	out, e := s.store.SaveClassificationAISuggestion(r.Context(), ws.ID, u.ID, store.ClassificationAISuggestionInput{AssetID: input.AssetID, AssetRevision: input.Revision, ProfileID: stored.ID, ProfileRevision: stored.Revision, Model: stored.Model, Category: result.Category, BusinessLevel: result.BusinessLevel, Rationale: result.Rationale, KnowledgeContext: references})
+	out, e := s.store.SaveClassificationAISuggestion(r.Context(), ws.ID, u.ID, store.ClassificationAISuggestionInput{InputDigest: metadata.InputDigest, EngineRevision: settings.Revision, AssetID: input.AssetID, AssetRevision: input.Revision, ProfileID: stored.ID, ProfileRevision: stored.Revision, Model: stored.Model, Category: result.Category, BusinessLevel: result.BusinessLevel, Rationale: result.Rationale, KnowledgeContext: references})
 	if e != nil {
 		classificationAIFailure(w, e)
 		return

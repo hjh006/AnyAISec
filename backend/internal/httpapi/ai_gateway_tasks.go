@@ -15,9 +15,9 @@ func (s *server) gatewayTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/{task}/steps", s.workspace(false, s.getGatewayTaskSteps))
 	mux.HandleFunc("GET "+base+"/{task}", s.workspace(false, s.getGatewayTask))
 	mux.HandleFunc("POST "+base+"/{task}/status", s.workspace(false, s.setGatewayTaskStatus))
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/check", privateGatewayNode(s.checkGatewayTask))
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/admit", privateGatewayNode(s.admitGatewayTask))
-	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/complete", privateGatewayNode(s.completeGatewayTask))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/check", privateGatewayNode(s.bounded(controlLane, s.priority().checkGatewayTask)))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/admit", privateGatewayNode(s.bounded(controlLane, s.priority().admitGatewayTask)))
+	mux.HandleFunc("POST /api/v1/internal/ai-gateway/task/steps/complete", privateGatewayNode(s.bounded(receiptLane, s.priority().completeGatewayTask)))
 }
 
 func gatewayTaskLimit(r *http.Request) (int, error) {
@@ -120,13 +120,17 @@ func (s *server) setGatewayTaskStatus(w http.ResponseWriter, r *http.Request, u 
 }
 func (s *server) checkGatewayTask(w http.ResponseWriter, r *http.Request) {
 	var in gatewaygovernance.TaskCheckInput
-	if !readCustomerJSON(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 32768) {
+		return
+	}
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
 		return
 	}
 	if !acceptNodeTaskInput(w, in) {
 		return
 	}
-	out, e := s.store.CheckGatewayTask(r.Context(), in)
+	out, e := s.store.CheckGatewayTask(ctx, in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
@@ -135,13 +139,17 @@ func (s *server) checkGatewayTask(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) admitGatewayTask(w http.ResponseWriter, r *http.Request) {
 	var in gatewaygovernance.TaskCheckInput
-	if !readCustomerJSON(w, r, &in, 32768) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 32768) {
+		return
+	}
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
 		return
 	}
 	if !acceptNodeTaskInput(w, in) {
 		return
 	}
-	out, e := s.store.AdmitGatewayTask(r.Context(), in)
+	out, e := s.store.AdmitGatewayTask(ctx, in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return
@@ -150,13 +158,17 @@ func (s *server) admitGatewayTask(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) completeGatewayTask(w http.ResponseWriter, r *http.Request) {
 	var in gatewaygovernance.TaskResultCompletion
-	if !readCustomerJSON(w, r, &in, 131072) || !gatewayMachine(w, r, in.WorkspaceSlug) {
+	if !readCustomerJSON(w, r, &in, 131072) {
+		return
+	}
+	ctx, authenticated := s.gatewayMachine(w, r, in.WorkspaceSlug, false)
+	if !authenticated {
 		return
 	}
 	if !acceptNodeTaskInput(w, in.TaskCheckInput) {
 		return
 	}
-	out, e := s.store.CompleteGatewayResultTask(r.Context(), in)
+	out, e := s.store.CompleteGatewayResultTask(ctx, in)
 	if e != nil {
 		gatewayFailure(w, e)
 		return

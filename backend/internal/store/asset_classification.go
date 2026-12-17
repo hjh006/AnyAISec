@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationstandards"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 )
 
 const (
@@ -17,6 +18,10 @@ const (
 )
 
 type ClassificationCandidate struct {
+	Basis        string    `json:"basis,omitempty"`
+	Corroborated bool      `json:"corroborated,omitempty"`
+	PolicyName   string    `json:"policyName,omitempty"`
+	Family       string    `json:"family,omitempty"`
 	Name         string    `json:"name"`
 	Category     string    `json:"category"`
 	Source       string    `json:"source"`
@@ -48,6 +53,9 @@ type AssetClassificationItem struct {
 }
 
 type AssetClassificationHistory struct {
+	RecommendationSource      string                             `json:"recommendationSource,omitempty"`
+	RecommendationDigest      string                             `json:"recommendationDigest,omitempty"`
+	SuggestionID              *int64                             `json:"suggestionId,omitempty"`
 	ID                        int64                              `json:"id"`
 	Revision                  int64                              `json:"revision"`
 	Actor                     string                             `json:"actor"`
@@ -92,15 +100,18 @@ type AssetClassificationFilter struct {
 }
 
 type AssetClassificationInput struct {
-	Revision          int64
-	Category          string
-	BusinessLevel     string
-	StatutoryCategory string
-	Basis             string
-	StandardID        string
-	LevelCode         string
-	RuleID            string
-	TaxonomyID        *int64
+	recommendationSource string
+	recommendationDigest string
+	suggestionID         int64
+	Revision             int64
+	Category             string
+	BusinessLevel        string
+	StatutoryCategory    string
+	Basis                string
+	StandardID           string
+	LevelCode            string
+	RuleID               string
+	TaxonomyID           *int64
 }
 
 func validStatutoryCategory(category string) bool {
@@ -273,7 +284,7 @@ func updateAssetClassificationTx(ctx context.Context, tx pgx.Tx, workspaceID, ac
 	}
 	item.Taxonomy = taxonomy
 	old := previous.Asset
-	_, e = tx.Exec(ctx, `INSERT INTO plume.asset_classification_history(workspace_id,asset_id,revision,actor_id,category,business_level,statutory_category,basis,previous_category,previous_business_level,previous_statutory_category,previous_basis,standard_reference,taxonomy_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, workspaceID, assetID, item.Revision, actorID, input.Category, input.BusinessLevel, input.StatutoryCategory, input.Basis, old.Category, old.BusinessLevel, old.StatutoryCategory, "", reference, taxonomy)
+	_, e = tx.Exec(ctx, `INSERT INTO plume.asset_classification_history(workspace_id,asset_id,revision,actor_id,category,business_level,statutory_category,basis,previous_category,previous_business_level,previous_statutory_category,previous_basis,standard_reference,taxonomy_reference,recommendation_source,recommendation_digest,suggestion_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17::bigint,0))`, workspaceID, assetID, item.Revision, actorID, input.Category, input.BusinessLevel, input.StatutoryCategory, input.Basis, old.Category, old.BusinessLevel, old.StatutoryCategory, "", reference, taxonomy, input.recommendationSource, input.recommendationDigest, input.suggestionID)
 	if e == nil {
 		e = queueAssessmentRefresh(ctx, tx, workspaceID, 0, []int64{assetID})
 	}
@@ -288,7 +299,7 @@ func classificationDetail(ctx context.Context, tx pgx.Tx, workspaceID int64, ite
 	rows, err := tx.Query(ctx, `
 		SELECT h.id, h.revision, '成员 #' || h.actor_id::text, h.created_at, h.category, h.business_level, h.statutory_category,
             CASE WHEN h.origin='automatic' THEN '依据源内格式统计自动分类' ELSE '人工确认分类分级' END,
-			       h.previous_category, h.previous_business_level, h.previous_statutory_category, '', h.standard_reference, h.origin, h.taxonomy_reference
+			       h.previous_category, h.previous_business_level, h.previous_statutory_category, '', h.standard_reference, h.origin, h.taxonomy_reference,h.recommendation_source,h.recommendation_digest,h.suggestion_id
 		FROM plume.asset_classification_history h
 		WHERE h.workspace_id = $1 AND h.asset_id = $2 ORDER BY h.revision DESC LIMIT $3
 	`, workspaceID, item.Asset.ID, classificationHistoryLimit+1)
@@ -299,7 +310,7 @@ func classificationDetail(ctx context.Context, tx pgx.Tx, workspaceID int64, ite
 		var record AssetClassificationHistory
 		err := row.Scan(&record.ID, &record.Revision, &record.Actor, &record.CreatedAt,
 			&record.Category, &record.BusinessLevel, &record.StatutoryCategory, &record.Basis,
-			&record.PreviousCategory, &record.PreviousBusinessLevel, &record.PreviousStatutoryCategory, &record.PreviousBasis, &record.Standard, &record.Origin, &record.Taxonomy)
+			&record.PreviousCategory, &record.PreviousBusinessLevel, &record.PreviousStatutoryCategory, &record.PreviousBasis, &record.Standard, &record.Origin, &record.Taxonomy, &record.RecommendationSource, &record.RecommendationDigest, &record.SuggestionID)
 		return record, err
 	})
 	if err != nil {
@@ -320,6 +331,23 @@ func loadClassificationCandidates(ctx context.Context, tx pgx.Tx, workspaceID in
 }
 
 func loadClassificationEvidence(ctx context.Context, tx pgx.Tx, workspaceID int64, items []AssetClassificationItem) error {
+	// Include assets registered before this catalog shipped. A registered
+	// name is a local suggestion and never a source content observation.
+	for i := range items {
+		item := &items[i]
+		if item.Asset.SourceProvider != "" {
+			continue
+		}
+		for _, p := range collector.RecognizeMetadata(item.Asset.Name) {
+			item.CandidateCount++
+			if len(item.Candidates) < classificationCandidateCap {
+				item.Candidates = append(item.Candidates, ClassificationCandidate{
+					PolicyName: p.Name, Family: p.Family, Name: item.Asset.Name, Method: "asset_name", Source: "registration", Category: p.Category, RuleKey: p.Key, RuleVersion: p.Version, ObservedAt: item.Asset.CreatedAt,
+				})
+			}
+			strongerClassification(&item.SuggestedCategory, &item.SuggestedBusinessLevel, p.DataCategory, p.BusinessLevel)
+		}
+	}
 	if err := loadCatalogClassificationCandidates(ctx, tx, workspaceID, items); err != nil {
 		return err
 	}

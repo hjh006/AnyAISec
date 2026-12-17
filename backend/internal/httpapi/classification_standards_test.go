@@ -98,6 +98,27 @@ func TestClassificationStandardHTTPRoundTrip(t *testing.T) {
 	if len(catalog.Items) == 0 || catalog.DefaultStandardID != classificationstandards.DefaultID {
 		t.Fatalf("catalog or workspace default omitted: %+v", catalog)
 	}
+	if bytes.Contains(standards.Body.Bytes(), []byte(`"guides"`)) || bytes.Contains(standards.Body.Bytes(), []byte(`"fieldGroups"`)) {
+		t.Fatal("the asset selector should not include guidance")
+	}
+	do("GET", base+"/standards?include=guides", nil, nil, http.StatusUnauthorized)
+	do("GET", "/api/v1/workspaces/"+otherSlug+"/classification/standards?include=guides", nil, ownerCookie, http.StatusNotFound)
+	view := do("GET", base+"/standards?include=guides", nil, reviewerCookie, http.StatusOK)
+	var library struct {
+		Guides     map[string]classificationstandards.Guide `json:"guides"`
+		GuidesAsOf string                                   `json:"guidesAsOf"`
+	}
+	must(json.Unmarshal(view.Body.Bytes(), &library))
+	if len(library.Guides) != len(catalog.Items) || library.GuidesAsOf != classificationstandards.GuidesAsOf ||
+		library.Guides[classificationstandards.DefaultID].RuleNotes["ordinary-grading"] == "" ||
+		len(library.Guides[classificationstandards.DefaultID].Decisions) == 0 ||
+		len(library.Guides["water-slt-864-2026"].FieldGroups) == 0 ||
+		len(library.Guides["ydt-7441-2026"].FieldGroups) == 0 ||
+		library.Guides["ydt-7441-2026"].Material == "" ||
+		len(library.Guides["hyt-0366-2023"].Decisions) == 0 ||
+		library.Guides["hyt-0366-2023"].Limitation == "" {
+		t.Fatal("incomplete library annotations for reviewer")
+	}
 	do("PUT", base+"/standards/default", map[string]string{"standardId": "energy-grading-2026"}, reviewerCookie, http.StatusForbidden)
 	do("PUT", base+"/standards/default", map[string]string{"standardId": "ydt-7344-2026"}, ownerCookie, http.StatusBadRequest)
 	do("GET", "/api/v1/workspaces/"+otherSlug+"/classification/standards", nil, ownerCookie, http.StatusNotFound)

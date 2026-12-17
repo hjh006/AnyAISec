@@ -9,13 +9,18 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 )
 
 type Metadata struct {
-	AssetName string          `json:"assetName"`
-	System    string          `json:"system"`
-	Kind      string          `json:"kind"`
-	Fields    []MetadataField `json:"fields"`
+	Evidence  []SampleEvidence `json:"evidence,omitempty"`
+	Signals   []string         `json:"signals,omitempty"`
+	Topics    []string         `json:"topics,omitempty"`
+	AssetName string           `json:"assetName"`
+	System    string           `json:"system"`
+	Kind      string           `json:"kind"`
+	Fields    []MetadataField  `json:"fields"`
 }
 
 type MetadataField struct {
@@ -35,6 +40,25 @@ func boundedText(value string, limit int, empty bool) bool {
 }
 
 func ValidateMetadata(metadata Metadata) error {
+	if len(metadata.Evidence) > 20 || len(metadata.Signals) > 20 || len(metadata.Topics) > len(topicTerms) {
+		return ErrMetadata
+	}
+	for _, e := range metadata.Evidence {
+		if !slices.Contains(metadata.Signals, e.Signal) || !slices.Contains([]string{"cell", "fragment", "mixed", "distribution", "aggregate"}, e.Source) ||
+			!slices.Contains([]string{"few", "all", "frequent", "occasional"}, e.Frequency) {
+			return ErrMetadata
+		}
+	}
+	for _, topic := range metadata.Topics {
+		if _, known := topicTerms[topic]; !known {
+			return ErrMetadata
+		}
+	}
+	for _, signal := range metadata.Signals {
+		if !collector.IsRecognitionCategory(signal) {
+			return ErrMetadata
+		}
+	}
 	if !boundedText(metadata.AssetName, 256, false) || !boundedText(metadata.System, 128, true) || !boundedText(metadata.Kind, 32, false) || len(metadata.Fields) > 50 {
 		return ErrMetadata
 	}
@@ -43,7 +67,7 @@ func ValidateMetadata(metadata Metadata) error {
 			return ErrMetadata
 		}
 		for _, category := range field.Categories {
-			if !slices.Contains([]string{"email", "phone", "national_id", "financial_account", "credential", "personal_name", "address", "ip_address", "personal_information"}, category) {
+			if !collector.IsRecognitionCategory(category) {
 				return ErrMetadata
 			}
 		}
@@ -120,6 +144,12 @@ func (m *Manager) suggest(ctx context.Context, profile Profile, metadata Metadat
 	}
 	encoded, _ := json.Marshal(metadata)
 	prompt := classificationPrompt
+	if len(metadata.Signals)+len(metadata.Topics) > 0 {
+		prompt += " Signals are local detector codes. Topics are weaker context hints only. Combine related signals across fields. Never treat a topic alone as proof of sensitive personal data. For ambiguous or absent evidence use unknown. Credentials can be confidential business data without identifying an individual."
+	}
+	if len(metadata.Evidence) > 0 {
+		prompt += " Evidence describes local raw sample matches without disclosing values. A cell is a complete value, fragment is embedded text, mixed includes both, aggregate is a source-side check, distribution is a repeated pattern. Few means fewer than three matches. Frequent means at least three matches and at least sixty percent. All means at least three matches and no misses. Occasional means other partial matches. Corroborated means a matching label or comment on the same column. Weigh corroborated evidence above names alone and do not treat frequencies as confidence scores."
+	}
 	if len(references) > 0 {
 		encoded, _ = json.Marshal(struct {
 			Metadata   Metadata    `json:"metadata"`

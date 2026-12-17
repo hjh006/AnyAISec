@@ -2,14 +2,14 @@ package httpapi
 
 import (
 	"errors"
-	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
+	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
@@ -28,6 +28,7 @@ func classificationAIFailure(w http.ResponseWriter, err error) {
 
 func (s *server) classificationAIRoutes(mux *http.ServeMux) {
 	const base = "/api/v1/workspaces/{slug}/classification"
+	mux.HandleFunc("GET "+base+"/policies", s.workspace(false, s.classificationPolicies))
 	mux.HandleFunc("GET "+base+"/engine", s.workspace(false, s.classificationEngine))
 	mux.HandleFunc("PUT "+base+"/engine", s.workspace(false, s.saveClassificationEngine))
 	mux.HandleFunc("GET "+base+"/ai/profiles", s.workspace(false, s.classificationAIProfiles))
@@ -50,8 +51,35 @@ func (s *server) classificationEngine(w http.ResponseWriter, r *http.Request, u 
 		classificationAIFailure(w, err)
 		return
 	}
-	respond(w, 200, map[string]any{"local": map[string]any{"version": "scarlet-local-v2", "ruleKinds": []string{"keyword", "regexp", "dictionary"}, "formats": []string{"email", "phone", "national_id", "financial_account"}, "autoLegalClassification": false}, "settings": settings, "profiles": profiles, "encryptionReady": s.classificationAI != nil && s.classificationAI.ReadyEncryption()})
+	policies := collector.RecognitionPolicies()
+	formats := []string{}
+	auto, paired, distribution := 0, 0, 0
+	families := map[string]bool{}
+	for _, p := range policies {
+		families[p.Family] = true
+		if p.Target == "content" {
+			formats = append(formats, p.Category)
+		}
+		if p.Automatic {
+			auto++
+		}
+		if p.PairedField != "" {
+			paired++
+		}
+		if strings.HasPrefix(p.Key, "builtin.profile.") {
+			distribution++
+		}
+	}
+	local := map[string]any{"version": collector.RecognitionVersion, "ruleKinds": []string{"keyword", "regexp", "dictionary"}, "formats": formats, "autoLegalClassification": false, "policyCount": len(policies), "familyCount": len(families), "automaticCount": auto, "pairedCount": paired, "distributionCount": distribution}
+	respond(w, 200, map[string]any{"local": local, "settings": settings, "profiles": profiles, "encryptionReady": s.classificationAI != nil && s.classificationAI.ReadyEncryption()})
 }
+
+var policyExamples = sync.OnceValue(collector.RecognitionExamples)
+
+func (s *server) classificationPolicies(w http.ResponseWriter, r *http.Request, _ store.User, _ store.Workspace) {
+	respond(w, 200, map[string]any{"version": collector.RecognitionVersion, "items": collector.RecognitionPolicies(), "examples": policyExamples()})
+}
+
 func (s *server) saveClassificationEngine(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	var input store.ClassificationEngineSettingsInput
 	if !readJSONLimit(w, r, &input, 4<<10) {
@@ -156,15 +184,6 @@ func (s *server) classificationRuntimeProfile(w http.ResponseWriter, r *http.Req
 	}
 	return profile, classificationai.Profile{BaseURL: profile.BaseURL, Protocol: profile.Protocol, Model: profile.Model, APIKey: secret}, true
 }
-func (s *server) classificationAISlot(w http.ResponseWriter) (func(), bool) {
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		return func() { <-s.runtimeSlots }, true
-	default:
-		fail(w, 429, "模型辅助任务繁忙，请稍后重试。")
-		return nil, false
-	}
-}
 func (s *server) testClassificationAIProfile(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	if ws.Role != "owner" {
 		classificationAIFailure(w, store.ErrForbidden)
@@ -178,7 +197,7 @@ func (s *server) testClassificationAIProfile(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	release, ok := s.classificationAISlot(w)
+	release, ok := s.classificationAISlot(w, r, ws.ID, u.ID)
 	if !ok {
 		return
 	}
@@ -191,21 +210,6 @@ func (s *server) testClassificationAIProfile(w http.ResponseWriter, r *http.Requ
 	respond(w, 200, map[string]any{"models": models})
 }
 
-func classificationAIMetadata(input store.ClassificationAIMetadata) classificationai.Metadata {
-	fields := make([]classificationai.MetadataField, 0, len(input.Fields))
-	for i, f := range input.Fields {
-		field := classificationai.MetadataField{Name: "field-" + strconv.Itoa(i+1)}
-		if category := collector.MetadataSensitivity(f.Name, f.Type); category != "" {
-			field.Categories = []string{category}
-		}
-		fields = append(fields, field)
-	}
-	kind := input.Kind
-	if !slices.Contains([]string{"asset", "table", "field", "database", "file", "api"}, kind) {
-		kind = "asset"
-	}
-	return classificationai.Metadata{AssetName: "asset", Kind: kind, Fields: fields}
-}
 func (s *server) classificationAIInput(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	query, queryErr := exactQuery(r, "assetId", "revision")
 	asset, assetErr := positiveID(query.Get("assetId"))
@@ -219,12 +223,12 @@ func (s *server) classificationAIInput(w http.ResponseWriter, r *http.Request, u
 		classificationAIFailure(w, err)
 		return
 	}
-	metadata := classificationAIMetadata(input)
+	metadata := input.Projected
 	if classificationai.ValidateMetadata(metadata) != nil {
 		fail(w, 400, "所选元数据超出模型辅助的允许范围，请缩小范围。")
 		return
 	}
-	respond(w, 200, map[string]any{"assetId": input.AssetID, "revision": input.Revision, "metadata": metadata})
+	respond(w, 200, map[string]any{"assetId": input.AssetID, "revision": input.Revision, "metadata": metadata, "inputDigest": input.InputDigest})
 }
 func (s *server) classificationAISuggestions(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	asset, ok := optionalQueryID(w, r, "assetId")
@@ -248,9 +252,12 @@ func (s *server) createClassificationAISuggestion(w http.ResponseWriter, r *http
 		return
 	}
 	var payload struct {
-		AssetID   int64  `json:"assetId"`
-		Revision  *int64 `json:"revision"`
-		ProfileID int64  `json:"profileId"`
+		AssetID         int64  `json:"assetId"`
+		Revision        *int64 `json:"revision"`
+		ProfileID       int64  `json:"profileId"`
+		ProfileRevision int64  `json:"profileRevision"`
+		EngineRevision  int64  `json:"engineRevision"`
+		InputDigest     string `json:"inputDigest"`
 	}
 	if !readJSONLimit(w, r, &payload, 4<<10) {
 		return
@@ -276,6 +283,10 @@ func (s *server) createClassificationAISuggestion(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
+	if payload.ProfileRevision != 0 && payload.ProfileRevision != stored.Revision || payload.EngineRevision != 0 && payload.EngineRevision != settings.Revision {
+		classificationAIFailure(w, store.ErrConflict)
+		return
+	}
 	if !stored.Enabled || !stored.AllowMetadata {
 		fail(w, 403, "该连接未启用或尚未授权发送所选元数据。")
 		return
@@ -285,17 +296,21 @@ func (s *server) createClassificationAISuggestion(w http.ResponseWriter, r *http
 		classificationAIFailure(w, err)
 		return
 	}
-	release, ok := s.classificationAISlot(w)
+	release, ok := s.classificationAISlot(w, r, ws.ID, u.ID)
 	if !ok {
 		return
 	}
 	defer release()
-	candidate, err := s.classificationAI.Suggest(r.Context(), profile, classificationAIMetadata(input))
+	if payload.InputDigest != "" && payload.InputDigest != input.InputDigest {
+		classificationAIFailure(w, store.ErrConflict)
+		return
+	}
+	candidate, err := s.classificationAI.Suggest(r.Context(), profile, input.Projected)
 	if err != nil {
 		fail(w, 502, "模型未返回可用的分类参考结果，请核对模型、协议与访问范围。本地分类结果保持原状。")
 		return
 	}
-	result, err := s.store.SaveClassificationAISuggestion(r.Context(), ws.ID, u.ID, store.ClassificationAISuggestionInput{AssetID: input.AssetID, AssetRevision: input.Revision, ProfileID: stored.ID, ProfileRevision: stored.Revision, Model: stored.Model, Category: candidate.Category, BusinessLevel: candidate.BusinessLevel, Rationale: candidate.Rationale})
+	result, err := s.store.SaveClassificationAISuggestion(r.Context(), ws.ID, u.ID, store.ClassificationAISuggestionInput{InputDigest: input.InputDigest, EngineRevision: settings.Revision, AssetID: input.AssetID, AssetRevision: input.Revision, ProfileID: stored.ID, ProfileRevision: stored.Revision, Model: stored.Model, Category: candidate.Category, BusinessLevel: candidate.BusinessLevel, Rationale: candidate.Rationale})
 	if err != nil {
 		classificationAIFailure(w, err)
 		return

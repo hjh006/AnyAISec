@@ -234,6 +234,11 @@ func TestClassificationAIProfilesMetadataAndSuggestions(t *testing.T) {
 	change.Enabled = false
 	profile, e = repo.SaveClassificationAIProfile(ctx, ws.ID, owner.ID, profile.ID, change)
 	want(e, nil)
+	disabledSettings, err := repo.GetClassificationEngineSettings(ctx, ws.ID, operator)
+	want(err, nil)
+	if disabledSettings.Mode != "local" || disabledSettings.DefaultProfileID != nil || disabledSettings.Revision != settings.Revision+1 {
+		t.Fatal("disabling the default model did not safely revert to local mode")
+	}
 	suggestion.ProfileRevision = profile.Revision
 	suggestion.Model = profile.Model
 	_, e = repo.SaveClassificationAISuggestion(ctx, ws.ID, operator, suggestion)
@@ -252,6 +257,8 @@ func TestClassificationAIProfilesMetadataAndSuggestions(t *testing.T) {
 	want(e, nil)
 	suggestion.ProfileRevision = profile.Revision
 	suggestion.Model = profile.Model
+	settings, e = repo.SaveClassificationEngineSettings(ctx, ws.ID, owner.ID, store.ClassificationEngineSettingsInput{Mode: "hybrid", DefaultProfileID: &profile.ID, Revision: disabledSettings.Revision})
+	want(e, nil)
 	_, e = repo.UpdateAssetClassification(ctx, ws.ID, operator, asset.ID, store.AssetClassificationInput{Revision: 0, Category: "business", BusinessLevel: "internal", StatutoryCategory: "general", Basis: "Human determination"})
 	want(e, nil)
 	_, e = repo.SaveClassificationAISuggestion(ctx, ws.ID, operator, suggestion)

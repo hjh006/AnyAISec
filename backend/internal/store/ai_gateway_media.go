@@ -9,7 +9,8 @@ import (
 // It is absent from public request/authorization DTOs. Text-only inputs also pin
 // it because their provider response may contain media.
 type gatewayReservationEvidence struct {
-	TaskSources []gatewaygovernance.TaskSource `json:"taskSources,omitempty"`
+	RepairRevision int64                          `json:"repairRevision,omitempty"`
+	TaskSources    []gatewaygovernance.TaskSource `json:"taskSources,omitempty"`
 	GatewayAuthorization
 	RequiredMediaInspectionVersion string `json:"requiredMediaInspectionVersion,omitempty"`
 }

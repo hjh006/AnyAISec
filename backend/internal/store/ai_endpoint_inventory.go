@@ -27,10 +27,31 @@ type EndpointAIReceipt struct {
 }
 
 type EndpointAITool struct {
+	aiendpointdiscovery.ChinaLabel
 	ID         string            `json:"id"`
 	Name       string            `json:"name,omitempty"`
+	Category   string            `json:"category"`
 	Management string            `json:"management"`
 	Review     *EndpointAIReview `json:"review,omitempty"`
+}
+
+type EndpointAIAgent struct {
+	aiendpointdiscovery.Agent
+	aiendpointdiscovery.ChinaLabel
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+type EndpointAIModel struct {
+	aiendpointdiscovery.Model
+	aiendpointdiscovery.ChinaLabel
+	ProviderCNName string `json:"providerCnName,omitempty"`
+}
+
+type EndpointAIAssets struct {
+	Scans  []aiendpointdiscovery.AssetScan `json:"scans"`
+	Agents []EndpointAIAgent               `json:"agents"`
+	Models []EndpointAIModel               `json:"models"`
 }
 
 type EndpointAISkill struct {
@@ -58,6 +79,7 @@ type EndpointAIObservation struct {
 	SkillScans     []aiendpointdiscovery.SkillScan `json:"skillScans"`
 	Tools          []EndpointAITool                `json:"tools"`
 	Skills         []EndpointAISkill               `json:"skills"`
+	Assets         *EndpointAIAssets               `json:"assets,omitempty"`
 }
 
 type EndpointAIInventory struct {
@@ -79,6 +101,7 @@ func (s *Store) ReceiveEndpointAIDiscovery(ctx context.Context, tokenDigest stri
 	report.Tools = append([]string{}, report.Tools...)
 	report.SkillScans = append([]aiendpointdiscovery.SkillScan{}, report.SkillScans...)
 	report.Skills = append([]aiendpointdiscovery.Skill{}, report.Skills...)
+	report.Assets = report.Assets.Canonical()
 	slices.Sort(report.Tools)
 	slices.SortFunc(report.SkillScans, func(a, b aiendpointdiscovery.SkillScan) int { return cmp.Compare(a.Runtime, b.Runtime) })
 	slices.SortFunc(report.Skills, func(a, b aiendpointdiscovery.Skill) int {
@@ -132,6 +155,14 @@ func (s *Store) ReceiveEndpointAIDiscovery(ctx context.Context, tokenDigest stri
 			RETURNING received_at
 		`, ws, source.ID, report.DeviceRef, report.ObservedAt, digest, report, changes).Scan(&receipt.ReceivedAt); err != nil {
 			return err
+		}
+		for _, change := range changes {
+			if change.ChangedAt.Equal(report.ObservedAt) {
+				if _, err = defenseHits(ctx, tx, ws, "inventory", source.ID, defenseBinding{}, []defenseHit{{Operation: "agent", Signal: "skill_changed", Outcome: "observed", ObservedAt: report.ObservedAt}}); err != nil {
+					return err
+				}
+				break
+			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE plume.operations_sources SET last_seen=$2 WHERE id=$1`, source.ID, receipt.ReceivedAt)
 		return err
@@ -187,6 +218,7 @@ func (s *Store) EndpointAIInventory(ctx context.Context, ws, actor int64) (Endpo
 			}
 			item.SourceName = operationsSourceLabel(item.SourceID)
 			if item.ResultProtocol == 0 {
+				report.Assets = nil
 				// A legacy name can already look like a private alias. Retain
 				// coverage counts without exposing names or unkeyed digests.
 				for i := range report.Skills {
@@ -204,6 +236,21 @@ func (s *Store) EndpointAIInventory(ctx context.Context, ws, actor int64) (Endpo
 			}
 			item.OS, item.ProcessScan = report.OS, report.ProcessScan
 			item.SkillScans = report.SkillScans
+			if assets := report.Assets; assets != nil {
+				item.Assets = &EndpointAIAssets{Scans: assets.Scans, Models: make([]EndpointAIModel, 0, len(assets.Models)), Agents: []EndpointAIAgent{}}
+				for _, m := range assets.Models {
+					item.Assets.Models = append(item.Assets.Models, EndpointAIModel{
+						Model: m, ChinaLabel: aiendpointdiscovery.ChinaModel(m.Family),
+						ProviderCNName: aiendpointdiscovery.ChinaProvider(m.Provider),
+					})
+				}
+				for _, a := range assets.Agents {
+					item.Assets.Agents = append(item.Assets.Agents, EndpointAIAgent{
+						Agent: a, Name: aiendpointdiscovery.ToolName(a.ID), Category: aiendpointdiscovery.ToolCategory(a.ID),
+						ChinaLabel: aiendpointdiscovery.ChinaTool(a.ID),
+					})
+				}
+			}
 			item.Skills = make([]EndpointAISkill, 0, len(report.Skills))
 			for _, skill := range report.Skills {
 				itemSkill := EndpointAISkill{Skill: skill}
@@ -221,7 +268,10 @@ func (s *Store) EndpointAIInventory(ctx context.Context, ws, actor int64) (Endpo
 				} else if out.PublishedCatalog {
 					management = "unmanaged"
 				}
-				item.Tools = append(item.Tools, EndpointAITool{ID: id, Name: aiendpointdiscovery.ToolName(id), Management: management})
+				item.Tools = append(item.Tools, EndpointAITool{
+					ID: id, Name: aiendpointdiscovery.ToolName(id), Category: aiendpointdiscovery.ToolCategory(id),
+					Management: management, ChinaLabel: aiendpointdiscovery.ChinaTool(id),
+				})
 			}
 			out.Items = append(out.Items, item)
 		}

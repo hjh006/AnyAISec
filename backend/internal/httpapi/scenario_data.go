@@ -96,13 +96,11 @@ func (s *server) applicationResults(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	select {
-	case s.runtimeSlots <- struct{}{}:
-		defer func() { <-s.runtimeSlots }()
-	default:
-		fail(w, 429, "应用采集繁忙，请稍后重试。")
+	releasePermit := s.take(w, batchLane)
+	if releasePermit == nil {
 		return
 	}
+	defer releasePermit()
 	var input store.ApplicationSubmission
 	if !readCustomerJSON(w, r, &input, maxRequestBytes) {
 		return

@@ -112,12 +112,25 @@ func persistAutomaticClassifications(ctx context.Context, tx pgx.Tx, job Automat
 
 func classificationCategoryRank(category string) int {
 	switch category {
-	case "personal":
+	case "business":
 		return 1
-	case "sensitive_personal":
+	case "personal":
 		return 2
+	case "sensitive_personal":
+		return 3
 	}
 	return 0
+}
+
+// A column of customer identifiers and a separate private key imply both
+// personal data and a confidential handling requirement. Rank independently.
+func strongerClassification(category, level *string, nextCategory, nextLevel string) {
+	if classificationCategoryRank(nextCategory) > classificationCategoryRank(*category) {
+		*category = nextCategory
+	}
+	if classificationBusinessRank(nextLevel) > classificationBusinessRank(*level) {
+		*level = nextLevel
+	}
 }
 
 func classificationBusinessRank(level string) int {
@@ -138,12 +151,7 @@ func applyAutomaticClassification(ctx context.Context, tx pgx.Tx, job Automation
 		return nil
 	}
 	category, businessLevel := previous.Category, previous.BusinessLevel
-	if classificationCategoryRank(evaluation.Category) > classificationCategoryRank(category) {
-		category = evaluation.Category
-	}
-	if classificationBusinessRank(evaluation.BusinessLevel) > classificationBusinessRank(businessLevel) {
-		businessLevel = evaluation.BusinessLevel
-	}
+	strongerClassification(&category, &businessLevel, evaluation.Category, evaluation.BusinessLevel)
 	reference := &classificationstandards.Reference{
 		ID: evaluation.Standard.ID, Code: evaluation.Standard.Code, Title: evaluation.Standard.Title,
 		Industry: evaluation.Standard.Industry, Kind: evaluation.Standard.Kind, URL: evaluation.Standard.URL,
