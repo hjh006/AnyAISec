@@ -15,7 +15,7 @@ for arch in arm64 x86_64; do
     goarch=$arch
     if [ "$arch" = x86_64 ]; then goarch=amd64; fi
     xcrun swiftc -O -target "$arch-apple-macos14.0" -sdk "$sdk" -o "$work/app-$arch" \
-      "$repository/endpoint/macos-discovery/main.swift"
+      "$repository/endpoint/macos-discovery/Discovery.swift" "$repository/endpoint/macos-discovery/main.swift"
     (cd "$repository/backend" && CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" \
       go build -trimpath -o "$work/collector-$arch" ./cmd/endpoint-agent)
 done

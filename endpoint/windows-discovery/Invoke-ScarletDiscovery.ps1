@@ -28,6 +28,7 @@ try {
       $start = [Diagnostics.ProcessStartInfo]::new()
       $start.FileName = $agent
       $start.Arguments = '-ai-discovery -ai-discovery-summary -url "' + $profile.origin + '"'
+      $start.Arguments += Get-ScarletDiscoveryScopeArguments (Get-ScarletDiscoveryScope $root $profile.sourceId)
       $start.WorkingDirectory = $root
       $start.UseShellExecute = $false
       $start.CreateNoWindow = $true

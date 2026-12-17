@@ -1,16 +1,21 @@
 #requires -Version 5.1
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Enroll')]
 param(
-  [Parameter(Mandatory=$true)][string]$ExpectedOrigin,
-  [string]$ProfilePath,
-  [switch]$Schedule,
-  [switch]$ReplaceProfile,
-  [switch]$ConsumeProfile
+  [Parameter(Mandatory=$true,ParameterSetName='Enroll')][string]$ExpectedOrigin,
+  [Parameter(ParameterSetName='Enroll')][string]$ProfilePath,
+  [Parameter(ParameterSetName='Enroll')][switch]$Schedule,
+  [Parameter(ParameterSetName='Enroll')][switch]$ReplaceProfile,
+  [Parameter(ParameterSetName='Enroll')][switch]$ConsumeProfile,
+  [Parameter(ParameterSetName='Enroll')][switch]$DiscoverAssets,
+  [Parameter(ParameterSetName='Enroll')][switch]$DiscoverModelSettings,
+  [Parameter(Mandatory=$true,ParameterSetName='Stop')][switch]$StopSchedule,
+  [Parameter(Mandatory=$true,ParameterSetName='Remove')][switch]$Uninstall
 )
 
 . (Join-Path $PSScriptRoot 'ScarletDiscovery.Common.ps1')
 Assert-ScarletDiscoverySession
-$origin = Get-ScarletDiscoveryOrigin $ExpectedOrigin
+if ($DiscoverModelSettings -and -not $DiscoverAssets) { throw 'Model settings require explicit asset authorization.' }
+if (-not ($StopSchedule -or $Uninstall)) { $origin = Get-ScarletDiscoveryOrigin $ExpectedOrigin }
 if ($ConsumeProfile -and -not $ProfilePath) { throw 'Specify the enrollment file to consume.' }
 $root = Initialize-ScarletDiscoveryRoot
 $lockPath = Join-Path $root 'collection.lock'
@@ -29,7 +34,41 @@ $enrollment = $null
 $registered = $false
 $profileChanged = $false
 $taskName = Get-ScarletDiscoveryTaskName
+$powershell = Join-Path $PSHOME 'powershell.exe'
+$console = Join-Path $root 'Show-ScarletDiscovery.ps1'
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Scarlet Plume AI Discovery.lnk'
+$linkArguments = '-NoProfile -STA -WindowStyle Hidden -File "' + $console + '"'
+$collection = Join-Path $root 'Invoke-ScarletDiscovery.ps1'
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $collection + '"'
+$task = $null
 try {
+  if ($Schedule -or $StopSchedule -or $Uninstall) {
+    try { $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop }
+    catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } }
+    if ($task -and (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $powershell -or
+        $task.Actions[0].Arguments -ne $arguments -or $task.Actions[0].WorkingDirectory -ne $root)) {
+      throw 'An unrelated scheduled task uses the discovery name.'
+    }
+  }
+  if ($StopSchedule -or $Uninstall) {
+    if ($task) { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false }
+    if ($Uninstall) {
+      if ([IO.File]::Exists($link)) {
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($link)
+        if ($shortcut.TargetPath -eq $powershell -and $shortcut.Arguments -eq $linkArguments) { [IO.File]::Delete($link) }
+      }
+      foreach ($name in @('scope.txt','profile.dpapi','status.json','Invoke-ScarletDiscovery.ps1','Show-ScarletDiscovery.ps1',
+          'ScarletDiscovery.Common.ps1','scarlet-endpoint-agent-windows-amd64.exe','scarlet-endpoint-agent-windows-arm64.exe')) {
+        $path = Join-Path $root $name
+        if ([IO.File]::Exists($path)) {
+          Assert-ScarletDiscoveryPrivate $path
+          [IO.File]::Delete($path)
+        }
+      }
+    }
+    return
+  }
   $installed = Join-Path $root 'profile.dpapi'
   if ([IO.File]::Exists($installed)) { $profile = Get-ScarletDiscoveryProfile $root }
   if ($ProfilePath) {
@@ -65,12 +104,23 @@ try {
     $zoneData = if ($zone) { Get-Content -LiteralPath $source -Stream Zone.Identifier -Raw }
     Write-ScarletDiscoveryBytes $target $contents $zoneData
   }
-  if ($profileChanged) {
-    Save-ScarletDiscoveryProfile $root $profile
+  $scope = if ($DiscoverModelSettings) { 'model-settings' } elseif ($DiscoverAssets) { 'assets' } else { 'basic' }
+  $scopePath = Join-Path $root 'scope.txt'
+  $scopeChanged = $scope -cne (Get-ScarletDiscoveryScope $root $profile.sourceId)
+  if ($profileChanged -or $scopeChanged) {
+    # Revoke before replacing a profile, even if the next write is interrupted.
+    if ([IO.File]::Exists($scopePath)) {
+      Assert-ScarletDiscoveryPrivate $scopePath
+      [IO.File]::Delete($scopePath)
+    }
     $lastStatus = Join-Path $root 'status.json'
     if ([IO.File]::Exists($lastStatus)) {
       Assert-ScarletDiscoveryPrivate $lastStatus
       [IO.File]::Delete($lastStatus)
+    }
+    if ($profileChanged) { Save-ScarletDiscoveryProfile $root $profile }
+    if ($scope -cne 'basic') {
+      Write-ScarletDiscoveryBytes $scopePath ([Text.Encoding]::ASCII.GetBytes("$($profile.sourceId)/$scope"))
     }
   }
   if ($ConsumeProfile) {
@@ -87,57 +137,25 @@ try {
       [Array]::Clear($staged, 0, $staged.Length)
     }
   }
-  $powershell = Join-Path $PSHOME 'powershell.exe'
-  $console = Join-Path $root 'Show-ScarletDiscovery.ps1'
-  $programs = [Environment]::GetFolderPath('Programs')
-  $link = Join-Path $programs 'Scarlet Plume AI Discovery.lnk'
   $shell = New-Object -ComObject WScript.Shell
   $shortcut = $shell.CreateShortcut($link)
   $shortcut.TargetPath = $powershell
-  $shortcut.Arguments = '-NoProfile -STA -WindowStyle Hidden -File "' + $console + '"'
+  $shortcut.Arguments = $linkArguments
   $shortcut.WorkingDirectory = $root
   $shortcut.Description = 'Scarlet Plume endpoint AI discovery'
   $shortcut.Save()
 
-  if ($Schedule) {
-    $collection = Join-Path $root 'Invoke-ScarletDiscovery.ps1'
-    $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $collection + '"'
-    $sid = Get-ScarletDiscoverySid
-    $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
-    if ($task) {
-      if (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $powershell -or
-          $task.Actions[0].Arguments -ne $arguments) { throw 'An unrelated scheduled task uses the discovery name.' }
-    } else {
-      $commandXml = [Security.SecurityElement]::Escape($powershell)
-      $argumentsXml = [Security.SecurityElement]::Escape($arguments)
-      $rootXml = [Security.SecurityElement]::Escape($root)
-      $taskXml = @"
-<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Scarlet Plume per-user AI and Skills discovery</Description></RegistrationInfo>
-  <Triggers><LogonTrigger>
-    <Repetition><Interval>PT30M</Interval></Repetition>
-    <UserId>$sid</UserId>
-  </LogonTrigger></Triggers>
-  <Principals><Principal id="CurrentUser">
-    <UserId>$sid</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
-  </Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
-  </Settings>
-  <Actions Context="CurrentUser"><Exec>
-    <Command>$commandXml</Command><Arguments>$argumentsXml</Arguments><WorkingDirectory>$rootXml</WorkingDirectory>
-  </Exec></Actions>
-</Task>
-"@
-      Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Xml $taskXml | Out-Null
-      $registered = $true
-    }
+  if ($Schedule -and -not $task) {
+    $taskXml = New-ScarletDiscoveryTaskXml $powershell $arguments $root (Get-ScarletDiscoverySid)
+    Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Xml $taskXml | Out-Null
+    $registered = $true
   }
-  [pscustomobject]@{ InstallDirectory = $root; TaskName = $taskName; TaskRegistered = $registered; ProfileChanged = $profileChanged }
 } finally {
   if ($null -ne $enrollment) { [Array]::Clear($enrollment, 0, $enrollment.Length) }
   $lock.Dispose()
 }
+if ($Schedule -and ($registered -or $profileChanged -or $scopeChanged) -and (-not $task -or $task.State -ne 'Disabled')) {
+  # Registering the logon trigger cannot cover a session that has already started.
+  Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+}
+[pscustomobject]@{ InstallDirectory = $root; TaskName = $taskName; TaskRegistered = $registered; ProfileChanged = $profileChanged; Scope = $scope }

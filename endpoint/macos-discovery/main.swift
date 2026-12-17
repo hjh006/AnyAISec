@@ -8,6 +8,7 @@ private let state = home.appendingPathComponent("Library/Application Support/Sca
 private let profileFile = state.appendingPathComponent("device.json")
 private let localProfile = home.appendingPathComponent("Library/Application Support/Scarlet Plume/endpoint-8890/local-device.json")
 private let statusFile = state.appendingPathComponent("last-collection.json")
+private let scopeFile = state.appendingPathComponent("discovery-scope.json")
 private let launchDirectory = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
 private let label = "com.scarletplume.endpoint-discovery"
 private let priorLabel = "com.scarletplume.endpoint-ai-discovery-8890"
@@ -49,40 +50,45 @@ enum CollectorError: LocalizedError {
     }
 }
 
-struct CollectionStatus: Codable {
-    let attempt: Date
-    let success: Date?
+// Enrollment files provide the credentials, never their own additional permissions.
+private struct ScopeGrant: Codable {
     let sourceId: Int
-    let failed: Bool
-    let summary: DiscoverySummary?
+    let workspace: String
+    let origin: String
+    let scope: DiscoveryScope
 }
 
-struct DiscoverySummary: Codable {
-    struct Skill: Codable {
-        let name: String
-        let runtime: String
-    }
+func approvedScope(for profile: DeviceProfile) -> DiscoveryScope {
+    guard let info = try? files.attributesOfItem(atPath: scopeFile.path),
+          info[.type] as? FileAttributeType == .typeRegular,
+          (info[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+          (info[.posixPermissions] as? NSNumber)?.intValue == 0o600,
+          let size = info[.size] as? NSNumber, size.intValue <= 16_384,
+          let data = try? Data(contentsOf: scopeFile),
+          let grant = try? JSONDecoder().decode(ScopeGrant.self, from: data),
+          grant.sourceId == profile.sourceId, grant.origin == profile.origin,
+          grant.workspace == profile.workspace else { return .basic }
+    return grant.scope
+}
 
-    struct Scan: Codable {
-        let runtime: String
-        let status: String
+func setScope(_ scope: DiscoveryScope, for profile: DeviceProfile) throws {
+    let changed = approvedScope(for: profile) != scope
+    let grant = ScopeGrant(sourceId: profile.sourceId, workspace: profile.workspace, origin: profile.origin, scope: scope)
+    try JSONEncoder().encode(grant).write(to: scopeFile, options: .atomic)
+    guard chmod(scopeFile.path, 0o600) == 0, approvedScope(for: profile) == scope else {
+        throw CollectorError.message("无法保存本机采集范围。")
     }
-
-    let version: Int?
-    let tools: [String]
-    let skills: [Skill]
-    let processScan: String
-    let skillScans: [Scan]
-
-    var resultOnly: DiscoverySummary? {
-        let coverage = ["complete", "partial", "unavailable"]
-        guard version == 1, tools.count <= toolLabels.count, skills.count <= 256, skillScans.count <= runtimeLabels.count,
-              coverage.contains(processScan), tools.allSatisfy({ toolLabels[$0] != nil }),
-              skillScans.allSatisfy({ runtimeLabels[$0.runtime] != nil && coverage.contains($0.status) }),
-              skills.allSatisfy({ runtimeLabels[$0.runtime] != nil && $0.name.utf8.count == 38 &&
-                  $0.name.range(of: "^skill-[0-9a-f]{32}$", options: .regularExpression) != nil }) else { return nil }
-        return self
+    if changed && files.fileExists(atPath: statusFile.path) {
+        try removePrivateFile(statusFile)
     }
+}
+
+private func removePrivateFile(_ file: URL) throws {
+    let attributes = try files.attributesOfItem(atPath: file.path)
+    guard attributes[.type] as? FileAttributeType == .typeRegular,
+          (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
+    else { throw CollectorError.message("本机登记文件权限不符，已停止清理。") }
+    try files.removeItem(at: file)
 }
 
 func activeProfile() -> URL? {
@@ -145,19 +151,15 @@ func enrollProfile(from url: URL) throws -> URL {
 func lastStatus() -> CollectionStatus? {
     guard let attributes = try? files.attributesOfItem(atPath: statusFile.path),
           attributes[.type] as? FileAttributeType == .typeRegular,
-          let size = attributes[.size] as? NSNumber, size.intValue <= 65_536,
+          let size = attributes[.size] as? NSNumber, size.intValue <= 131_072,
           let data = try? Data(contentsOf: statusFile) else { return nil }
     guard let stored = try? JSONDecoder().decode(CollectionStatus.self, from: data) else { return nil }
     return CollectionStatus(attempt: stored.attempt, success: stored.success, sourceId: stored.sourceId,
-                            failed: stored.failed, summary: stored.summary?.resultOnly)
+                            failed: stored.failed, summary: stored.summary?.resultOnly,
+                            failureCode: stored.failed ? stored.failureCode : nil)
 }
 
-func runCollector(_ url: URL) throws {
-    let (profile, _) = try readProfile(url)
-    guard let binary = Bundle.main.resourceURL?.appendingPathComponent("scarlet-endpoint-agent"),
-          files.isExecutableFile(atPath: binary.path) else {
-        throw CollectorError.message("安装包内的采集程序不可用。")
-    }
+func withCollectionLock<T>(_ body: () throws -> T) throws -> T {
     try ensureDirectory(state)
     let lock = open(state.appendingPathComponent("collection.lock").path, O_WRONLY | O_CREAT | O_NOFOLLOW, 0o600)
     guard lock >= 0 else { throw CollectorError.message("无法准备本机采集。") }
@@ -165,28 +167,49 @@ func runCollector(_ url: URL) throws {
     guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
         throw CollectorError.message("已有一轮采集正在运行。")
     }
+    return try body()
+}
+
+func runCollector(_ url: URL) throws {
+    try withCollectionLock {
+        guard getuid() != 0, url == activeProfile() else { throw CollectorError.message("请使用已登记的当前用户设备配置。") }
+        let (profile, _) = try readProfile(url)
+        try collect(profile, scope: approvedScope(for: profile))
+    }
+}
+
+private func collect(_ profile: DeviceProfile, scope: DiscoveryScope) throws {
+    guard let binary = Bundle.main.resourceURL?.appendingPathComponent("scarlet-endpoint-agent"),
+          files.isExecutableFile(atPath: binary.path) else {
+        throw CollectorError.message("安装包内的采集程序不可用。")
+    }
     let task = Process()
     task.executableURL = binary
-    task.arguments = ["-url", profile.origin, "-ai-discovery", "-ai-discovery-summary", "-ai-discovery-home", home.path]
+    task.arguments = ["-url", profile.origin, "-ai-discovery", "-ai-discovery-summary",
+                      "-ai-discovery-error-code", "-ai-discovery-home", home.path]
+        + scope.arguments
         + (profile.origin.hasPrefix("http://") ? ["-local"] : [])
     task.environment = ["HOME": home.path].merging(profile.environment) { _, value in value }
     let output = Pipe()
     task.standardOutput = output
-    task.standardError = FileHandle.nullDevice
+    let errors = Pipe()
+    task.standardError = errors
     try task.run()
+    let diagnostic = DiscoveryDiagnostic(errors.fileHandleForReading)
     let data = output.fileHandleForReading.readDataToEndOfFile()
     task.waitUntilExit()
     let failed = task.terminationStatus != 0
     let previous = lastStatus().flatMap { $0.sourceId == profile.sourceId ? $0 : nil }
     let now = Date()
-    let summary = failed ? previous?.summary : (try? JSONDecoder().decode(DiscoverySummary.self, from: data))?.resultOnly
+    let summary = failed ? previous?.summary : (data.count <= 131_072 ? (try? JSONDecoder().decode(DiscoverySummary.self, from: data))?.resultOnly : nil)
     let result = CollectionStatus(attempt: now, success: failed ? previous?.success : now,
-                                  sourceId: profile.sourceId, failed: failed, summary: summary)
+                                  sourceId: profile.sourceId, failed: failed, summary: summary,
+                                  failureCode: failed ? diagnostic.result() : nil)
     try JSONEncoder().encode(result).write(to: statusFile, options: .atomic)
     guard chmod(statusFile.path, 0o600) == 0 else {
         throw CollectorError.message("本机报送记录权限设置失败。")
     }
-    if failed { throw CollectorError.message("上报失败，请核对平台连接与设备配置。") }
+    if let advice = result.failureAdvice { throw CollectorError.message(advice) }
 }
 
 func launchctl(_ arguments: [String]) -> (Int32, String) {
@@ -212,9 +235,9 @@ func hasActiveSchedule(for url: URL) -> Bool {
 }
 
 func enableSchedule(for url: URL) throws {
-    if hasActiveSchedule(for: url) { return }
-    if url == localProfile && files.fileExists(atPath: launchDirectory.appendingPathComponent(priorLabel + ".plist").path) {
-        throw CollectorError.message("本机原有登录任务未加载，请恢复原任务。")
+    if url == localProfile && (files.fileExists(atPath: launchDirectory.appendingPathComponent(priorLabel + ".plist").path)
+        || launchctl(["print", guiDomain + "/" + priorLabel]).0 == 0) {
+        throw CollectorError.message("请先由 IT 停用旧版登录任务。")
     }
     guard let executable = Bundle.main.executableURL else { throw CollectorError.message("应用位置不可用。") }
     let program = [executable.path, "--collect", url.path]
@@ -231,6 +254,7 @@ func enableSchedule(for url: URL) throws {
         guard let prior = try? Data(contentsOf: jobFile), prior == data else {
             throw CollectorError.message("已有另一个安装位置的登录任务，请核对后再启用。")
         }
+        if hasActiveSchedule(for: url) { return }
     } else {
         try data.write(to: jobFile, options: .withoutOverwriting)
     }
@@ -240,15 +264,26 @@ func enableSchedule(for url: URL) throws {
     }
 }
 
-private let toolLabels = [
-    "codex": "Codex", "claude": "Claude", "cursor": "Cursor", "windsurf": "Windsurf",
-    "opencode": "OpenCode", "gemini": "Gemini CLI", "openclaw": "OpenClaw",
-]
-
-private let runtimeLabels = [
-    "agents": "通用 Agent", "claude": "Claude", "codex": "Codex",
-    "cursor": "Cursor", "gemini": "Gemini", "opencode": "OpenCode",
-]
+func disableSchedule() throws {
+    let target = guiDomain + "/" + label
+    let active = launchctl(["print", target]).0 == 0
+    if !active && !files.fileExists(atPath: jobFile.path) { return }
+    guard let executable = Bundle.main.executableURL,
+          let info = try? files.attributesOfItem(atPath: jobFile.path),
+          info[.type] as? FileAttributeType == .typeRegular,
+          (info[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+          let size = info[.size] as? NSNumber, size.intValue <= 16_384,
+          let data = try? Data(contentsOf: jobFile),
+          let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          job["Label"] as? String == label,
+          let arguments = job["ProgramArguments"] as? [String],
+          [profileFile, localProfile].contains(where: { arguments == [executable.path, "--collect", $0.path] })
+    else { throw CollectorError.message("无法确认登录任务属于此安装。") }
+    if active && launchctl(["bootout", target]).0 != 0 {
+        throw CollectorError.message("无法停用当前用户的登录任务。")
+    }
+    try files.removeItem(at: jobFile)
+}
 
 private struct ConsolePalette {
     let dark: Bool
@@ -771,7 +806,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
     private let toolsMetric = BentoMetricCard(title: "运行中 AI 工具", symbol: "cpu", accentKind: "accent")
     private let skillsMetric = BentoMetricCard(title: "已发现 Skills", symbol: "square.stack.3d.up.fill", accentKind: "violet")
     private let scheduleMetric = BentoMetricCard(title: "定时巡检", symbol: "clock.arrow.circlepath", accentKind: "teal")
-    private let categories = NSSegmentedControl(labels: ["AI 工具", "Skills"], trackingMode: .selectOne, target: nil, action: nil)
+    private let categories = NSSegmentedControl(labels: ["AI 工具", "Skills", "应用与模型"], trackingMode: .selectOne, target: nil, action: nil)
     private let details = NSTextView.scrollableTextView()
     private let spinner = NSProgressIndicator()
     private var mutedLabels: [NSTextField] = []
@@ -790,7 +825,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         let heroCopy = makeStack(spacing: 6, horizontal: 0, vertical: 0)
         heroCopy.addArrangedSubview(statusPill)
         let title = makeLabel("这台电脑的 AI 采集", size: 23, weight: .bold)
-        let purpose = makeLabel("公司安全团队通过此应用盘点正在运行的已知 AI 工具和已安装的 Skills。", size: 12.5)
+        let purpose = makeLabel("公司安全团队通过此应用盘点本机 AI 工具、Skills 和经授权的模型线索。", size: 12.5)
         for label in [title, purpose] {
             heroCopy.addArrangedSubview(label)
             label.widthAnchor.constraint(equalTo: heroCopy.widthAnchor).isActive = true
@@ -878,9 +913,9 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         privacyHeader.spacing = 7
         add(privacyHeader, to: privacy)
         for text in [
-            "报送工具名称、Skills 名称和所属工具，以及检查时间、系统类型、扫描状态和用来关联本机的代号。",
-            "此应用不会读取聊天、提示词、文件正文或浏览记录，也不会上报账号名、文件路径或进程参数。",
-            "对采集范围或结果有疑问，请联系公司 IT。",
+            "报送工具名称、Skill 代号、所属工具、时间、系统、检查覆盖和本机代号。",
+            "扩展盘点包含应用、扩展和模型特征，另行授权后才检查默认模型及服务商。",
+            "不报送对话、提示词、密钥、文件路径或进程参数。如有疑问，请联系公司 IT。",
         ] {
             let label = makeLabel(text, size: 12)
             mutedLabels.append(label)
@@ -906,6 +941,8 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         actions.spacing = 10
         collectButton.setContentHuggingPriority(.required, for: .horizontal)
         collectButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        feedback.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        feedback.setContentHuggingPriority(.defaultLow, for: .horizontal)
         mutedLabels.append(feedback)
         add(actions, to: content)
 
@@ -968,6 +1005,20 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
                 let emptyText = complete ? "未识别到正在运行的受支持 AI 工具。" : "没有可显示的工具名称。"
                 sections = [(heading: "运行中的 AI 工具 · \(summary.tools.count) 项", body: tools.isEmpty ? emptyText : tools)]
                 if !complete { sections.append((heading: "检查范围", body: "运行中工具的检查范围不完整。")) }
+            } else if categories.selectedSegment == 2 {
+                if let assets = summary.assets {
+                    sections = [("应用和扩展 \(assets.agents.count) 项 · 模型线索 \(assets.models.count) 项",
+                                 "目录与配置只能说明存在相关线索，无法确认实际使用。")]
+                    for scan in assets.scans {
+                        let title = (sourceLabels[scan.source] ?? "") + " · " + (coverageLabels[scan.status] ?? "")
+                        let agents = assets.agents.filter { $0.source == scan.source }.map { "• " + (toolLabels[$0.id] ?? "") }
+                        let models = assets.models.filter { $0.source == scan.source }.map { "• " + $0.displayText }
+                        let lines = agents + models
+                        sections.append((title, lines.isEmpty ? (scan.status == "complete" ? "未发现匹配项。" : "暂无可显示的结果。") : lines.joined(separator: "\n")))
+                    }
+                } else {
+                    sections = [("", "最近一次成功报送未包含扩展盘点。")]
+                }
             } else {
                 let byRuntime = Dictionary(grouping: summary.skills, by: \.runtime)
                 let incomplete = summary.skillScans.filter { $0.status != "complete" }
@@ -1039,9 +1090,10 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         statusPill.update(text: stateText, tone: tone)
         radarBadge.update(tone: tone)
 
-        scheduleLabel.stringValue = if active { "定时检查已启用 · 登录时及每 30 分钟" }
+        let schedule = if active { "定时检查已启用 · 登录时及每 30 分钟" }
             else if profile == nil { "如需启用，请联系公司 IT。" }
             else { "定时检查尚未启用" }
+        scheduleLabel.stringValue = schedule + (profile.map { " · " + approvedScope(for: $0).label } ?? "")
 
         var times: [String] = []
         if let last = status?.success { times.append("上次成功  " + time(last)) }
@@ -1071,6 +1123,7 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
         }
 
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        if !busy { feedback.stringValue = status?.failureAdvice ?? "" }
         collectButton.isEnabled = !busy && profile != nil
         displaySummary(status, palette: palette)
     }
@@ -1080,40 +1133,84 @@ final class CollectorWindow: NSObject, NSApplicationDelegate {
     @objc private func collectPressed() {
         guard !busy, let url = activeProfile() else { return }
         busy = true
-        feedback.stringValue = "正在扫描受支持的 AI 工具与 Skills…"
+        feedback.stringValue = "正在按本机授权范围检查…"
         refresh()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let message: String
             do { try runCollector(url); message = "报送已完成。" }
-            catch { message = "本次检查未能完成。可稍后重试，或联系公司 IT。" }
+            catch let CollectorError.message(advice) { message = advice }
+            catch { message = DiscoveryFailure.setup.advice }
             DispatchQueue.main.async {
                 self?.busy = false
-                self?.feedback.stringValue = message
                 self?.refresh()
+                self?.feedback.stringValue = message
             }
         }
     }
 }
 
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--collect" {
-    do { try runCollector(URL(fileURLWithPath: CommandLine.arguments[2])); exit(0) }
-    catch { exit(1) }
-}
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--enroll" {
-    do {
-        guard getuid() != 0 else { throw CollectorError.message("请在设备用户的登录会话内登记。") }
-        try enableSchedule(for: enrollProfile(from: URL(fileURLWithPath: CommandLine.arguments[2])))
-        print("设备登记已完成。")
-        exit(0)
-    } catch {
-        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-        exit(1)
+func manageDiscovery(_ arguments: [String]) throws {
+    guard getuid() != 0 else { throw CollectorError.message("请在设备用户的登录会话内操作。") }
+    switch arguments {
+    case ["--status"]:
+        guard let url = activeProfile(), let profile = try? readProfile(url).0 else { exit(2) }
+        let status = lastStatus().flatMap { $0.sourceId == profile.sourceId ? $0 : nil }
+        let result = status.map { $0.failed ? "failed" : "accepted" } ?? "pending"
+        let last = status?.success.map { ISO8601DateFormatter().string(from: $0) } ?? "none"
+        let failure = status?.failed == true ? (status?.failureCode ?? .unknown).rawValue : "none"
+        print("source=\(profile.sourceId) schedule=\(hasActiveSchedule(for: url) ? "active" : "inactive") scope=\(approvedScope(for: profile).rawValue) result=\(result) lastSuccess=\(last) failure=\(failure)")
+    case ["--disable-schedule"], ["--remove-enrollment"]:
+        try withCollectionLock {
+            if launchctl(["print", guiDomain + "/" + priorLabel]).0 == 0 ||
+                files.fileExists(atPath: launchDirectory.appendingPathComponent(priorLabel + ".plist").path) {
+                throw CollectorError.message("请先由 IT 停用旧版登录任务。")
+            }
+            try disableSchedule()
+            if arguments == ["--remove-enrollment"] {
+                guard activeProfile() != localProfile else { throw CollectorError.message("旧版本机登记请由 IT 单独移除。") }
+                for file in [scopeFile, profileFile, statusFile] where files.fileExists(atPath: file.path) {
+                    try removePrivateFile(file)
+                }
+            }
+        }
+        print(arguments == ["--remove-enrollment"] ? "本机登记和报送记录已移除。" : "自动检查已停用，仍可手动报送。")
+    case ["--enable-schedule"]:
+        guard let url = activeProfile() else { throw CollectorError.message("本机尚未登记。") }
+        _ = try readProfile(url)
+        try enableSchedule(for: url)
+        print("自动检查已启用。")
+    default:
+        if arguments.first == "--collect", arguments.count == 2 {
+            try runCollector(URL(fileURLWithPath: arguments[1]))
+            return
+        }
+        let enrolling = arguments.first == "--enroll" && arguments.count >= 2
+        guard enrolling || arguments.first == "--set-scope",
+              let scope = DiscoveryScope(flags: Array(arguments.dropFirst(enrolling ? 2 : 1))) else {
+            throw CollectorError.message("请使用 --enroll <登记文件> 或 --set-scope，可依次添加 --assets 和 --model-settings。")
+        }
+        let url = try withCollectionLock {
+            let url = try enrolling ? enrollProfile(from: URL(fileURLWithPath: arguments[1])) : activeProfile()
+            guard let url else { throw CollectorError.message("本机尚未登记。") }
+            let profile = try readProfile(url).0
+            try setScope(scope, for: profile)
+            return url
+        }
+        if enrolling { try enableSchedule(for: url) }
+        print("本机采集范围已保存 · " + scope.label)
     }
 }
-if CommandLine.arguments.dropFirst() == ["--status"] {
-    guard let url = activeProfile(), let profile = try? readProfile(url).0 else { exit(2) }
-    print("source=\(profile.sourceId) schedule=\(hasActiveSchedule(for: url) ? "active" : "inactive")")
-    exit(0)
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first?.hasPrefix("--") == true {
+    do { try manageDiscovery(arguments); exit(0) }
+    catch {
+        if arguments.first != "--collect" {
+            let message = (error as? CollectorError)?.errorDescription ?? "未能完成设备管理操作，请联系公司 IT。"
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+        }
+        exit(1)
+    }
 }
 
 let app = NSApplication.shared

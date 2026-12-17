@@ -177,7 +177,7 @@ $statusBadge.Font = [Drawing.Font]::new($form.Font.FontFamily, 8.8, [Drawing.Fon
 
 $title = New-DiscoveryLabel $hero '我的设备采集' 20 46 480 34
 $title.Font = [Drawing.Font]::new($form.Font.FontFamily, 17, [Drawing.FontStyle]::Bold)
-$purpose = New-DiscoveryLabel $hero '检查本机受支持的 AI 工具和 Skills，帮助单位了解工作设备上的 AI 使用。' 20 84 496 36
+$purpose = New-DiscoveryLabel $hero '按授权检查本机 AI 工具、Skills 和模型线索，帮助单位盘点设备。' 20 84 496 36
 $schedule = New-DiscoveryLabel $hero '' 20 122 510 20
 $attempt = New-DiscoveryLabel $hero '' 20 142 510 20
 
@@ -214,16 +214,16 @@ $schedCardSub.Font = [Drawing.Font]::new($form.Font.FontFamily, 8.2)
 $report = New-DiscoveryCard 20 294 656 254
 $report.Anchor = 'Top,Bottom,Left,Right'
 $report.TabIndex = 0
-$section = New-DiscoveryLabel $report '最近一次成功报送明细' 18 14 320 24
+$section = New-DiscoveryLabel $report '最近一次成功报送明细' 18 14 292 24
 $section.Font = [Drawing.Font]::new($form.Font.FontFamily, 11.5, [Drawing.FontStyle]::Bold)
-$lastSuccess = New-DiscoveryLabel $report '' 18 40 360 20
+$lastSuccess = New-DiscoveryLabel $report '' 18 40 292 20
 
 function New-DiscoveryReportChoice([string]$Text, [int]$X, [int]$TabIndex) {
   $choice = [Windows.Forms.RadioButton]::new()
   $choice.Text = $Text
   $choice.Appearance = 'Button'
   $choice.TextAlign = 'MiddleCenter'
-  $choice.Bounds = [Drawing.Rectangle]::new($X, 14, 118, 34)
+  $choice.Bounds = [Drawing.Rectangle]::new($X, 14, 101, 34)
   $choice.Anchor = 'Top,Right'
   $choice.TabIndex = $TabIndex
   if (-not $highContrast) {
@@ -238,8 +238,9 @@ function New-DiscoveryReportChoice([string]$Text, [int]$X, [int]$TabIndex) {
   return $choice
 }
 
-$toolChoice = New-DiscoveryReportChoice 'AI 工具(&T)' 392 0
-$skillChoice = New-DiscoveryReportChoice 'Skills (&S)' 518 1
+$toolChoice = New-DiscoveryReportChoice 'AI 工具(&T)' 319 0
+$skillChoice = New-DiscoveryReportChoice 'Skills (&S)' 427 1
+$assetChoice = New-DiscoveryReportChoice '应用与模型(&A)' 535 2
 
 $detail = [Windows.Forms.TextBox]::new()
 $detail.Bounds = [Drawing.Rectangle]::new(18, 68, 618, 168)
@@ -248,7 +249,7 @@ $detail.Multiline = $true
 $detail.ReadOnly = $true
 $detail.BorderStyle = 'FixedSingle'
 $detail.ScrollBars = 'Vertical'
-$detail.TabIndex = 2
+$detail.TabIndex = 3
 $report.Controls.Add($detail)
 
 # 4. Privacy & Action Card
@@ -257,7 +258,7 @@ $scope.Anchor = 'Bottom,Left,Right'
 $scope.TabIndex = 1
 $scopeTitle = New-DiscoveryLabel $scope '采集范围与隐私边界' 18 14 360 22
 $scopeTitle.Font = [Drawing.Font]::new($form.Font.FontFamily, 11, [Drawing.FontStyle]::Bold)
-$privacy = New-DiscoveryLabel $scope '报送还包含系统、检查时间、覆盖和本机代号。聊天、提示词、文件内容和浏览记录不在采集范围。' 18 40 618 38
+$privacy = New-DiscoveryLabel $scope '报送工具名称、Skill 代号和检查状态。授权后可报送应用、扩展及模型特征。默认模型和服务商配置需单独授权。不报送对话、提示词、密钥或本机路径。' 18 40 618 38
 $support = New-DiscoveryLabel $scope '有疑问？联系单位 IT 支持。' 18 88 380 22
 
 $collect = [Windows.Forms.Button]::new()
@@ -285,14 +286,16 @@ $form.ResumeLayout($false)
 
 $script:toolText = ''
 $script:skillText = ''
+$script:assetText = ''
 function Update-DiscoveryDetail {
-  $text = if ($skillChoice.Checked) { $script:skillText } else { $script:toolText }
-  $name = if ($skillChoice.Checked) { '已报送的 Skills' } else { '已报送的 AI 工具' }
+  $text = if ($assetChoice.Checked) { $script:assetText } elseif ($skillChoice.Checked) { $script:skillText } else { $script:toolText }
+  $name = if ($assetChoice.Checked) { '已报送的应用与模型' } elseif ($skillChoice.Checked) { '已报送的 Skills' } else { '已报送的 AI 工具' }
   $detail.AccessibleName = $name
   if ($detail.Text -cne $text) { $detail.Text = $text }
 }
 $toolChoice.Add_CheckedChanged({ if ($toolChoice.Checked) { Update-DiscoveryDetail } })
 $skillChoice.Add_CheckedChanged({ if ($skillChoice.Checked) { Update-DiscoveryDetail } })
+$assetChoice.Add_CheckedChanged({ if ($assetChoice.Checked) { Update-DiscoveryDetail } })
 $toolChoice.Checked = $true
 
 function Set-DiscoveryStatus([string]$Text, [string]$Tone = 'accent') {
@@ -309,15 +312,50 @@ function Set-DiscoveryStatus([string]$Text, [string]$Tone = 'accent') {
   $hero.Invalidate()
 }
 
-$brands = @{
-  codex = 'Codex'; claude = 'Claude'; cursor = 'Cursor'; windsurf = 'Windsurf'
-  opencode = 'OpenCode'; gemini = 'Gemini CLI'; openclaw = 'OpenClaw'; agents = '共享 Skills'
+$assetSources = @{
+  profile = '应用目录'; vscode = 'VS Code 扩展'; cursor = 'Cursor 扩展'; windsurf = 'Windsurf 扩展'
+  trae = 'TRAE 扩展'; 'vscode-insiders' = 'VS Code Insiders 扩展'; ollama = 'Ollama 清单'
+  lmstudio = 'LM Studio 模型文件'; huggingface = 'Hugging Face 缓存'
+  modelscope = '魔搭 ModelScope 缓存'; settings = '默认模型配置'
+}
+$modelKinds = @{
+  text = '文本'; code = '代码'; reasoning = '推理'; embedding = '向量嵌入'; rerank = '重排序'
+  vision = '视觉'; audio = '音频'; image = '图像'; video = '视频'; multimodal = '多模态'; unknown = '类型未知'
 }
 $coverage = @{ complete = '检查完成'; partial = '仅检查到一部分'; unavailable = '未能检查' }
 
 function Format-DiscoveryBrand([string]$Name) {
-  if ($brands.ContainsKey($Name)) { return $brands[$Name] }
-  return $Name
+  if ($toolLabels.ContainsKey($Name)) { return $toolLabels[$Name] }
+  return '未知应用'
+}
+
+function Format-DiscoveryAssets($Assets) {
+  if (-not $Assets) { return '最近一次成功报送未包含扩展盘点。' }
+  $lines = @(
+    '应用和扩展 ' + $Assets.agents.Count + ' 项 · 模型线索 ' + $Assets.models.Count + ' 项'
+    '目录与配置只能说明存在相关线索，无法确认实际使用。'
+    foreach ($scan in $Assets.scans) {
+      ''
+      $assetSources[$scan.source] + ' · ' + $coverage[$scan.status]
+      foreach ($agent in $Assets.agents) {
+        if ($agent.source -ceq $scan.source) { '• ' + (Format-DiscoveryBrand $agent.id) }
+      }
+      foreach ($model in $Assets.models) {
+        if ($model.source -ceq $scan.source) {
+          $parts = @(
+            if ($model.agent) { $settingsAgentLabels[$model.agent] }
+            if ($model.family) { $familyLabels[$model.family] }
+            if ($model.provider) { '服务商 ' + $providerLabels[$model.provider] }
+            $modelKinds[$model.kind]
+            $model.format
+          )
+          '• ' + ($parts -join ' · ')
+          '    ' + $model.ref
+        }
+      }
+    }
+  )
+  return $lines -join [Environment]::NewLine
 }
 
 function Update-DiscoverySchedule {
@@ -351,6 +389,14 @@ function Update-DiscoverySchedule {
     $schedCardValue.Text = if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { '未开启' } else { '待确认' }
     $schedCardSub.Text = '仅手动检查报送'
   }
+  try {
+    $scopeName = switch (Get-ScarletDiscoveryScope $root $profile.sourceId) {
+      'assets' { '含应用、扩展、更多 Skills 与模型' }
+      'model-settings' { '含扩展盘点和默认模型配置' }
+      default { '基础检查' }
+    }
+    $schedule.Text += ' · ' + $scopeName
+  } catch { $schedule.Text += ' · 无法确认采集范围' }
 }
 
 function Update-DiscoveryStatus {
@@ -373,7 +419,7 @@ function Update-DiscoveryStatus {
     }
   }
   $attempt.Text = if ($record) { '最近一次尝试 · ' + $record.completedAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' }
-  $lastSuccess.Text = if ($record -and $record.lastSuccessfulAt) { '上次成功报送 · ' + $record.lastSuccessfulAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '本机暂无成功报送记录' }
+  $lastSuccess.Text = if ($record -and $record.lastSuccessfulAt) { $record.lastSuccessfulAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '本机暂无成功报送记录' }
 
   if (-not $record -or -not $record.summary) {
     $toolsCardValue.Text = '—'
@@ -385,6 +431,7 @@ function Update-DiscoveryStatus {
     $text = if ($record -and $record.lastSuccessfulAt) { '这次报送没有可查看的本机明细。下一次成功报送后会更新这里。' } else { '成功报送后可在此查看具体项目。' }
     $script:toolText = $text
     $script:skillText = $text
+    $script:assetText = $text
     Update-DiscoveryDetail
     return
   }
@@ -407,26 +454,32 @@ function Update-DiscoveryStatus {
   )
   $skillLines = @(
     if ($summary.skills.Count) {
-      foreach ($skill in $summary.skills) { '• ' + $skill.name + '  ·  ' + (Format-DiscoveryBrand $skill.runtime) }
+      foreach ($skill in $summary.skills) { '• ' + $skill.name + '  ·  ' + $runtimeLabels[$skill.runtime] }
     } elseif ($summary.skillScans.Count -and @($summary.skillScans | Where-Object { $_.status -ne 'complete' }).Count -eq 0) {
       '本次未发现受支持的 Skills。'
     } else { '本次没有报送 Skills 名称，检查覆盖不完整。' }
     if ($summary.skillScans.Count) {
       ''
       '检查覆盖'
-      foreach ($scan in $summary.skillScans) { (Format-DiscoveryBrand $scan.runtime) + ' · ' + $coverage[$scan.status] }
+      foreach ($scan in $summary.skillScans) { $runtimeLabels[$scan.runtime] + ' · ' + $coverage[$scan.status] }
     }
   )
   $script:toolText = $toolLines -join [Environment]::NewLine
   $script:skillText = $skillLines -join [Environment]::NewLine
+  $script:assetText = Format-DiscoveryAssets $summary.assets
   Update-DiscoveryDetail
 }
 
 $script:collectionProcess = $null
 $script:nextRefresh = [DateTime]::MinValue
+$script:nextScheduleRefresh = [DateTime]::UtcNow.AddSeconds(30)
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 500
 $timer.Add_Tick({
+  if ([DateTime]::UtcNow -ge $script:nextScheduleRefresh) {
+    Update-DiscoverySchedule
+    $script:nextScheduleRefresh = [DateTime]::UtcNow.AddSeconds(30)
+  }
   if (-not $script:collectionProcess) {
     if ([DateTime]::UtcNow -ge $script:nextRefresh) {
       Update-DiscoveryStatus

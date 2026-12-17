@@ -25,6 +25,7 @@ type Report struct {
 	SkillScans  []SkillScan `json:"skillScans"`
 	Tools       []string    `json:"tools"`
 	Skills      []Skill     `json:"skills"`
+	Assets      *Assets     `json:"assets,omitempty"`
 }
 
 type SkillScan struct {
@@ -38,13 +39,10 @@ type Skill struct {
 	MarkerDigest string `json:"markerDigest,omitempty"`
 }
 
-var toolNames = map[string]string{
-	"codex": "Codex", "claude": "Claude", "cursor": "Cursor", "windsurf": "Windsurf",
-	"opencode": "OpenCode", "gemini": "Gemini CLI", "openclaw": "OpenClaw",
-}
-
-func ToolName(id string) string { return toolNames[id] }
-
+// The first six roots are covered by the original discovery enrollment.
+// Additional personal roots require asset inventory permission. No path
+// components are taken from client settings, workspace files or the network.
+// See https://github.com/vercel-labs/skills/blob/main/docs/agents.md
 var skillRoots = []struct {
 	runtime    string
 	components []string
@@ -55,20 +53,54 @@ var skillRoots = []struct {
 	{"cursor", []string{".cursor", "skills"}},
 	{"gemini", []string{".gemini", "skills"}},
 	{"opencode", []string{".config", "opencode", "skills"}},
+	{"openclaw", []string{".openclaw", "skills"}},
+	{"copilot", []string{".copilot", "skills"}},
+	{"windsurf", []string{".codeium", "windsurf", "skills"}},
+	{"antigravity", []string{".gemini", "config", "skills"}},
+	{"kiro", []string{".kiro", "skills"}},
+	{"qwen", []string{".qwen", "skills"}},
+	{"qoder", []string{".qoder", "skills"}},
+	{"qoder-cn", []string{".qoder-cn", "skills"}},
+	{"trae", []string{".trae", "skills"}},
+	{"trae-cn", []string{".trae-cn", "skills"}},
+	{"codebuddy", []string{".codebuddy", "skills"}},
+	{"tongyi-lingma", []string{".lingma", "skills"}},
+	{"continue", []string{".continue", "skills"}},
+	{"roo-code", []string{".roo", "skills"}},
+	{"kilocode", []string{".kilo", "skills"}},
+	{"augment", []string{".augment", "skills"}},
+	{"tabnine", []string{".tabnine", "agent", "skills"}},
+	{"factory", []string{".factory", "skills"}},
+	{"goose", []string{".config", "goose", "skills"}},
+	{"hermes", []string{".hermes", "skills"}},
+	{"openhands", []string{".openhands", "skills"}},
+	{"deepagents", []string{".deepagents", "agent", "skills"}},
+	{"mistral-vibe", []string{".vibe", "skills"}},
+	{"iflow", []string{".iflow", "skills"}},
+	{"junie", []string{".junie", "skills"}},
+	{"minimax", []string{".minimax", "skills"}},
 }
 
 var skillName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var installationAlias = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:-[\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*$`)
 
 var errInvalidReport = errors.New("invalid AI discovery report")
 
 // ValidLocalSkillName checks a customer-side installation directory alias.
 func ValidLocalSkillName(name string) bool { return len(name) <= 64 && skillName.MatchString(name) }
 
+// ValidInstallationAlias allows international, locally installed aliases.
+// Signed registry identifiers and the wire protocol retain stricter grammars.
+func ValidInstallationAlias(name string) bool {
+	return len(name) <= 64 && installationAlias.MatchString(name)
+}
+
 func validStatus(status string) bool {
 	return status == Complete || status == Partial || status == Unavailable
 }
 
-func knownRuntime(runtime string) bool {
+// ValidSkillRuntime is shared by discovery and signed Skill baselines.
+func ValidSkillRuntime(runtime string) bool {
 	for _, root := range skillRoots {
 		if root.runtime == runtime {
 			return true
@@ -78,8 +110,11 @@ func knownRuntime(runtime string) bool {
 }
 
 func (r Report) Validate() error {
+	if r.Assets != nil && !r.Assets.valid(false) {
+		return errInvalidReport
+	}
 	if len(r.DeviceRef) != 64 || strings.ToLower(r.DeviceRef) != r.DeviceRef || r.ObservedAt.IsZero() ||
-		!validStatus(r.ProcessScan) || len(r.Tools) > len(toolNames) ||
+		!validStatus(r.ProcessScan) || len(r.Tools) > len(toolCatalog) ||
 		len(r.Skills) > MaxSkills || len(r.SkillScans) > len(skillRoots) ||
 		r.ProcessScan == Unavailable && len(r.Tools) > 0 {
 		return errInvalidReport
@@ -98,14 +133,14 @@ func (r Report) Validate() error {
 	}
 	tools := make(map[string]bool, len(r.Tools))
 	for _, tool := range r.Tools {
-		if ToolName(tool) == "" || tools[tool] {
+		if toolCatalog[tool].executables(r.OS) == "" || tools[tool] {
 			return errInvalidReport
 		}
 		tools[tool] = true
 	}
 	scanStatuses := make(map[string]string, len(r.SkillScans))
 	for _, scan := range r.SkillScans {
-		if !knownRuntime(scan.Runtime) || !validStatus(scan.Status) || scanStatuses[scan.Runtime] != "" {
+		if !ValidSkillRuntime(scan.Runtime) || !validStatus(scan.Status) || scanStatuses[scan.Runtime] != "" {
 			return errInvalidReport
 		}
 		scanStatuses[scan.Runtime] = scan.Status
@@ -114,7 +149,7 @@ func (r Report) Validate() error {
 	for _, skill := range r.Skills {
 		status := scanStatuses[skill.Runtime]
 		key := [2]string{skill.Runtime, skill.Name}
-		if !ValidLocalSkillName(skill.Name) || status == "" || status == Unavailable || skills[key] {
+		if !validAlias(skill.Name, r.Assets != nil) || status == "" || status == Unavailable || skills[key] {
 			return errInvalidReport
 		}
 		if skill.MarkerDigest != "" {
@@ -147,6 +182,9 @@ func (r Report) ValidateResult() error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
+	if r.Assets != nil && !r.Assets.valid(true) {
+		return errInvalidReport
+	}
 	for _, skill := range r.Skills {
 		if !ValidSkillRef(skill.Name) {
 			return errInvalidReport
@@ -176,7 +214,7 @@ type SkillBaseline struct {
 var baselineDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func ValidSkillBaselineKey(deviceRef, runtime, skillRef string) bool {
-	return baselineDigest.MatchString(deviceRef) && knownRuntime(runtime) && ValidSkillRef(skillRef)
+	return baselineDigest.MatchString(deviceRef) && ValidSkillRuntime(runtime) && ValidSkillRef(skillRef)
 }
 
 func (b SkillBaseline) Validate() error {

@@ -54,7 +54,7 @@ func writeSkillBaseline(opt skillBaselineOptions, stdin io.Reader, stdout io.Wri
 		}
 		alias = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 	}
-	if !aiendpointdiscovery.ValidLocalSkillName(alias) {
+	if !aiendpointdiscovery.ValidInstallationAlias(alias) {
 		return errors.New("invalid local installation alias")
 	}
 	c, err := newEndpointIdentity(os.Getenv("SCARLET_ENDPOINT_KEY_HEX"), os.Getenv("SCARLET_ENDPOINT_SCOPE"), os.Getenv("SCARLET_ENDPOINT_DEVICE_ID"))

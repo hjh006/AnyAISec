@@ -21,15 +21,23 @@ const maxMarkerBytes = 64 << 10
 // Collect inspects the current process namespace and the fixed Skill roots
 // below one local user home. An empty home uses the current user's home.
 func Collect(home string) Report {
-	return collect(home, false)
+	return CollectWithOptions(home, Options{})
 }
 
 // CollectWithSkillFingerprints also reads authorized bounded markers locally.
 func CollectWithSkillFingerprints(home string) Report {
-	return collect(home, true)
+	return CollectWithOptions(home, Options{SkillFingerprints: true})
 }
 
-func collect(home string, fingerprints bool) Report {
+// Options keeps permission to read marker bytes independent of directory
+// discovery. Reading model configuration requires both asset permissions.
+type Options struct {
+	SkillFingerprints bool
+	Assets            bool
+	ModelSettings     bool
+}
+
+func CollectWithOptions(home string, opts Options) Report {
 	report := Report{
 		OS: "other", Tools: []string{}, Skills: []Skill{}, SkillScans: []SkillScan{},
 	}
@@ -58,11 +66,18 @@ func collect(home string, fingerprints bool) Report {
 	if root != nil {
 		defer root.Close()
 	}
-	for _, known := range skillRoots {
+	roots := skillRoots
+	if opts.Assets {
+		report.Assets = scanAssets(root, opts.ModelSettings)
+	} else {
+		// Existing enrollments cover only the original six directories.
+		roots = roots[:6]
+	}
+	for _, known := range roots {
 		status := Unavailable
 		if root != nil {
 			var skills []Skill
-			skills, status = scanSkillRoot(root, known.runtime, known.components, MaxSkills-len(report.Skills), fingerprints)
+			skills, status = scanSkillRoot(root, known.runtime, known.components, MaxSkills-len(report.Skills), opts)
 			for _, skill := range skills {
 				report.Skills = append(report.Skills, skill)
 			}
@@ -73,33 +88,21 @@ func collect(home string, fingerprints bool) Report {
 }
 
 func toolForExecutable(platform, name string) string {
-	switch platform {
-	case "windows":
-		for index := range len(name) {
-			if name[index] >= 0x80 {
-				return ""
+	if platform == "windows" {
+		// Fold ASCII letters only. A Unicode lookalike such as the Kelvin
+		// sign must not become a match, even when .exe is capitalized.
+		name = strings.Map(func(c rune) rune {
+			if 'A' <= c && c <= 'Z' {
+				return c + ('a' - 'A')
 			}
-		}
-		name = strings.ToLower(name)
+			return c
+		}, name)
 		if !strings.HasSuffix(name, ".exe") {
 			return ""
 		}
 		name = strings.TrimSuffix(name, ".exe")
-	case "darwin":
-		// Darwin's short process name is bounded. These supported names all
-		// fit below the truncation length, including the desktop spellings.
-		switch name {
-		case "Codex", "Claude", "Cursor", "Windsurf", "OpenCode", "Gemini", "OpenClaw":
-			name = strings.ToLower(name)
-		}
-	case "linux":
-	default:
-		return ""
 	}
-	if ToolName(name) == "" {
-		return ""
-	}
-	return name
+	return executableIDs[platform][name]
 }
 
 var errRedirected = errors.New("AI discovery directory is redirected or changed")
@@ -157,20 +160,35 @@ func directoryEntries(root *os.Root, limit int) ([]os.DirEntry, bool, error) {
 	return entries, false, err
 }
 
-func scanSkillRoot(home *os.Root, runtime string, components []string, remaining int, fingerprints bool) ([]Skill, string) {
+func openDirectoryPath(home *os.Root, components []string) (*os.Root, error) {
 	root := home
 	for _, component := range components {
 		next, err := openPlainDirectory(root, component)
 		if root != home {
 			root.Close()
 		}
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, Complete
-		}
 		if err != nil {
-			return nil, Unavailable
+			return nil, err
 		}
 		root = next
+	}
+	return root, nil
+}
+
+func validAlias(name string, expanded bool) bool {
+	if expanded {
+		return ValidInstallationAlias(name)
+	}
+	return ValidLocalSkillName(name)
+}
+
+func scanSkillRoot(home *os.Root, runtime string, components []string, remaining int, opts Options) ([]Skill, string) {
+	root, err := openDirectoryPath(home, components)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, Complete
+	}
+	if err != nil {
+		return nil, Unavailable
 	}
 	defer root.Close()
 
@@ -186,7 +204,7 @@ func scanSkillRoot(home *os.Root, runtime string, components []string, remaining
 	skills := []Skill{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !ValidLocalSkillName(name) || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+		if !validAlias(name, opts.Assets) || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
 		skill, err := openPlainDirectory(root, name)
@@ -201,7 +219,7 @@ func scanSkillRoot(home *os.Root, runtime string, components []string, remaining
 				return skills, Partial
 			}
 			observation := Skill{Runtime: runtime, Name: name}
-			if fingerprints {
+			if opts.SkillFingerprints {
 				observation.MarkerDigest = markerDigest(skill, info)
 				complete = observation.MarkerDigest != ""
 			}
@@ -251,7 +269,7 @@ func markerDigest(root *os.Root, expected os.FileInfo) string {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) ||
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) || !singleLink(file) ||
 		expected.Mode() != info.Mode() || expected.Size() != info.Size() || !expected.ModTime().Equal(info.ModTime()) {
 		return ""
 	}
@@ -261,7 +279,7 @@ func markerDigest(root *os.Root, expected os.FileInfo) string {
 		return ""
 	}
 	current, err := root.Lstat("SKILL.md")
-	if err != nil || redirectedEntry(current) || !os.SameFile(info, current) || current.Mode() != info.Mode() ||
+	if err != nil || redirectedEntry(current) || !os.SameFile(info, current) || !singleLink(file) || current.Mode() != info.Mode() ||
 		current.Size() != n || !current.ModTime().Equal(info.ModTime()) {
 		return ""
 	}

@@ -31,13 +31,17 @@ func main() {
 		os.Exit(1)
 	}
 }
-func run() error {
+func run() (resultErr error) {
 	origin := flag.String("url", "", "fixed HTTPS platform origin")
 	local := flag.Bool("local", false, "allow loopback HTTP only")
 	mode := flag.String("mode", "heartbeat", "heartbeat, skill-baseline, sync, watch, usb, print, clipboard, replay, session-plan, session-watch, session-replay, session-stop or session-copy")
 	aiDiscovery := flag.Bool("ai-discovery", false, "one-shot inventory of supported AI process names and local Skill markers")
-	aiDiscoveryHome := flag.String("ai-discovery-home", "", "explicit absolute user home for AI Skill discovery")
+	aiDiscoveryHome := flag.String("ai-discovery-home", "", "explicit authorized absolute user home for AI discovery")
+	aiAssets := flag.Bool("ai-discovery-assets", false, "include authorized additional Skill roots, agent profiles, IDE extensions and model cache metadata")
+	aiModelSettings := flag.Bool("ai-discovery-model-settings", false, "also read bounded local default model settings with separate authorization")
 	aiDiscoverySummary := flag.Bool("ai-discovery-summary", false, "print result references after the platform confirms the AI discovery report")
+	aiErrorCode := flag.Bool("ai-discovery-error-code", false, "print only a fixed error code on discovery failure for the desktop app")
+	aiPreview := flag.Bool("ai-discovery-preview", false, "preview a sanitized AI discovery locally using temporary references without sending anything")
 	aiSkillFingerprints := flag.Bool("ai-discovery-skill-fingerprints", false, "include device-scoped version references for authorized bounded Skill markers")
 	policyID := flag.Int64("policy", 0, "exact approved policy ID")
 	state := flag.String("state-dir", "", "dedicated private journal/outbox directory")
@@ -58,6 +62,16 @@ func run() error {
 	flag.StringVar(&baseline.archive, "package", "", "approved immutable Skill ZIP for offline comparison")
 	flag.BoolVar(&baseline.aliasStdin, "skill-alias-stdin", false, "read the private local installation alias as one line from standard input")
 	flag.Parse()
+	if *aiErrorCode {
+		if !*aiDiscovery || *mode != "heartbeat" || *aiPreview {
+			return errors.New("setup")
+		}
+		defer func() {
+			if resultErr != nil {
+				resultErr = errors.New(discoveryErrorCode(resultErr))
+			}
+		}()
+	}
 	if flag.NArg() != 0 {
 		return errors.New("unexpected endpoint arguments")
 	}
@@ -87,8 +101,20 @@ func run() error {
 	if *aiSkillFingerprints && !*aiDiscovery {
 		return errors.New("Skill fingerprints require -ai-discovery")
 	}
+	if *aiAssets && !*aiDiscovery || *aiModelSettings && !*aiAssets {
+		return errors.New("asset discovery requires -ai-discovery and model settings also require -ai-discovery-assets")
+	}
 	if *aiDiscovery && *mode != "heartbeat" {
 		return errors.New("AI discovery is a separate one-shot operation")
+	}
+	discoveryOptions := aiendpointdiscovery.Options{
+		SkillFingerprints: *aiSkillFingerprints, Assets: *aiAssets, ModelSettings: *aiModelSettings,
+	}
+	if *aiPreview {
+		if !*aiDiscovery || *origin != "" || *aiDiscoverySummary || *local {
+			return errors.New("offline AI preview requires -ai-discovery without -url, -local or -ai-discovery-summary")
+		}
+		return previewDiscovery(os.Stdout, aiendpointdiscovery.CollectWithOptions(*aiDiscoveryHome, discoveryOptions))
 	}
 	if *mode == "provision" || *mode == "service-install" || *mode == "service-run" || *mode == "service-remove" || strings.HasPrefix(*mode, "native-") {
 		dir, err := enterpriseDirectory()
@@ -117,11 +143,7 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if *aiDiscovery {
-		collect := aiendpointdiscovery.Collect
-		if *aiSkillFingerprints {
-			collect = aiendpointdiscovery.CollectWithSkillFingerprints
-		}
-		report, err := c.discoveryResult(collect(*aiDiscoveryHome))
+		report, err := c.discoveryResult(aiendpointdiscovery.CollectWithOptions(*aiDiscoveryHome, discoveryOptions))
 		if err != nil {
 			return err
 		}
@@ -129,13 +151,7 @@ func run() error {
 			return err
 		}
 		if *aiDiscoverySummary {
-			return json.NewEncoder(os.Stdout).Encode(struct {
-				Version     int                             `json:"version"`
-				Tools       []string                        `json:"tools"`
-				Skills      []aiendpointdiscovery.Skill     `json:"skills"`
-				ProcessScan string                          `json:"processScan"`
-				SkillScans  []aiendpointdiscovery.SkillScan `json:"skillScans"`
-			}{1, report.Tools, report.Skills, report.ProcessScan, report.SkillScans})
+			return writeDiscoverySummary(os.Stdout, report, false)
 		}
 		return nil
 	}
