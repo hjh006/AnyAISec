@@ -109,6 +109,11 @@ $domesticJson = @'
  "models":[{"source":"modelscope","ref":"model-123456789abcdef0123456789abcdef0","kind":"text","format":"cache","family":"DeepSeek","provider":"DashScope","agent":"kimi"},
            {"source":"settings","ref":"model-223456789abcdef0123456789abcdef0","kind":"code","format":"config","family":"Qwen","provider":"DashScope","agent":"qwen"}]}}
 '@
+$reversed = $domesticJson | ConvertFrom-Json
+[array]::Reverse($reversed.assets.models)
+$settingsFirst = ConvertFrom-ScarletDiscoverySummary ($reversed | ConvertTo-Json -Depth 6 -Compress)
+if ($settingsFirst.assets.models[0].agent -cne 'qwen' -or $settingsFirst.assets.models[1].agent -or
+    $settingsFirst.assets.models[1].provider) { throw 'Settings labels leaked into the next cached model.' }
 $domestic = ConvertFrom-ScarletDiscoverySummary $domesticJson
 if ($domestic.tools.Count -ne 3 -or $domestic.assets.agents[0].id -cne 'workbuddy' -or
     $domestic.assets.models[0].family -cne 'DeepSeek' -or $domestic.assets.models[0].provider -or

@@ -498,11 +498,17 @@ function ConvertFrom-ScarletDiscoveryAssets($Assets, [string[]]$AllowedAgents) {
           $model.kind -isnot [string] -or -not $kinds.Contains($model.kind) -or $model.format -isnot [string] -or
           -not $formats[$model.source].Contains($model.format) -or $model.ref -isnot [string] -or
           $model.ref.Length -ne 38 -or $model.ref -cnotmatch '^model-[0-9a-f]{32}$') { throw 'Invalid discovery model.' }
+      $providerKey = $null
+      $agentKey = $null
+      if ($model.source -ceq 'settings') {
+        $providerKey = Get-ScarletDiscoveryLabelKey $model 'provider' $providerLabels
+        $agentKey = Get-ScarletDiscoveryLabelKey $model 'agent' $settingsAgentLabels
+      }
       [pscustomobject]@{
         ref = $model.ref; source = $model.source; kind = $model.kind; format = $model.format
         family = Get-ScarletDiscoveryLabelKey $model 'family' $familyLabels
-        provider = if ($model.source -ceq 'settings') { Get-ScarletDiscoveryLabelKey $model 'provider' $providerLabels }
-        agent = if ($model.source -ceq 'settings') { Get-ScarletDiscoveryLabelKey $model 'agent' $settingsAgentLabels }
+        provider = $providerKey
+        agent = $agentKey
       }
     }
   )
