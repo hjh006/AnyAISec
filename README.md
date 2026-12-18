@@ -55,9 +55,9 @@ Only model inference goes through the private [Bifrost](docs/ai-gateway-bifrost.
   <a href="#trace">调&#8288;用&#8288;链&nbsp;·&nbsp;Trace</a>
 </p>
 
-**客服智能体能查到客户邮箱，就能把它传给工具吗？** 检索资料和调用工具需要分别授权。以下截图和[企业知识库问答流程图](#knowledge-flow)使用本地模拟数据，展示权限检查、模型调用和预警调查。
+**客服智能体能查工单，就能把客户信息发给外部合作方吗？** 检索资料和调用工具需要分别授权。下面的截图和流程图使用本地模拟数据，展示[企业知识库问答](#knowledge-flow)、[通过 MCP 外发邮件](#mcp-flow)和[预警调查](#trace)。
 
-**If a support agent can read a customer’s email address, can it pass that address to a tool?** Retrieval and tool use require separate permissions. The screenshots and [knowledge base workflow](#knowledge-flow) use synthetic data to illustrate access checks, model calls, and alert investigation.
+**If a support agent can read a ticket, can it email customer data to an external partner?** Retrieval and tool use require separate permissions. The screenshots and diagrams use synthetic data to show [knowledge base Q&A](#knowledge-flow), [outbound email via MCP](#mcp-flow), and [alert investigation](#trace).
 
 <a name="security"></a>
 
@@ -119,6 +119,26 @@ A support rep asks AI about a refund. The app sends the question and the ticket�
 **模型收到工单了吗？** 图中三种拦截都返回 `403`。在[调用审计](docs/ai-gateway-enterprise.md)中按请求 ID 查找记录，核对同一次尝试的[运行回执](docs/ai-security-runtime-evidence.md)。本例中，`not_attempted` 表示没有调用模型，`blocked_output` 表示模型已生成答复，网关拦截了输出。回执记录命中规则和执行结果，不含工单或答复原文。
 
 **Did the model receive the ticket?** All three blocks return `403`. Look up the request ID in the [audit log](docs/ai-gateway-enterprise.md) and check the [runtime receipt](docs/ai-security-runtime-evidence.md) for the same attempt. Here, `not_attempted` means the gateway never called the model. With `blocked_output`, the model generated a reply and the gateway withheld it. Receipts include the matched rules and outcome without the ticket or reply text.
+
+<a name="mcp-flow"></a>
+
+### AI 智能体调用 MCP 工具 · AI&nbsp;agents&nbsp;and&nbsp;MCP&nbsp;tools
+
+客服智能体获准读取 17 号工单后，尝试把客户手机号发到外部合作方的邮箱。本例使用模拟的 [MCP 邮件工具](docs/ai-gateway-mcp.md) `send_email`，将发信设为高影响操作。AI 网关在工具参数中检测到手机号，按策略**在审批前直接拦截**。
+
+After reading ticket #17, a support agent tries to email the customer’s phone number to an external partner. This example uses a mock [MCP email tool](docs/ai-gateway-mcp.md) called `send_email` and treats sending email as a high-impact action. The AI Gateway detects the phone number in the tool arguments and **blocks the request before review**.
+
+<p align="center">
+  <a href="docs/diagrams/agent-mcp-email-workflow.svg"><img src="docs/diagrams/agent-mcp-email-workflow.svg" width="100%" alt="网关拦截含客户手机号或收件人未获准的邮件请求。仅向指定合作方发送退款状态的请求需独立审批，批准匹配且权限有效时才调用工具。两条路径均记录审计信息。 · The gateway blocks a customer phone number or an unlisted recipient. A refund update to a listed partner requires independent approval and a final access check. Both paths are audited."></a>
+</p>
+
+**什么请求可以获批？** 另一条请求只向指定合作方发送退款状态。收件人和通知内容都在允许名单内，才能[申请独立审批](docs/ai-security-control-plane.md)。申请人和当前配置的作者均不能审批。智能体调用工具时须携带有效批准 ID，修改收件人或正文后需重新申请。
+
+**Which request can be approved?** A separate request proposes sending only a refund update to a designated partner. Both the recipient and the message must be on the allowlist before [independent review](docs/ai-security-control-plane.md). Neither the requester nor the author of the current configuration can approve it. The agent must include a valid approval ID in the tool call. Changing the recipient or message requires a new approval.
+
+**邮件发出去了吗？** 按请求 ID 查看[调用审计](docs/ai-gateway-enterprise.md)，核对同一次尝试的[运行回执](docs/ai-security-runtime-evidence.md)。本例中，手机号（`phone`）触发 `tool_input_category_denied`，执行结果 `not_attempted` 表示网关没有调用邮件工具。即使工具报告成功，实际投递结果仍需查邮件系统。
+
+**Was the email sent?** Look up the request ID in the [audit log](docs/ai-gateway-enterprise.md) and check the [runtime receipt](docs/ai-security-runtime-evidence.md) for the same attempt. Here, the `phone` category triggered `tool_input_category_denied`. The outcome `not_attempted` confirms the gateway never called the tool. Even when the tool reports success, verify delivery in the mail system.
 
 <a name="trace"></a>
 

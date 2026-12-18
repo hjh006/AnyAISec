@@ -1,0 +1,214 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1024" width="1120" height="1024" role="img" aria-labelledby="title desc">
+  <title id="title">客服智能体调用 MCP 邮件工具 · Support agent using an MCP email tool</title>
+  <desc id="desc">客服智能体读取 17 号工单后申请外发邮件。示例策略直接拦截含客户手机号或收件人未获准的请求。仅向指定合作方发送退款状态的请求可以申请独立审批。网关核验批准和权限后才调用工具，记录各分支的规则和结果。邮件是否送达需查邮件系统。
+    A support agent reads ticket 17 and requests an external email. The example policy blocks a customer phone number or an unlisted recipient before review. A separate refund update to a listed partner requires independent approval. The gateway verifies the approval and access before calling the tool. It audits each outcome. Check delivery with the mail service.</desc>
+  <style>
+    svg { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif }
+    .paper { fill:#f4f7fc }
+    .panel { fill:white; stroke:#cfdaeb }
+    .ink { fill:#122541 }
+    .muted { fill:#445976 }
+    .blue { color:#185ac8 }
+    .check { color:#007266 }
+    .block { color:#ac2840 }
+    .audit { color:#6043b1 }
+    .box { stroke-width:1.7 }
+    .tint { fill:currentColor; fill-opacity:.065; stroke:currentColor; stroke-opacity:.36 }
+    .heading { font-size:27px; font-weight:700 }
+    .en { font-size:22px; font-weight:500 }
+    .review { color:#935308 }
+    .icon { fill:none; stroke:currentColor; stroke-width:3; stroke-linecap:round; stroke-linejoin:round }
+    .line { fill:none; stroke:currentColor; stroke-width:3.5; stroke-linecap:round; stroke-linejoin:round }
+    .trail { stroke-dasharray:3 9 }
+    .compact { display:none }
+    @media (max-width:679px) {
+      .wide { display:none }
+      .compact { display:inline }
+      .line { stroke-width:6 }
+      .trail { stroke-dasharray:4 14 }
+      .box { stroke-width:3 }
+    }
+    @media (prefers-color-scheme:dark) {
+      .paper { fill:#0c1424 }
+      .panel { fill:#141f33; stroke:#344865 }
+      .ink { fill:#f4f8ff }
+      .muted { fill:#bfd0e6 }
+      .blue { color:#88baff }
+      .check { color:#62deca }
+      .block { color:#ff97a6 }
+      .review { color:#ffca74 }
+      .audit { color:#c1adff }
+      .tint { fill-opacity:.085; stroke-opacity:.43 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="header" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#184eac"/><stop offset="1" stop-color="#322479"/>
+    </linearGradient>
+    <path id="tip" d="M-17-10 2 0-17 10Z" fill="currentColor"/>
+    <rect id="tile" width="60" height="60" rx="16" fill="currentColor" opacity=".11"/>
+    <g id="stop" class="icon">
+      <circle r="15"/>
+      <path d="M-6-6 6 6M-6 6 6-6"/>
+    </g>
+  </defs>
+  <rect class="paper" x="1" y="1" width="1118" height="1022" rx="28"/>
+  <rect x="32" y="26" width="1056" height="126" rx="22" fill="url(#header)"/>
+  <g color="white">
+    <path class="line" d="M507 89H595"/>
+    <use href="#tip" transform="translate(610 89)"/>
+  </g>
+  <g class="blue">
+    <path class="line" d="M560 154V178"/>
+    <use href="#tip" transform="translate(560 193) rotate(90)"/>
+    <rect class="panel box" x="72" y="197" width="976" height="112" rx="20"/>
+    <path class="line" d="M560 311V335M280 349q0-14 14-14h532q14 0 14 14"/>
+    <circle cx="560" cy="335" r="5" fill="currentColor"/>
+    <use href="#tip" transform="translate(280 365) rotate(90)"/>
+    <use href="#tip" transform="translate(840 365) rotate(90)"/>
+  </g>
+
+  <!-- A policy denial cannot be overridden by a reviewer. -->
+  <rect class="block box tint" x="32" y="369" width="496" height="184" rx="21"/>
+  <rect class="review box tint" x="592" y="369" width="496" height="184" rx="21"/>
+  <g class="block">
+    <path class="line" d="M280 555V689M840 630H302"/>
+    <use href="#tip" transform="translate(286 630) rotate(180)"/>
+    <use href="#tip" transform="translate(280 704) rotate(90)"/>
+    <rect class="box tint" x="32" y="708" width="496" height="130" rx="20"/>
+  </g>
+  <g class="review">
+    <path class="line" d="M840 555V630"/>
+    <circle cx="840" cy="630" r="6" fill="currentColor"/>
+  </g>
+  <g class="check">
+    <path class="line" d="M840 637V689"/>
+    <use href="#tip" transform="translate(840 704) rotate(90)"/>
+    <rect class="box tint" x="592" y="708" width="496" height="130" rx="20"/>
+  </g>
+
+  <!-- Audit records describe the tool call. Delivery is a separate fact. -->
+  <g class="audit">
+    <path class="line trail" d="M280 841V875M840 841V875"/>
+    <use href="#tip" transform="translate(280 890) rotate(90)"/>
+    <use href="#tip" transform="translate(840 890) rotate(90)"/>
+    <rect class="box tint" x="32" y="894" width="1056" height="106" rx="20"/>
+  </g>
+
+  <g class="wide">
+    <g fill="white" color="white">
+      <g transform="translate(56 59)">
+        <use href="#tile"/>
+        <g class="icon">
+          <rect x="12" y="16" width="36" height="28" rx="8"/>
+          <path d="M30 16V9M7 27v7m46-7v7M23 27v5m14-5v5"/>
+        </g>
+      </g>
+      <g transform="translate(649 59)">
+        <use href="#tile"/>
+        <g class="icon">
+          <rect x="10" y="16" width="40" height="29" rx="5"/>
+          <path d="M12 19l18 14 18-14"/>
+        </g>
+      </g>
+      <text x="134" y="82" class="heading">客服智能体读取 17 号工单</text>
+      <text x="134" y="117" class="en">Support agent reads ticket #17</text>
+      <text x="727" y="82" class="heading">请求 MCP 工具外发邮件</text>
+      <text x="727" y="117" class="en">Requests email via an MCP tool</text>
+    </g>
+    <g text-anchor="middle">
+      <text class="ink heading" x="560" y="245">AI 网关检测敏感数据，核对收件人与邮件内容</text>
+      <text class="muted en" x="560" y="281">The AI Gateway scans for sensitive data and checks the recipient and message.</text>
+    </g>
+    <g class="block" fill="currentColor">
+      <use href="#stop" transform="translate(80 414)"/>
+      <text x="114" y="423" class="heading">直接拦截 · Policy block</text>
+    </g>
+    <g class="review" fill="currentColor">
+      <g class="icon" transform="translate(622 396)">
+        <circle cx="14" cy="10" r="8"/>
+        <path d="M1 33v-3q0-8 12-8h2q4 0 6 2M24 29l5 5 10-12"/>
+      </g>
+      <text x="674" y="423" font-size="25" font-weight="700">独立审批 · Independent review</text>
+    </g>
+    <g class="ink" font-size="25" font-weight="600">
+      <text x="62" y="469">含客户手机号，或收件人未获准</text>
+      <text x="622" y="469">仅向指定合作方发送退款状态</text>
+    </g>
+    <g class="muted en">
+      <text x="62" y="504">The request includes a customer’s</text>
+      <text x="62" y="531">phone number or an unlisted recipient.</text>
+      <text x="622" y="504">The request contains only a refund</text>
+      <text x="622" y="531">update for an approved partner.</text>
+    </g>
+    <g font-size="23" font-weight="600" fill="currentColor">
+      <text class="block" text-anchor="middle" x="560" y="609">无有效批准 · No valid approval</text>
+      <text class="check" text-anchor="end" x="814" y="681">批准与请求匹配 · Approval matches request</text>
+    </g>
+    <g transform="translate(59 743)" class="block">
+      <use href="#tile"/>
+      <path class="icon" d="M22 12h16l10 10v16L38 48H22L12 38V22ZM21 30h18"/>
+    </g>
+    <g transform="translate(619 743)" class="check">
+      <use href="#tile"/>
+      <path class="icon" d="M12 28 48 12 35 49l-7-15ZM28 34l20-22"/>
+    </g>
+    <g class="block" fill="currentColor">
+      <text x="139" y="765" class="heading">未调用邮件工具</text>
+      <text x="139" y="802" class="en">Mail tool not called</text>
+    </g>
+    <g class="check" fill="currentColor">
+      <text x="699" y="765" class="heading">复核后调用邮件工具</text>
+      <text x="699" y="802" class="en">Recheck access and call the tool</text>
+    </g>
+    <g class="audit" fill="currentColor">
+      <g class="icon" transform="translate(64 928)">
+        <rect x="2" y="1" width="31" height="36" rx="5"/>
+        <path d="M10 11h15M10 19h15M10 27h9"/>
+      </g>
+      <text class="heading" x="120" y="956">调用审计 · Request audit</text>
+      <path d="M491 918v58" stroke="currentColor" stroke-opacity=".45" stroke-width="2"/>
+    </g>
+    <text class="ink" x="530" y="939" font-size="24" font-weight="600">请求 ID、命中规则、执行尝试与结果</text>
+    <text class="muted en" x="530" y="974">Request ID, matched rules, attempt and outcome</text>
+  </g>
+
+  <g class="compact" text-anchor="middle" font-weight="600">
+    <g fill="white">
+      <text x="264" y="80" font-size="42">智能体查工单</text>
+      <text x="264" y="130" font-size="37">Agent reads ticket</text>
+      <text x="856" y="80" font-size="42">申请外发邮件</text>
+      <text x="856" y="130" font-size="37">MCP email request</text>
+    </g>
+    <text x="560" y="244" class="ink" font-size="42">网关检测敏感数据，核对收件人</text>
+    <text x="560" y="291" class="muted" font-size="37">Check sensitive data and recipient</text>
+    <g fill="currentColor" font-size="43">
+      <text class="block" x="280" y="426">拦截 · Block</text>
+      <text class="review" x="840" y="426">独立审批 · Review</text>
+    </g>
+    <g class="ink" font-size="39">
+      <text x="280" y="479">含手机号或地址违规</text>
+      <text x="840" y="479">给合作方的退款通知</text>
+    </g>
+    <g class="muted" font-size="35">
+      <text x="280" y="526">Phone or unlisted address</text>
+      <text x="840" y="526">Partner refund update</text>
+    </g>
+    <g fill="currentColor" font-size="35">
+      <text class="block" x="560" y="609">无有效批准 · No valid approval</text>
+      <text class="check" x="813" y="684" text-anchor="end">批准匹配 · Approval matches</text>
+    </g>
+    <g class="block" fill="currentColor">
+      <text x="280" y="763" font-size="44">未调用工具</text>
+      <text x="280" y="813" font-size="38">No tool call</text>
+    </g>
+    <g class="check" fill="currentColor">
+      <text x="840" y="763" font-size="44">复核后调用工具</text>
+      <text x="840" y="813" font-size="38">Verify and call tool</text>
+    </g>
+    <g class="audit" fill="currentColor">
+      <text x="560" y="940" font-size="40">审计记录 · 请求 ID、规则与结果</text>
+      <text x="560" y="982" font-size="36">Audit log · Request ID, rules and outcome</text>
+    </g>
+  </g>
+</svg>
