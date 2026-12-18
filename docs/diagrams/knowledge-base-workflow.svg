@@ -1,0 +1,208 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 960" width="1120" height="960" role="img" aria-labelledby="title desc">
+  <title id="title">企业知识库问答 · Enterprise knowledge base Q&amp;A</title>
+  <desc id="desc">客服向 AI 查询 17 号工单的退款进度。未授权时不读工单。示例策略禁止模型收发邮箱地址，因此工单含邮箱时不调用模型，答复含邮箱时不返回答复。通过检查的答复可以返回。所有分支均记录审计信息。
+    A support rep asks AI for the refund status of ticket 17. Access is checked before reading. Under this example policy, an email address in the ticket prevents a model call. An address in the reply prevents release. A reply that passes the checks can be returned. All paths produce audit records.</desc>
+  <style>
+    svg { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif }
+    .paper { fill:#f4f7fc }
+    .panel { fill:white; stroke:#cfdaeb }
+    .ink { fill:#122541 }
+    .muted { fill:#445976 }
+    .blue { color:#185ac8 }
+    .check { color:#007266 }
+    .block { color:#ac2840 }
+    .audit { color:#6043b1 }
+    .box { stroke-width:1.7 }
+    .tint { fill:currentColor; fill-opacity:.065; stroke:currentColor; stroke-opacity:.36 }
+    .heading { font-size:28px; font-weight:700 }
+    .en { font-size:22px; font-weight:500 }
+    .code { font:500 19px ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace }
+    .icon { fill:none; stroke:currentColor; stroke-width:3; stroke-linecap:round; stroke-linejoin:round }
+    .line { fill:none; stroke:currentColor; stroke-width:3.5; stroke-linecap:round; stroke-linejoin:round }
+    .trail { stroke-dasharray:3 9 }
+    .compact { display:none }
+    @media (max-width:679px) {
+      .wide { display:none }
+      .compact { display:inline }
+      .line { stroke-width:6 }
+      .trail { stroke-dasharray:4 14 }
+      .box { stroke-width:3 }
+    }
+    @media (prefers-color-scheme:dark) {
+      .paper { fill:#0c1424 }
+      .panel { fill:#141f33; stroke:#344865 }
+      .ink { fill:#f4f8ff }
+      .muted { fill:#bfd0e6 }
+      .blue { color:#88baff }
+      .check { color:#62deca }
+      .block { color:#ff97a6 }
+      .audit { color:#c1adff }
+      .tint { fill-opacity:.085; stroke-opacity:.43 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="query" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#184eac"/><stop offset="1" stop-color="#322479"/>
+    </linearGradient>
+    <path id="tip" d="M-17-10 2 0-17 10Z" fill="currentColor"/>
+    <rect id="tile" width="60" height="60" rx="16" fill="currentColor" opacity=".11"/>
+    <g id="branch">
+      <rect class="panel box" x="32" width="496" height="138" rx="20"/>
+      <g class="block">
+        <path class="line" d="M530 69H608"/>
+        <use href="#tip" transform="translate(622 69)"/>
+        <rect class="box tint" x="626" width="418" height="138" rx="20"/>
+        <g class="wide" transform="translate(664 37)">
+          <circle r="13" class="icon"/>
+          <path class="icon" d="M-5-5 5 5M-5 5 5-5"/>
+        </g>
+      </g>
+      <g class="check">
+        <path class="line" d="M280 140V181"/>
+        <use href="#tip" transform="translate(280 196) rotate(90)"/>
+      </g>
+      <g class="audit">
+        <path class="line trail" d="M1047 69H1082"/>
+        <circle cx="1082" cy="69" r="5" fill="currentColor"/>
+      </g>
+    </g>
+  </defs>
+  <rect class="paper" x="1" y="1" width="1118" height="958" rx="28"/>
+  <rect x="32" y="26" width="1056" height="126" rx="22" fill="url(#query)"/>
+  <g class="blue">
+    <path class="line" d="M280 154V177"/>
+    <use href="#tip" transform="translate(280 192) rotate(90)"/>
+  </g>
+
+  <!-- Each check has a distinct stop condition. Only the downward path continues. -->
+  <use href="#branch" y="196"/>
+  <use href="#branch" y="396"/>
+  <use href="#branch" y="596"/>
+  <rect class="check box tint" x="32" y="796" width="496" height="138" rx="20"/>
+  <g class="audit">
+    <rect class="box tint" x="626" y="796" width="418" height="138" rx="20"/>
+    <path class="line trail" d="M1082 265V847q0 18-18 18h-3M530 865H608"/>
+    <use href="#tip" transform="translate(1048 865) rotate(180)"/>
+    <use href="#tip" transform="translate(622 865)"/>
+  </g>
+
+  <g class="wide">
+    <g fill="white">
+      <g transform="translate(59 59)" color="white">
+        <use href="#tile"/>
+        <path class="icon" d="M14 15h32v25H29l-11 8v-8h-4ZM22 24h16M22 31h10"/>
+      </g>
+      <text x="140" y="81" font-size="32" font-weight="700">17 号工单的退款进度如何？</text>
+      <text x="140" y="118" font-size="24">What’s the refund status for ticket #17?</text>
+      <path d="M738 53v72" stroke="white" stroke-opacity=".34"/>
+      <g text-anchor="middle">
+        <text x="912" y="81" font-size="26" font-weight="650">企业知识库</text>
+        <text x="912" y="115" class="en">Enterprise knowledge base</text>
+      </g>
+    </g>
+
+    <g class="blue">
+      <g transform="translate(59 235)">
+        <use href="#tile"/>
+        <path class="icon" d="M30 10 47 17v10q0 14-17 23Q13 41 13 27V17ZM22 29l6 6 11-12"/>
+      </g>
+      <g transform="translate(59 435)">
+        <use href="#tile"/>
+        <g class="icon">
+          <path d="M29 47H14V12h21l9 9v5M34 12v10h10M21 25h7M21 33h4M42 43l6 6"/>
+          <circle cx="36" cy="37" r="9"/>
+        </g>
+      </g>
+      <g transform="translate(59 635)">
+        <use href="#tile"/>
+        <path class="icon" d="M14 13h32v27H29l-11 8v-8h-4ZM22 26l6 6 10-11"/>
+      </g>
+    </g>
+    <g class="ink heading">
+      <text x="140" y="258">核验身份与工单权限</text>
+      <text x="140" y="458">检测工单中的邮箱地址</text>
+      <text x="140" y="658">检查模型答复并复核权限</text>
+    </g>
+    <g class="muted en">
+      <text x="140" y="294">Check identity and ticket access</text>
+      <text x="140" y="494">Scan for email addresses</text>
+      <text x="140" y="694">Check reply and permissions</text>
+    </g>
+    <g class="check" fill="currentColor" font-size="21" font-weight="600">
+      <text x="305" y="372">已授权，读取工单 · Access granted. Read the ticket.</text>
+      <text x="305" y="572">输入通过，调用模型 · Input approved. Call the model.</text>
+      <text x="305" y="772">检查通过 · Checks passed</text>
+      <g transform="translate(59 835)">
+        <use href="#tile"/>
+        <circle class="icon" cx="30" cy="30" r="18"/>
+        <path class="icon" d="M21 30l6 6 12-13"/>
+      </g>
+      <text class="heading" x="140" y="858">返回答复「退款已批准」</text>
+      <text class="en" x="140" y="894">Return “Refund approved.”</text>
+    </g>
+
+    <g class="block" fill="currentColor" font-size="25" font-weight="700">
+      <text x="692" y="242">无权访问，不读取工单</text>
+      <text x="692" y="442">发现邮箱，不调用模型</text>
+      <text x="692" y="642">答复含邮箱，拦截输出</text>
+    </g>
+    <g class="ink en">
+      <text x="650" y="279">Access denied. Ticket not read.</text>
+      <text x="650" y="479">Email detected. No model call.</text>
+      <text x="650" y="679">Email in reply. Output blocked.</text>
+    </g>
+    <g class="code muted">
+      <text x="650" y="312">document_acl_denied</text>
+      <text x="650" y="512">input_category_denied</text>
+      <text x="650" y="712">output_policy_denied</text>
+    </g>
+    <g class="audit" fill="currentColor">
+      <g transform="translate(648 820)">
+        <rect class="icon" x="3" y="1" width="24" height="28" rx="4"/>
+        <path class="icon" d="M10 9h10M10 15h10M10 21h6"/>
+      </g>
+      <text x="692" y="844" font-size="25" font-weight="700">调用审计 · Request audit</text>
+    </g>
+    <text class="ink en" x="650" y="880">请求 ID、命中规则与执行结果</text>
+    <text class="muted en" x="650" y="911">Request ID, rules and outcome</text>
+  </g>
+
+  <!-- The same branches with shorter labels for narrow screens. -->
+  <g class="compact" text-anchor="middle" font-weight="600">
+    <text fill="white" x="560" y="79" font-size="48">17 号工单的退款进度如何？</text>
+    <text fill="white" x="560" y="131" font-size="40">What’s the refund status for ticket #17?</text>
+    <g class="ink" font-size="45">
+      <text x="280" y="255">核验工单权限</text>
+      <text x="280" y="455">检测工单中的邮箱</text>
+      <text x="280" y="655">复核模型答复</text>
+    </g>
+    <g class="muted" font-size="39">
+      <text x="280" y="308">Check access</text>
+      <text x="280" y="508">Scan for email</text>
+      <text x="280" y="708">Check the reply</text>
+    </g>
+    <g class="block" fill="currentColor" font-size="42">
+      <text x="835" y="255">无权限，拒绝读取</text>
+      <text x="835" y="455">含邮箱，禁止外发</text>
+      <text x="835" y="655">含邮箱，拦截答复</text>
+      <g font-size="38">
+        <text x="835" y="308">Read denied</text>
+        <text x="835" y="508">No model call</text>
+        <text x="835" y="708">Reply withheld</text>
+      </g>
+    </g>
+    <g class="check" fill="currentColor">
+      <g text-anchor="start" font-size="34">
+        <text x="314" y="377">读取工单 · Read ticket</text>
+        <text x="314" y="577">调用模型 · Call model</text>
+        <text x="314" y="777">通过 · Pass</text>
+      </g>
+      <text x="280" y="855" font-size="44">退款已批准</text>
+      <text x="280" y="907" font-size="39">Refund approved</text>
+    </g>
+    <g class="audit" fill="currentColor">
+      <text x="835" y="855" font-size="44">调用审计</text>
+      <text x="835" y="907" font-size="39">Request audit</text>
+    </g>
+  </g>
+</svg>

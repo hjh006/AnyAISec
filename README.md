@@ -55,9 +55,9 @@ Only model inference goes through the private [Bifrost](docs/ai-gateway-bifrost.
   <a href="#trace">调&#8288;用&#8288;链&nbsp;·&nbsp;Trace</a>
 </p>
 
-**客服智能体能查到客户邮箱，就能把它传给工具吗？** 检索资料和调用工具需要分别授权。以下截图使用本地模拟数据，展示一次知识库问答中的权限检查、模型调用和预警调查。
+**客服智能体能查到客户邮箱，就能把它传给工具吗？** 检索资料和调用工具需要分别授权。以下截图和[企业知识库问答流程图](#knowledge-flow)使用本地模拟数据，展示权限检查、模型调用和预警调查。
 
-**If a support agent can read a customer’s email address, can it pass that address to a tool?** Retrieval and tool use require separate permissions. This local demo uses synthetic data to follow a knowledge base query through access checks, a model request, and an alert investigation.
+**If a support agent can read a customer’s email address, can it pass that address to a tool?** Retrieval and tool use require separate permissions. The screenshots and [knowledge base workflow](#knowledge-flow) use synthetic data to illustrate access checks, model calls, and alert investigation.
 
 <a name="security"></a>
 
@@ -103,6 +103,22 @@ Only model inference goes through the private [Bifrost](docs/ai-gateway-bifrost.
     <img src="docs/screenshots/ai-gateway-light.png" width="100%" alt="AI 网关的四步接入流程，从配置模型渠道到验证应用调用 · AI Gateway setup from provider configuration and app authorization to key issuance and request verification">
   </picture>
 </p>
+
+<a name="knowledge-flow"></a>
+
+### 企业知识库问答 · Knowledge&nbsp;base&nbsp;Q&A
+
+客服请 AI 查询退款进度，应用将问题和工单的文档 ID 发给 AI 网关。按**示例策略**，只有获授权的客服能读取工单。客户邮箱不得发给模型，也不能出现在答复中。
+
+A support rep asks AI about a refund. The app sends the question and the ticket’s document ID to the AI Gateway. Under the **example policy**, only authorized staff can read the ticket. The policy blocks email addresses in both model inputs and replies.
+
+<p align="center">
+  <a href="docs/diagrams/knowledge-base-workflow.svg"><img src="docs/diagrams/knowledge-base-workflow.svg" width="100%" alt="无权限时不读工单。工单含邮箱时不调用模型，答复含邮箱时拦截输出。检查通过后返回退款进度。各分支均记录审计信息。 · Access is checked before reading the ticket. An email address in the ticket prevents the model call. An address in the reply blocks its release. A safe reply returns the refund status. All paths are audited."></a>
+</p>
+
+**模型收到工单了吗？** 图中三种拦截都返回 `403`。在[调用审计](docs/ai-gateway-enterprise.md)中按请求 ID 查找记录，核对同一次尝试的[运行回执](docs/ai-security-runtime-evidence.md)。本例中，`not_attempted` 表示没有调用模型，`blocked_output` 表示模型已生成答复，网关拦截了输出。回执记录命中规则和执行结果，不含工单或答复原文。
+
+**Did the model receive the ticket?** All three blocks return `403`. Look up the request ID in the [audit log](docs/ai-gateway-enterprise.md) and check the [runtime receipt](docs/ai-security-runtime-evidence.md) for the same attempt. Here, `not_attempted` means the gateway never called the model. With `blocked_output`, the model generated a reply and the gateway withheld it. Receipts include the matched rules and outcome without the ticket or reply text.
 
 <a name="trace"></a>
 
