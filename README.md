@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="#本机-docker"><strong>快&#8288;速&#8288;开&#8288;始&nbsp;·&nbsp;Quick&nbsp;start</strong></a> &emsp;
-  <a href="#主要功能--key-features">功&#8288;能&nbsp;·&nbsp;Features</a> &emsp;
+  <a href="#平台架构--architecture">架&#8288;构&nbsp;·&nbsp;Architecture</a> &emsp;
   <a href="#ai-安全接入--ai-security-integrations">接&#8288;入&nbsp;·&nbsp;Integrations</a> &emsp;
   <a href="https://github.com/hjh006/AnyAISec/issues/new">提&#8288;需&#8288;求&nbsp;·&nbsp;Feedback</a>
 </p>
@@ -32,14 +32,28 @@
   </picture>
 </p>
 
+## 平台架构 · Architecture
+
+两个工作台共用一套策略目录。**AI 安全**管理应用和智能体的操作权限，**AI 数据安全**控制文档访问和模型输入输出。策略通过[评测与独立审核](docs/ai-security-control-plane.md)并部署后，**AI 网关**及其运行时按策略检查每个请求。
+
+The two workbenches share a policy catalog. **AI Security** defines what apps and agents can do. **AI Data Security** controls document access, model inputs, and responses. After [testing and independent review](docs/ai-security-control-plane.md), the **AI Gateway** and its runtime enforce deployed policies on each request.
+
+<p align="center">
+  <a href="docs/diagrams/anyaisec-architecture.svg"><img src="docs/diagrams/anyaisec-architecture.svg" width="100%" alt="AI 安全和 AI 数据安全共同配置策略，AI 网关按策略处理模型推理、知识检索和工具调用，并回传运行回执 · AI Security and AI Data Security define policies that the AI Gateway enforces for inference, retrieval, and tool calls. Execution receipts return to the platform for review."></a>
+</p>
+
+只有模型推理经过私网中的 [Bifrost](docs/ai-gateway-bifrost.md)。知识检索按文档权限过滤结果，[MCP 工具调用](docs/ai-gateway-mcp.md)单独校验操作权限。通过[运行回执](docs/ai-security-runtime-evidence.md)和审计记录，可以核对实际执行结果。
+
+Only model inference goes through the private [Bifrost](docs/ai-gateway-bifrost.md) instance. Retrieval filters results by document permissions. [MCP tool calls](docs/ai-gateway-mcp.md) require separate authorization for each action. Use [execution receipts](docs/ai-security-runtime-evidence.md) and audit logs to verify what ran.
+
+## 主要功能 · Key features
+
 <p align="center">
   <a href="#security">AI&nbsp;安&#8288;全&nbsp;·&nbsp;Security</a> &emsp;
   <a href="#data-security">数&#8288;据&#8288;安&#8288;全&nbsp;·&nbsp;Data&nbsp;security</a> &emsp;
   <a href="#gateway">AI&nbsp;网&#8288;关&nbsp;·&nbsp;Gateway</a> &emsp;
   <a href="#trace">调&#8288;用&#8288;链&nbsp;·&nbsp;Trace</a>
 </p>
-
-## 主要功能 · Key features
 
 **客服智能体能查到客户邮箱，就能把它传给工具吗？** 检索资料和调用工具需要分别授权。以下截图使用本地模拟数据，展示一次知识库问答中的权限检查、模型调用和预警调查。
 

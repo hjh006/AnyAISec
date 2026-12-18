@@ -1,0 +1,251 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 856" width="1120" height="856" role="img" aria-labelledby="title desc">
+  <title id="title">赤翎平台架构 · AnyAISec architecture</title>
+  <desc id="desc">AI 安全和 AI 数据安全工作台共同配置策略。应用通过 AI 网关调用模型、检索知识或执行获准的工具操作。只有模型推理经过 Bifrost。平台接收执行回执与审计记录。
+    AI Security and AI Data Security share a policy catalog. Apps use the AI Gateway for inference, retrieval, or authorized tool calls. Only inference uses Bifrost. The platform receives execution receipts and audit logs.</desc>
+  <style>
+    svg { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    .paper { fill:#f4f7fc }
+    .panel { fill:#fff; stroke:#cfdaeb; stroke-width:1.6 }
+    .ink { fill:#122541 }
+    .muted { fill:#445976 }
+    .blue { color:#185ac8 }
+    .teal { color:#007669 }
+    .purple { color:#6645bc }
+    .flow { color:#416498 }
+    .rules { color:#6054c1 }
+    .title { font-weight:700; font-size:29px }
+    .en { font-size:23px; font-weight:600 }
+    .text { font-size:22px }
+    .hint { font-size:20px }
+    .tag { font:700 18px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif; fill:currentColor }
+    .icon { fill:none; stroke:currentColor; stroke-width:2.7; stroke-linecap:round; stroke-linejoin:round }
+    .line { fill:none; stroke:currentColor; stroke-width:3.2; stroke-linejoin:round; stroke-linecap:round }
+    .policy { stroke-dasharray:8 8 }
+    .divider { stroke:#cfdaeb; stroke-width:1.5 }
+    .compact { display:none }
+    @media (max-width:639px) {
+      .wide { display:none }
+      .compact { display:inline }
+      .compact .line { stroke-width:6 }
+      .compact .panel { stroke-width:3 }
+    }
+    @media (prefers-color-scheme:dark) {
+      .paper { fill:#0c1424 }
+      .panel { fill:#141f33; stroke:#344865 }
+      .ink { fill:#f4f8ff }
+      .muted { fill:#bfd0e6 }
+      .blue { color:#88baff }
+      .teal { color:#62deca }
+      .purple { color:#c1adff }
+      .flow { color:#92b8f1 }
+      .rules { color:#bbafff }
+      .divider { stroke:#344865 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="gateway" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#184eac"/><stop offset="1" stop-color="#322479"/>
+    </linearGradient>
+    <path id="arrow" d="M-12-7 2 0-12 7Z" fill="currentColor"/>
+    <g id="tile">
+      <rect width="58" height="58" rx="16" fill="currentColor" opacity=".1"/>
+    </g>
+  </defs>
+  <rect class="paper" x="1" y="1" width="1118" height="854" rx="28"/>
+
+  <g class="wide">
+    <!-- The two workbenches manage a shared catalog. -->
+    <g class="ink en">
+      <text x="34" y="47">控制面 · Control plane</text>
+      <text x="1085" y="47" text-anchor="end">AnyAISec</text>
+    </g>
+    <path class="divider" d="M296 39H939"/>
+    <g transform="translate(32 72)">
+      <rect class="panel" width="516" height="160" rx="19"/>
+      <g class="blue" transform="translate(26 20)">
+        <use href="#tile"/>
+        <path class="icon" d="M29 10 45 16V27Q45 40 29 48 13 40 13 27V16Z M21 28l6 6 11-12"/>
+      </g>
+      <text class="title ink" x="102" y="44">AI 安全</text>
+      <text class="en blue" x="102" y="73" fill="currentColor">AI Security</text>
+      <text class="text ink" x="28" y="110">应用授权、智能体权限与工具审批</text>
+      <text class="hint muted" x="28" y="138">App and agent access, tool approvals</text>
+    </g>
+    <g transform="translate(572 72)">
+      <rect class="panel" width="516" height="160" rx="19"/>
+      <g class="teal" transform="translate(26 20)">
+        <use href="#tile"/>
+        <g class="icon">
+          <ellipse cx="28" cy="17" rx="16" ry="6"/>
+          <path d="M12 17v22c0 4 7 7 15 7M44 17v8M12 28c0 4 8 7 16 7M35 35v-3a5 5 0 0 1 10 0v3"/>
+          <rect x="32" y="35" width="16" height="12" rx="3"/>
+        </g>
+      </g>
+      <text class="title ink" x="102" y="44">AI 数据安全</text>
+      <text class="en teal" x="102" y="73" fill="currentColor">AI Data Security</text>
+      <text class="text ink" x="28" y="110">知识库访问权限与模型输入输出策略</text>
+      <text class="hint muted" x="28" y="138">Knowledge base access and model I/O policies</text>
+    </g>
+    <g class="rules">
+      <path class="line policy" d="M290 233v17q0 14 14 14h512q14 0 14-14v-17M560 264v76"/>
+      <circle cx="560" cy="264" r="5" fill="currentColor"/>
+      <use href="#arrow" transform="translate(560 351) rotate(90)"/>
+      <g class="text" fill="currentColor" font-weight="600">
+        <text x="536" y="312" text-anchor="end">评测、审核、发布与部署</text>
+        <text x="584" y="312">Test, review, publish and deploy</text>
+      </g>
+    </g>
+
+    <!-- Only calls sent to the gateway enter this runtime path. -->
+    <g transform="translate(32 398)" text-anchor="middle">
+      <rect class="panel" width="222" height="204" rx="20"/>
+      <g class="blue" transform="translate(82 28)">
+        <use href="#tile"/>
+        <g class="icon">
+          <rect x="11" y="15" width="36" height="28" rx="8"/>
+          <path d="M29 15V9M6 26v7m46-7v7M22 26v5m14-5v5"/>
+        </g>
+      </g>
+      <text class="ink title" x="111" y="130">应用与智能体</text>
+      <text class="muted en" x="111" y="163">Apps &amp; agents</text>
+    </g>
+    <g class="flow" fill="currentColor" text-anchor="middle">
+      <path class="line" d="M255 467H373M386 533H267"/>
+      <use href="#arrow" transform="translate(383 467)"/>
+      <use href="#arrow" transform="translate(257 533) rotate(180)"/>
+      <text class="text" x="320" y="424">请求</text>
+      <text class="hint" x="320" y="449">Request</text>
+      <text class="text" x="320" y="569">响应</text>
+      <text class="hint" x="320" y="594">Response</text>
+    </g>
+    <g transform="translate(386 354)" text-anchor="middle" fill="#fff">
+      <rect width="348" height="292" rx="24" fill="url(#gateway)" stroke="#5174cf" stroke-width="1.5"/>
+      <g transform="translate(145 26)" color="white">
+        <rect width="58" height="58" rx="16" fill="#fff" opacity=".14"/>
+        <path class="icon" d="M12 22h33l-8-8m8 8-8 8M46 36H13l8-8m-8 8 8 8"/>
+      </g>
+      <text font-size="36" font-weight="700" x="174" y="131">AI 网关</text>
+      <text font-size="27" font-weight="600" x="174" y="168">AI Gateway</text>
+      <path d="M28 192H320" stroke="#fff" opacity=".32"/>
+      <text class="text" x="174" y="229">身份校验、限流与策略执行</text>
+      <text class="hint" x="174" y="261">Auth, rate limits and policy checks</text>
+    </g>
+    <g class="flow">
+      <path class="line" d="M735 500H782M760 500V391q0-14 14-14h8M760 500v109q0 14 14 14h8"/>
+      <circle cx="760" cy="500" r="5" fill="currentColor"/>
+      <use href="#arrow" transform="translate(792 377)"/>
+      <use href="#arrow" transform="translate(792 500)"/>
+      <use href="#arrow" transform="translate(792 623)"/>
+    </g>
+    <g transform="translate(796 326)" class="purple">
+      <rect class="panel" width="292" height="102" rx="17"/>
+      <text class="ink title" x="22" y="44">模型推理</text>
+      <rect x="181" y="17" width="92" height="32" rx="9" fill="currentColor" opacity=".11"/>
+      <text class="tag" text-anchor="middle" x="227" y="39">Bifrost</text>
+      <text class="muted en" x="22" y="77">Model inference</text>
+    </g>
+    <g transform="translate(796 449)" class="teal">
+      <rect class="panel" width="292" height="102" rx="17"/>
+      <text class="ink title" x="22" y="44">知识检索</text>
+      <rect x="181" y="17" width="92" height="32" rx="9" fill="currentColor" opacity=".11"/>
+      <text class="tag" text-anchor="middle" x="227" y="39">RAG</text>
+      <text class="muted en" x="22" y="77">Knowledge retrieval</text>
+    </g>
+    <g transform="translate(796 572)" class="blue">
+      <rect class="panel" width="292" height="102" rx="17"/>
+      <text class="ink title" x="22" y="44">工具调用</text>
+      <rect x="181" y="17" width="92" height="32" rx="9" fill="currentColor" opacity=".11"/>
+      <text class="tag" text-anchor="middle" x="227" y="39">MCP</text>
+      <text class="muted en" x="22" y="77">Tool calls</text>
+    </g>
+
+    <!-- Runtime evidence returns to the platform for review. -->
+    <g class="teal" fill="currentColor">
+      <path class="line" stroke-dasharray="2 8" d="M560 647V722"/>
+      <use href="#arrow" transform="translate(560 732) rotate(90)"/>
+      <g class="text" font-weight="600">
+        <text x="536" y="703" text-anchor="end">运行回执与审计记录</text>
+        <text x="584" y="703">Execution receipts and audit logs</text>
+      </g>
+    </g>
+    <g transform="translate(32 735)" text-anchor="middle">
+      <rect class="panel" width="1056" height="96" rx="18"/>
+      <path class="divider" d="M352 20v56M704 20v56"/>
+      <g class="ink" font-size="24" font-weight="650">
+        <text x="176" y="40">防护中心</text>
+        <text x="528" y="40">调用审计</text>
+        <text x="880" y="40">证据复核</text>
+      </g>
+      <g class="muted hint">
+        <text x="176" y="71">Defense Center</text>
+        <text x="528" y="71">Request audit</text>
+        <text x="880" y="71">Evidence review</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- The same flows at narrow widths, with larger labels. -->
+  <g class="compact" text-anchor="middle" font-weight="600" font-size="40">
+    <g class="ink" font-size="50">
+      <rect class="panel" x="22" y="22" width="526" height="154" rx="25"/>
+      <rect class="panel" x="572" y="22" width="526" height="154" rx="25"/>
+      <text x="285" y="86">AI 安全</text>
+      <text x="835" y="86">AI 数据安全</text>
+    </g>
+    <text x="285" y="142" class="blue" fill="currentColor">AI Security</text>
+    <text x="835" y="142" class="teal" fill="currentColor">AI Data Security</text>
+    <g class="rules" fill="currentColor">
+      <path class="line" stroke-dasharray="15 15" d="M285 178v18q0 20 20 20h510q20 0 20-20v-18M560 216v100"/>
+      <use href="#arrow" transform="translate(560 334) rotate(90) scale(1.9)"/>
+      <text x="523" y="286" text-anchor="end">策略</text>
+      <text x="597" y="286" text-anchor="start">Policies</text>
+    </g>
+    <rect class="panel" x="22" y="341" width="238" height="254" rx="25"/>
+    <g class="ink" font-size="44">
+      <text x="141" y="393">应用</text>
+      <text x="141" y="520">智能体</text>
+    </g>
+    <g class="muted">
+      <text x="141" y="442">Apps</text>
+      <text x="141" y="569">Agents</text>
+    </g>
+    <path class="divider" d="M54 468H228" stroke-width="3"/>
+    <g class="flow">
+      <path class="line" d="M261 433H351M371 503H281"/>
+      <use href="#arrow" transform="translate(367 433) scale(1.9)"/>
+      <use href="#arrow" transform="translate(265 503) rotate(180) scale(1.9)"/>
+    </g>
+    <rect x="372" y="340" width="376" height="256" rx="28" fill="url(#gateway)"/>
+    <g fill="white">
+      <text x="560" y="450" font-size="60" font-weight="700">AI 网关</text>
+      <text x="560" y="518" font-size="48">AI Gateway</text>
+    </g>
+    <g class="flow">
+      <path class="line" d="M750 468H810M783 468V355q0-20 20-20h7M783 468v113q0 20 20 20h7"/>
+      <use href="#arrow" transform="translate(826 335) scale(1.9)"/>
+      <use href="#arrow" transform="translate(826 468) scale(1.9)"/>
+      <use href="#arrow" transform="translate(826 601) scale(1.9)"/>
+    </g>
+    <g class="ink">
+      <rect class="panel" x="832" y="277" width="266" height="116" rx="20"/>
+      <rect class="panel" x="832" y="410" width="266" height="116" rx="20"/>
+      <rect class="panel" x="832" y="543" width="266" height="116" rx="20"/>
+      <text x="965" y="325">模型推理</text>
+      <text x="965" y="458">知识检索</text>
+      <text x="965" y="591">工具调用</text>
+    </g>
+    <g class="muted" font-size="38">
+      <text x="965" y="372">Inference</text>
+      <text x="965" y="505">Retrieval</text>
+      <text x="965" y="638">Tool calls</text>
+    </g>
+    <g class="teal" fill="currentColor">
+      <path class="line" stroke-dasharray="3 16" d="M560 599V691"/>
+      <use href="#arrow" transform="translate(560 708) rotate(90) scale(1.9)"/>
+      <text x="523" y="667" text-anchor="end">运行回执</text>
+      <text x="597" y="667" text-anchor="start">Receipts</text>
+    </g>
+    <rect class="panel" x="22" y="714" width="1076" height="120" rx="23"/>
+    <text class="ink" x="560" y="789" font-size="44">审计与复核 · Audit and review</text>
+  </g>
+</svg>
