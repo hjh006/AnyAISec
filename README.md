@@ -1,12 +1,67 @@
-# 赤翎 · AI Security Platform
+<p align="center">
+  <img src="web/src/assets/phoenix-feather-mark.webp" width="72" height="72" alt="赤翎 · AnyAISec">
+</p>
 
-赤翎（AnyAISec）是一款支持自部署的开源 AI 安全工具，帮助团队管理 AI 应用和智能体的访问权限，检测模型输入输出中的敏感信息，并追踪数据流向。
+<h1 align="center">赤翎 · AI Security Platform</h1>
 
-**AnyAISec** is an open-source AI security tool you can host yourself. It helps teams manage permissions for AI applications and agents, detect sensitive information in model inputs and outputs, and trace where data goes.
+<p align="center">
+  <a href="https://github.com/hjh006/AnyAISec/actions/workflows/verify.yml"><img src="https://github.com/hjh006/AnyAISec/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify · 持续集成"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-B5442A" alt="License · Apache 2.0"></a>
+  <a href="backend/go.mod"><img src="https://img.shields.io/badge/Go-1.27-087F98?logo=go&amp;logoColor=white" alt="Go 1.27"></a>
+  <a href="web/package.json"><img src="https://img.shields.io/badge/Vue-3-238463?logo=vuedotjs&amp;logoColor=white" alt="Vue 3"></a>
+  <a href="compose.local.yaml"><img src="https://img.shields.io/badge/PostgreSQL-18-336791?logo=postgresql&amp;logoColor=white" alt="PostgreSQL 18"></a>
+  <a href="#本机-docker"><img src="https://img.shields.io/badge/Docker-Compose-1966C8?logo=docker&amp;logoColor=white" alt="Docker Compose"></a>
+</p>
 
-社区版采用 [Apache 2.0 许可证](LICENSE)，目前处于开发预览阶段。首个试点场景是企业内部知识库问答。[使用 Docker 在本机试用](#本机-docker)
+<p align="center">
+  <strong>AnyAISec</strong> 是一款可自部署的开源 AI 安全工具，保护 AI 应用、智能体和敏感数据。<br>
+  <strong>AnyAISec</strong> is an open-source, self-hosted tool for securing AI apps, agents, and data.
+</p>
 
-The community edition is a developer preview licensed under the [Apache License 2.0](LICENSE). The first pilot focuses on answering questions using an internal knowledge base. [Try it locally with Docker](#本机-docker)
+<p align="center">
+  <a href="#本机-docker"><strong>快&#8288;速&#8288;开&#8288;始&nbsp;·&nbsp;Quick&nbsp;start</strong></a> &emsp;
+  <a href="#主要功能--key-features">功&#8288;能&nbsp;·&nbsp;Features</a> &emsp;
+  <a href="#ai-安全接入--ai-security-integrations">接&#8288;入&nbsp;·&nbsp;Integrations</a> &emsp;
+  <a href="https://github.com/hjh006/AnyAISec/issues/new">提&#8288;需&#8288;求&nbsp;·&nbsp;Feedback</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+    <img src="docs/screenshots/overview-light.png" width="100%" alt="工作区概览，展示 AI 运行决策、策略拦截和安全事件 · Workspace overview showing AI decisions, policy blocks, and security events">
+  </picture>
+</p>
+
+<table>
+  <tr>
+    <th width="50%" align="center">防护中心 · Defense&nbsp;Center</th>
+    <th width="50%" align="center">分类分级 · Data&nbsp;classification</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defense-dark.png">
+        <img src="docs/screenshots/defense-light.png" width="100%" alt="按优先级查看风险预警和网关阻断结果 · Review alerts by priority and see which requests the gateway blocked">
+      </picture>
+    </td>
+    <td align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/classification-dark.png">
+        <img src="docs/screenshots/classification-light.png" width="100%" alt="按数据属性和敏感级别查看资产分布 · Explore assets by data category and sensitivity level">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  演练数据 · Demo data &nbsp; <a href="docs/screenshots/">查看原图 · Originals</a>
+</p>
+
+## 项目简介 · About AnyAISec
+
+赤翎帮助团队管理 AI 应用和智能体的访问权限，检测模型输入输出中的敏感信息，并追踪数据流向。社区版采用 [Apache 2.0 许可证](LICENSE)，目前处于开发预览阶段。首个试点场景是企业内部知识库问答。
+
+AnyAISec helps teams manage permissions for AI applications and agents, detect sensitive information in model inputs and outputs, and trace where data goes. The community edition is a developer preview licensed under the [Apache License 2.0](LICENSE). The first pilot focuses on answering questions using an internal knowledge base.
 
 项目不定期更新。欢迎[在 GitHub Issues 提需求或反馈问题](https://github.com/hjh006/AnyAISec/issues/new)。简单说说你的使用场景和希望实现的效果即可。请勿公开密钥、个人信息或内部数据。
 
