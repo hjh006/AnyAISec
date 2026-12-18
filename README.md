@@ -32,6 +32,83 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="#security">AI&nbsp;安&#8288;全&nbsp;·&nbsp;Security</a> &emsp;
+  <a href="#data-security">数&#8288;据&#8288;安&#8288;全&nbsp;·&nbsp;Data&nbsp;security</a> &emsp;
+  <a href="#gateway">AI&nbsp;网&#8288;关&nbsp;·&nbsp;Gateway</a> &emsp;
+  <a href="#trace">调&#8288;用&#8288;链&nbsp;·&nbsp;Trace</a>
+</p>
+
+## 主要功能 · Key features
+
+**客服智能体能查到客户邮箱，就能把它传给工具吗？** 检索资料和调用工具需要分别授权。以下截图使用本地模拟数据，展示一次知识库问答中的权限检查、模型调用和预警调查。
+
+**If a support agent can read a customer’s email address, can it pass that address to a tool?** Retrieval and tool use require separate permissions. This local demo uses synthetic data to follow a knowledge base query through access checks, a model request, and an alert investigation.
+
+<a name="security"></a>
+
+### AI 安全工作台 · AI Security Workbench
+
+**智能体可以执行哪些操作？** 例如，允许客服助手查询工单，发送邮件则需要独立审批。先盘点应用和端侧 AI 工具，再限定可执行的动作、目标和参数，发布前用[回归测试](docs/ai-security-regression.md)验证策略。
+
+**What can the agent do?** A support agent might be allowed to look up a ticket but need independent approval to send an email. Inventory applications and AI tools on endpoints, restrict actions by target and parameters, and [run regression tests](docs/ai-security-regression.md) before publishing a policy.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ai-security-dark.png">
+    <img src="docs/screenshots/ai-security-light.png" width="100%" alt="AI 安全工作台中的应用盘点、工具动作权限、独立审批与回归测试入口 · AI Security Workbench with app inventory, tool permissions, approvals, and regression tests">
+  </picture>
+</p>
+
+<a name="data-security"></a>
+
+### AI 数据安全工作台 · AI Data Security Workbench
+
+**换一个身份，还能查到同一张工单吗？** 用两个权限不同的账号检索同一份资料，撤销访问权限后再查一次。检查模型输入和输出，确认哪些敏感信息可以发给模型，哪些可以出现在答复中。[知识库与数据防护](docs/ai-data-security-capabilities.md)
+
+**Can a different user retrieve the same ticket?** Try the same query with two accounts that have different permissions. Revoke access and try again. Check model inputs and outputs to see which sensitive data may reach the model or appear in the reply. [Knowledge base and data protection](docs/ai-data-security-capabilities.md)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ai-data-security-dark.png">
+    <img src="docs/screenshots/ai-data-security-light.png" width="100%" alt="AI 数据安全工作台中的知识库检索授权、身份核对和模型输入输出检查 · AI Data Security Workbench with retrieval permissions, caller identity, and model input and output checks">
+  </picture>
+</p>
+
+<a name="gateway"></a>
+
+### AI 网关 · AI Gateway
+
+**请求走了哪条模型渠道？** 配置渠道，为应用选择可用模型并设置每分钟的请求数和令牌数上限。签发应用密钥、发起测试请求后，用请求 ID 在[调用审计](docs/ai-gateway-enterprise.md)中核对实际渠道和处理结果。
+
+**Which route did the request take?** Configure a provider route, choose the models the app can use, and set per-minute request and token limits. Issue an application key and send a test request. Look up its ID in the [audit log](docs/ai-gateway-enterprise.md) to verify the route and outcome.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ai-gateway-dark.png">
+    <img src="docs/screenshots/ai-gateway-light.png" width="100%" alt="AI 网关的四步接入流程，从配置模型渠道到验证应用调用 · AI Gateway setup from provider configuration and app authorization to key issuance and request verification">
+  </picture>
+</p>
+
+<a name="trace"></a>
+
+### 预警调查 · Alert investigation
+
+**同一个邮箱出现了两次。** 这次演练中，[防护中心](docs/ai-defense.md)在第 2 步的知识库检索结果和第 4 步的 MCP 工具参数中识别出同一邮箱地址。图中的蓝色弧线连接了这两次命中。判断是否发生外泄，还需核对接收方、授权范围和实际执行记录。
+
+**The same email address appeared twice.** In this demo, the [Defense Center](docs/ai-defense.md) matched an address in the retrieval results at step 2 with an argument passed to an MCP tool at step 4. The blue arc connects the two matches. Check the recipient, permissions, and execution records before concluding that data was disclosed.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/call-trace-dark.png">
+    <img src="docs/screenshots/call-trace-light.png" width="704" alt="演练调用链中第 2 步检索结果与第 4 步 MCP 工具参数的邮箱匹配 · The trace links matching email addresses in step 2 retrieval results and step 4 MCP tool arguments">
+  </picture>
+</p>
+
+从防护中心按优先级筛选预警，再到分类分级页面查看相关资产的数据类别和敏感级别。
+
+Triage alerts by priority in the Defense Center, then check the data categories and sensitivity levels of the assets involved.
+
 <table>
   <tr>
     <th width="50%" align="center">防护中心 · Defense&nbsp;Center</th>
@@ -54,34 +131,24 @@
 </table>
 
 <p align="center">
-  演练数据 · Demo data &nbsp; <a href="docs/screenshots/">查看原图 · Originals</a>
+  <a href="docs/screenshots/README.md">查看全部原图 · Full-size screenshots</a>
 </p>
 
 ## 项目简介 · About AnyAISec
 
-赤翎帮助团队管理 AI 应用和智能体的访问权限，检测模型输入输出中的敏感信息，并追踪数据流向。社区版采用 [Apache 2.0 许可证](LICENSE)，目前处于开发预览阶段。首个试点场景是企业内部知识库问答。
+赤翎社区版采用 [Apache 2.0 许可证](LICENSE)，目前处于开发预览阶段。首个试点场景是企业内部知识库问答。实际防护范围取决于接入的身份服务、数据来源和执行点。
 
-AnyAISec helps teams manage permissions for AI applications and agents, detect sensitive information in model inputs and outputs, and trace where data goes. The community edition is a developer preview licensed under the [Apache License 2.0](LICENSE). The first pilot focuses on answering questions using an internal knowledge base.
+The community edition is a developer preview licensed under the [Apache License 2.0](LICENSE). The first pilot focuses on questions about an internal knowledge base. Protection depends on the identity services, data sources, and enforcement points you connect.
 
 项目不定期更新。欢迎[在 GitHub Issues 提需求或反馈问题](https://github.com/hjh006/AnyAISec/issues/new)。简单说说你的使用场景和希望实现的效果即可。请勿公开密钥、个人信息或内部数据。
 
 We release updates as needed, with no fixed schedule. [Request a feature or report a problem on GitHub Issues](https://github.com/hjh006/AnyAISec/issues/new). Tell us what you’re trying to do and what you’d like to see happen. Please keep credentials, personal information, and internal data out of public issues.
 
-## 主要功能 · Key features
-
-### AI 安全 · AI security
-
-接入应用、模型、身份服务和网关，观测 API 调用，管理运行策略和智能体权限，执行发布前回归检查，处置并审计安全事件。
-
-Connect applications, models, identity services, and gateways. Monitor API calls, set runtime policies and agent permissions, run regression checks before releases, and handle security incidents with an audit trail.
-
-### AI 数据安全 · AI data security
-
-发现数据并分类分级，管理知识库访问权限，检查模型输入输出，追踪数据流向，调查数据外发并评估处理活动的合规性。可从已接入的库表、目录、文件、API 和终端收集证据。
-
-Discover and classify data, manage knowledge base access, inspect model inputs and outputs, trace data flows, investigate outbound transfers, and assess compliance. Collect evidence from connected database tables, catalogs, files, APIs, and endpoints.
-
 ### 检查与审计 · Checks and audits
+
+从已接入的库表、目录、文件、API 和终端收集证据，追踪数据流向和外发情况，评估处理活动的合规性。发布策略后，通过[运行回执](docs/ai-security-runtime-evidence.md)核对执行点实际采取的动作。
+
+Collect evidence from connected tables, catalogs, files, APIs, and endpoints. Trace outbound data flows and assess compliance for each processing activity. After publishing a policy, use [runtime receipts](docs/ai-security-runtime-evidence.md) to verify what each enforcement point did.
 
 工作区登记的 AI 处理活动和关联资产决定检查范围。你可以按资产或活动查询台账、检查、评估和报告。负责人可关联已发布的 AI 应用，按应用标识和发布目录摘要核对客户侧运行回执。
 
