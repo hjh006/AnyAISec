@@ -1,0 +1,145 @@
+name: AnyAISec package smoke
+on:
+  push:
+    branches: [ci/anyaisec-package-smoke-20261219]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0, already pinned by upstream Verify
+        with:
+          ref: afedf4dc909cf96a99d44a091148cd4aa4149e54
+          persist-credentials: false
+          path: pinned-source
+      - name: Build and check no-source candidate
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/pinned-source"
+          package="$RUNNER_TEMP/anyaisec-package"
+          test "$(git -C "$src" rev-parse HEAD)" = afedf4dc909cf96a99d44a091148cd4aa4149e54
+          test "$(uname -m)" = x86_64
+          docker compose version
+          mkdir -m 700 "$package"
+          sed -e '/^    build: \.$/d' \
+              -e 's|^    image: scarlet-plume-local:dev$|    image: anyaisec-package-smoke:afedf4dc909c\n    platform: linux/amd64\n    pull_policy: never|' \
+              "$src/compose.local.yaml" > "$package/compose.yaml"
+          grep -Fxq '    image: anyaisec-package-smoke:afedf4dc909c' "$package/compose.yaml"
+          if grep -Eq '^[[:space:]]*build:' "$package/compose.yaml"; then
+            echo 'Unexpected source build in package Compose.'
+            exit 1
+          fi
+          cp "$src/LICENSE" "$package/LICENSE"
+          image=anyaisec-package-smoke:afedf4dc909c
+          if ! docker build --platform linux/amd64 --tag "$image" "$src" > "$RUNNER_TEMP/anyaisec-build.log" 2>&1; then
+            echo 'Docker build failed (last 40 lines, before any synthetic credentials were created).'
+            tail -n 40 "$RUNNER_TEMP/anyaisec-build.log"
+            exit 1
+          fi
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          docker image inspect --format '{{.Id}}' "$image" > "$package/IMAGE-ID"
+          docker save "$image" | gzip -n > "$package/anyaisec-linux-amd64.image.tar.gz"
+          (
+            cd "$package"
+            sha256sum compose.yaml LICENSE IMAGE-ID anyaisec-linux-amd64.image.tar.gz > SHA256SUMS
+          )
+          du -h "$package/anyaisec-linux-amd64.image.tar.gz"
+          docker image rm "$image" >/dev/null
+          if docker image inspect "$image" >/dev/null 2>&1; then
+            echo 'Build image tag was not removed.'
+            exit 1
+          fi
+      - name: Load, install, sign in and check persistence
+        run: |
+          set -euo pipefail
+          umask 077
+          package="$RUNNER_TEMP/anyaisec-package"
+          buyer=$(mktemp -d "$RUNNER_TEMP/anyaisec-buyer.XXXXXX")
+          cp "$package"/{compose.yaml,LICENSE,IMAGE-ID,anyaisec-linux-amd64.image.tar.gz,SHA256SUMS} "$buyer/"
+          cd "$buyer"
+          sha256sum --check SHA256SUMS
+          docker load -i anyaisec-linux-amd64.image.tar.gz
+          image=anyaisec-package-smoke:afedf4dc909c
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$(cat IMAGE-ID)"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          project=anyaisec-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+          compose() { docker compose --project-name "$project" --env-file .env --file compose.yaml "$@"; }
+          cleanup() {
+            compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+            rm -f .env login.json cookie.jar session.json
+          }
+          db_secret=$(openssl rand -hex 32)
+          owner_secret=$(openssl rand -hex 32)
+          printf '::add-mask::%s\n' "$db_secret" "$owner_secret"
+          printf 'SCARLET_LOCAL_DB_PASSWORD=%s\n' "$db_secret" > .env
+          trap cleanup EXIT
+          unset db_secret
+          export SCARLET_BOOTSTRAP_USER=package-smoke-owner
+          export SCARLET_BOOTSTRAP_WORKSPACE=package-smoke
+          export SCARLET_BOOTSTRAP_WORKSPACE_NAME='AnyAISec synthetic package smoke'
+          export SCARLET_BOOTSTRAP_PASSWORD="$owner_secret"
+          unset owner_secret
+          python3 - <<'PY'
+          import json
+          import os
+          with open("login.json", "w") as f:
+              json.dump({
+                  "username": os.environ["SCARLET_BOOTSTRAP_USER"],
+                  "password": os.environ["SCARLET_BOOTSTRAP_PASSWORD"],
+              }, f)
+          PY
+          compose config --quiet
+          echo 'Starting pinned PostgreSQL'
+          compose up --detach --no-build --wait --wait-timeout 180 db >/dev/null 2>&1
+          echo 'Running migrations and synthetic workspace bootstrap'
+          compose run --rm -T app -local-docker -mode migrate >/dev/null 2>&1
+          compose run --rm -T \
+            -e SCARLET_BOOTSTRAP_USER -e SCARLET_BOOTSTRAP_WORKSPACE \
+            -e SCARLET_BOOTSTRAP_WORKSPACE_NAME -e SCARLET_BOOTSTRAP_PASSWORD \
+            app -local-docker -mode bootstrap >/dev/null 2>&1
+          unset SCARLET_BOOTSTRAP_PASSWORD
+          check_loopback_and_db() {
+            app=$(compose ps --quiet app)
+            db=$(compose ps --quiet db)
+            test -n "$app" && test -n "$db"
+            docker inspect --format '{{json .HostConfig.PortBindings}}' "$app" |
+              jq -e 'length == 1 and (."8080/tcp" | length == 1 and .[0].HostIp == "127.0.0.1" and .[0].HostPort == "8890")' >/dev/null
+            docker inspect --format '{{json .HostConfig.PortBindings}}' "$db" | jq -e '(. // {}) | length == 0' >/dev/null
+          }
+          base=http://127.0.0.1:8890
+          check_application() {
+            for route in /healthz /readyz; do
+              test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base$route")" = 204
+            done
+            test "$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$base/")" = 200
+            rm -f cookie.jar
+            test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' \
+              --cookie-jar cookie.jar --header "Origin: $base" --header 'Content-Type: application/json' \
+              --data-binary @login.json "$base/api/v1/session")" = 204
+            curl --silent --show-error --fail --max-time 15 --cookie cookie.jar \
+              --output session.json "$base/api/v1/session"
+            jq -e '.username == "package-smoke-owner" and any(.workspaces[]; .slug == "package-smoke" and .role == "owner")' session.json >/dev/null
+            test "$(curl --silent --show-error --max-time 15 --cookie cookie.jar --output /dev/null --write-out '%{http_code}' \
+              "$base/api/v1/workspaces/package-smoke/overview")" = 200
+          }
+          compose up --detach --no-build --wait --wait-timeout 180 app >/dev/null 2>&1
+          check_loopback_and_db
+          check_application
+          echo 'PASS: no-build image loads; health, readiness, login and workspace checks passed.'
+          app_before=$(compose ps --quiet app)
+          db_before=$(compose ps --quiet db)
+          # Do not remove volumes or repeat migrations/bootstrap in the persistence check.
+          compose down >/dev/null 2>&1
+          compose up --detach --no-build --wait --wait-timeout 180 app >/dev/null 2>&1
+          test "$app_before" != "$(compose ps --quiet app)"
+          test "$db_before" != "$(compose ps --quiet db)"
+          check_loopback_and_db
+          check_application
+          echo 'PASS: owner and workspace persisted through recreation of app and database containers.'
