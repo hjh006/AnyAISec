@@ -14,6 +14,10 @@ const aiObservationsPath = aiobserve.Path
 func (s *server) defenseRoutes(mux *http.ServeMux) {
 	const base = "/api/v1/workspaces/{slug}/ai-defense"
 	mux.HandleFunc("GET "+base, s.workspace(false, s.defenseOverview))
+	mux.HandleFunc("GET "+base+"/work", s.workspace(false, s.securityWorkList))
+	mux.HandleFunc("GET "+base+"/work/{id}", s.workspace(false, s.securityWorkDetail))
+	mux.HandleFunc("POST "+base+"/work", s.workspace(true, s.securityWorkRefer))
+	mux.HandleFunc("POST "+base+"/work/{id}/actions", s.workspace(false, s.securityWorkAct))
 	mux.HandleFunc("GET "+base+"/briefing", s.workspace(false, s.defenseBriefing))
 	mux.HandleFunc("POST "+base+"/briefing/advice", s.workspace(true, s.defenseAdvice))
 	mux.HandleFunc("GET "+base+"/landscape", s.workspace(false, s.defenseLandscape))

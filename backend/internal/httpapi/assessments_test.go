@@ -96,6 +96,37 @@ func TestAssessmentHTTPWorkspaceAndWorkflowBoundaries(t *testing.T) {
 			pia = v
 		}
 	}
+	custom := pia.Questions[0]
+	custom.Key, custom.Title, custom.Options = "local-question", "Local question", []string{"present", "none"}
+	def := store.AssessmentTemplateInput{Key: "local-pia", Title: "Local assessment", Kind: "pia", BaseRevisionID: pia.RevisionID, Questions: append(append([]store.AssessmentQuestion{}, pia.Questions...), custom)}
+	templatesPath := base + "/templates"
+	const origin = "https://console.invalid"
+	call("POST", templatesPath, def, reviewSession, origin, 403)
+	inherited := def
+	inherited.Key = "inherited-pia"
+	inherited.Questions = nil
+	baseCopy := contractDecode[store.AssessmentTemplate](t, call("POST", templatesPath, inherited, ownerSession, origin, 201))
+	if len(baseCopy.Questions) != len(pia.Questions) || len(baseCopy.Questions) == 0 {
+		t.Fatal("base questions not inherited")
+	}
+	badTemplate := def
+	badTemplate.Key = ""
+	call("POST", templatesPath, badTemplate, ownerSession, origin, 400)
+	draft := contractDecode[store.AssessmentTemplate](t, call("POST", templatesPath, def, ownerSession, origin, 201))
+	def.Revision = draft.Revision
+	dpath := fmt.Sprintf("%s/%d", templatesPath, draft.ID)
+	def.Title = "Revised assessment"
+	call("PUT", dpath+"/draft", def, reviewSession, origin, 403)
+	changed := contractDecode[store.AssessmentTemplate](t, call("PUT", dpath+"/draft", def, ownerSession, origin, 200))
+	call("PUT", dpath+"/draft", def, ownerSession, origin, 409)
+	publish := map[string]int64{"revision": changed.Revision}
+	call("POST", dpath+"/publish", publish, reviewSession, origin, 403)
+	call("POST", dpath+"/publish", map[string]int64{"revision": draft.Revision}, ownerSession, origin, 409)
+	published := contractDecode[store.AssessmentTemplate](t, call("POST", dpath+"/publish", publish, ownerSession, origin, 201))
+	disable := fmt.Sprintf("%s/%d/disable", templatesPath, published.ID)
+	call("POST", disable, nil, reviewSession, origin, 403)
+	call("POST", templatesPath+"/0/disable", nil, ownerSession, origin, 404)
+	call("POST", disable, nil, ownerSession, origin, 200)
 	asset, err := repo.CreateAsset(ctx, ws.ID, "Dataset", "sample", "Data")
 	must(err)
 	activity, err := repo.CreateActivity(ctx, ws.ID, owner.ID, store.ActivityInput{AssetID: asset.ID, Name: "Approved synthetic activity", Kind: "internal", Purpose: "Test effects"})
@@ -108,6 +139,17 @@ func TestAssessmentHTTPWorkspaceAndWorkflowBoundaries(t *testing.T) {
 	var created store.AssessmentDetail
 	must(json.Unmarshal(call("POST", base, input, ownerSession, "https://console.invalid", 201).Body.Bytes(), &created))
 	detailPath := fmt.Sprintf("%s/%d", base, created.ID)
+	answers := store.AssessmentAnswersInput{Revision: created.Revision, Answers: []store.AssessmentAnswer{{Key: "applicable", Value: "yes"}}}
+	call("PUT", detailPath+"/answers", answers, reviewSession, origin, 403)
+	saved := contractDecode[store.AssessmentDetail](t, call("PUT", detailPath+"/answers", answers, ownerSession, origin, 200))
+	call("PUT", detailPath+"/answers", answers, ownerSession, origin, 409)
+	refreshPolicy := store.AssessmentRefreshPolicy{Revision: saved.Revision, RefreshMinutes: 30, RefreshMode: "automatic"}
+	call("PUT", detailPath+"/refresh-policy", refreshPolicy, reviewSession, origin, 403)
+	created = contractDecode[store.AssessmentDetail](t, call("PUT", detailPath+"/refresh-policy", refreshPolicy, ownerSession, origin, 200))
+	if created.Revision <= saved.Revision || created.RefreshMinutes != 30 || len(created.Events) == 0 || created.Events[0].Action != "refresh_policy_changed" {
+		t.Fatal("policy not audited")
+	}
+	call("PUT", detailPath+"/refresh-policy", refreshPolicy, ownerSession, origin, 409)
 	const legacyText = "historical-assessment-private@example.invalid"
 	_, err = pool.Exec(ctx, `UPDATE plume.assessments SET title=$2,review_note=$2 WHERE id=$1`, created.ID, legacyText)
 	must(err)

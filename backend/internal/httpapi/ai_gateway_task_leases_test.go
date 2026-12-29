@@ -130,6 +130,7 @@ func TestTaskLeaseHTTPControlledRebindStrictContractAndRecoveryQueries(t *testin
 	}
 	identityHTTPRequest(t, f.handler, "POST", reviewPath, review, cookie, "", 409)
 	identityHTTPRequest(t, f.handler, "GET", base+"/credential-lease/history?limit=1", "", f.viewerCookie, "", 200)
+	identityHTTPRequest(t, f.handler, "GET", base+"/credential-bindings?limit=10", "", f.viewerCookie, "", 200)
 	identityHTTPRequest(t, f.handler, "GET", base+"/credential-bindings?limit=201", "", f.cookie, "", 400)
 	identityHTTPRequest(t, f.handler, "GET", base+"/credential-bindings?before=bad", "", f.cookie, "", 400)
 	// This action is authenticated by browser session and retains Origin checks.
@@ -221,6 +222,7 @@ func TestTaskLeaseHTTPMachineRenewalAndExactHistoricalComplete(t *testing.T) {
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal", body, nil, fresh.Token, 200)
 	completion := map[string]any{"leaseChainDigest": result.Lease.LeaseChainDigest, "leaseProtocolVersion": result.Lease.LeaseProtocolVersion, "taskStepId": fact.TaskStepID, "taskStepDigest": fact.TaskStepDigest, "kind": "model", "modelId": "model", "eventId": audit.EventID}
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal/complete-step", gatewayHTTPJSON(t, completion), nil, fresh.Token, 200)
+	verifyBehaviorReviewHTTP(t, f)
 	completion["applicationId"] = "evil"
 	identityHTTPRequest(t, f.handler, "POST", base+"/credential-renewal/complete-step", gatewayHTTPJSON(t, completion), nil, fresh.Token, 400)
 }

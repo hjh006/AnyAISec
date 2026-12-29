@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReferWork from './ReferWork.vue'
 import './runtime-workspaces.css'
 import TeamReference from './TeamReference.vue'
 import ResultReference from './ResultReference.vue'
@@ -31,6 +32,7 @@ import {
   operationsEventsQuery,
   operationsSeverityLabels,
   operationsSourceKinds,
+  generalSourceKinds,
   reconcileEnabledDeliveryTargetId,
   securityEventCategoryLabels,
   securityEventOutcomeLabels,
@@ -730,6 +732,7 @@ onBeforeUnmount(() => { lifetime.abort(); inspectionRequest?.abort(); detailRequ
               <div><dt>实际观测</dt><dd>{{ formatDate(selectedEvent.observedAt) }}</dd></div>
             </dl>
             <p>{{ selectedEvent.checkId ? '这里保留当时来源声明；当前检查状态另行核验。完整安全日志留在来源侧。' : '本条为来源活动审计，未生成风险检查。完整安全日志留在来源侧。' }}</p>
+            <ReferWork :key="selectedEvent.id" :workspace="workspace" kind="event" :id="selectedEvent.id" @session-expired="emit('sessionExpired')" />
             <a v-if="selectedEvent.checkId" class="button button-primary" :href="home + '/checks/' + selectedEvent.checkId">查看检查 #{{ selectedEvent.checkId }}</a>
 
             <section v-if="editor" class="ops-delivery-card glass-spotlight" aria-label="推送安全事件至下游接收方">
@@ -908,6 +911,17 @@ onBeforeUnmount(() => { lifetime.abort(); inspectionRequest?.abort(); detailRequ
             </div>
           </template>
           <details class="operations-record-history">
+            <summary>来源回执（{{ selected.receipts?.length ?? 0 }}）</summary>
+            <ol v-if="selected.receipts?.length" class="timeline">
+              <li v-for="entry in selected.receipts" :key="entry.revision">
+                <b>v{{ entry.revision }} · {{ entry.result.phase === 'rollback' ? '回滚' : '执行' }} · {{ controlResultLabel(entry.result.code) }}</b>
+                <p>来源发生于 {{ formatDate(entry.result.observedAt) }}，平台接收于 {{ formatDate(entry.receivedAt) }}</p>
+                <code style="overflow-wrap:anywhere">{{ entry.digest }}</code>
+              </li>
+            </ol>
+            <p v-else>暂无逐次回执。旧版本只保留最近结果，无法据此确认更早阶段。</p>
+          </details>
+          <details>
             <summary>审批与执行记录<template v-if="selected.events?.length">（{{ selected.events.length.toLocaleString('zh-CN') }}）</template></summary>
             <ol v-if="selected.events?.length" class="timeline">
               <li v-for="(entry, index) in selected.events" :key="index">
@@ -930,11 +944,11 @@ onBeforeUnmount(() => { lifetime.abort(); inspectionRequest?.abort(); detailRequ
             <ResultReference v-if="source.ownerTeam?.startsWith('team-')" :value="source.ownerTeam" label="责任团队" />
             <template v-else>{{ teamLabel(source.ownerTeam) }}</template>
           </span>
-        </th><td>{{ operationsSourceKinds[source.kind] || source.kind }}<span v-if="source.scope?.jobId" class="table-secondary mono">采集任务 #{{ source.scope.jobId }} · {{ source.scope.database }} / {{ source.scope.schemas?.join('、') }}</span></td><td class="table-date">{{ source.lastSeen ? formatDate(source.lastSeen) : '尚无记录' }}</td><td><span class="badge" :class="source.revokedAt ? 'status-draft' : 'status-verified'">{{ source.revokedAt ? '已撤销' : '已配置' }}</span></td><td class="table-actions"><button v-if="owner && !source.revokedAt" class="button button-secondary" type="button" @click="revokeTarget = source; revokeError = ''">撤销令牌</button><span v-else class="table-secondary">—</span></td></tr></tbody></table></div><p v-else class="empty-state">尚未接入安全事件或 PostgreSQL 权限执行来源。</p></section>
+        </th><td>{{ operationsSourceKinds[source.kind] || source.kind }}<a v-if="source.kind === 'aidr'" class="table-link table-secondary" :href="home + '/aidr?tab=sources'">查看 AIDR 来源</a><span v-if="source.scope?.jobId" class="table-secondary mono">采集任务 #{{ source.scope.jobId }} · {{ source.scope.database }} / {{ source.scope.schemas?.join('、') }}</span></td><td class="table-date">{{ source.lastSeen ? formatDate(source.lastSeen) : '尚无记录' }}</td><td><span class="badge" :class="source.revokedAt ? 'status-draft' : 'status-verified'">{{ source.revokedAt ? '已撤销' : '已配置' }}</span></td><td class="table-actions"><button v-if="owner && !source.revokedAt" class="button button-secondary" type="button" @click="revokeTarget = source; revokeError = ''">撤销令牌</button><span v-else class="table-secondary">—</span></td></tr></tbody></table></div><p v-else class="empty-state">尚未接入安全事件或 PostgreSQL 权限执行来源。</p></section>
       <aside class="context-rail">      <section v-if="sourceForm && owner" id="operations-source-form" class="panel" aria-labelledby="operations-source-title"><div class="panel-heading"><h2 id="operations-source-title">新增集成来源</h2></div><form class="operations-form" @submit.prevent="createSource"><p v-if="sourceError || choicesError" class="message message-error operations-full" role="alert">{{ sourceError || choicesError }}</p><div class="field"><label for="operations-source-name">来源代号</label>
         <input id="operations-source-name" v-model.trim="sourceDraft.name" class="mono" maxlength="39" required autocomplete="off"
           spellcheck="false" pattern="source-[a-f0-9]{32}" aria-describedby="operations-name-hint">
-        <p id="operations-name-hint" class="field-hint">已生成随机代号。可替换为客户侧的 source- 加 32 位小写十六进制字符。</p></div><div class="field"><label for="operations-source-kind">用途</label><select id="operations-source-kind" v-model="sourceDraft.kind" @change="sourceDraft.jobId = ''"><option v-for="(label, key) in operationsSourceKinds" :key="key" :value="key">{{ label }}</option></select></div><TeamReference id="operations-source-team" v-model="sourceDraft.ownerTeam" /><div v-if="sourceDraft.kind === 'postgres_control'" class="field"><label for="operations-source-job">绑定 PostgreSQL 采集任务</label><select id="operations-source-job" v-model="sourceDraft.jobId" required :disabled="choicesLoading"><option value="">请选择已有托管任务</option><option v-for="job in pgJobs" :key="job.id" :value="String(job.id)">#{{ job.id }} · {{ job.source }}</option></select></div><p v-if="selectedPgJob && sourceDraft.kind === 'postgres_control'" class="operations-scope operations-full">绑定范围只读：{{ selectedPgJob.managed?.host }}:{{ selectedPgJob.managed?.port }} / {{ selectedPgJob.managed?.database }} / {{ selectedPgJob.managed?.schemas.join('、') }}。执行器在客户侧提供数据库凭据。</p><div class="form-actions operations-full"><button class="button button-secondary" type="button" :disabled="sourceSaving" @click="sourceForm = false">取消</button><button class="button button-primary" type="submit" :disabled="sourceSaving || choicesLoading">{{ sourceSaving ? '创建中…' : '创建并签发令牌' }}</button></div></form></section>
+        <p id="operations-name-hint" class="field-hint">已生成随机代号。可替换为客户侧的 source- 加 32 位小写十六进制字符。</p></div><div class="field"><label for="operations-source-kind">用途</label><select id="operations-source-kind" v-model="sourceDraft.kind" @change="sourceDraft.jobId = ''"><option v-for="(label, key) in generalSourceKinds" :key="key" :value="key">{{ label }}</option></select></div><TeamReference id="operations-source-team" v-model="sourceDraft.ownerTeam" /><div v-if="sourceDraft.kind === 'postgres_control'" class="field"><label for="operations-source-job">绑定 PostgreSQL 采集任务</label><select id="operations-source-job" v-model="sourceDraft.jobId" required :disabled="choicesLoading"><option value="">请选择已有托管任务</option><option v-for="job in pgJobs" :key="job.id" :value="String(job.id)">#{{ job.id }} · {{ job.source }}</option></select></div><p v-if="selectedPgJob && sourceDraft.kind === 'postgres_control'" class="operations-scope operations-full">绑定范围只读：{{ selectedPgJob.managed?.host }}:{{ selectedPgJob.managed?.port }} / {{ selectedPgJob.managed?.database }} / {{ selectedPgJob.managed?.schemas.join('、') }}。执行器在客户侧提供数据库凭据。</p><div class="form-actions operations-full"><button class="button button-secondary" type="button" :disabled="sourceSaving" @click="sourceForm = false">取消</button><button class="button button-primary" type="submit" :disabled="sourceSaving || choicesLoading">{{ sourceSaving ? '创建中…' : '创建并签发令牌' }}</button></div></form></section>
       <section v-if="issued" class="panel operations-token-panel" aria-labelledby="operations-token-title"><div class="panel-heading"><h2 id="operations-token-title">来源令牌 · 仅显示这一次</h2></div><div class="operations-body"><p>请将令牌存入来源侧的秘密管理工具，再关闭此区域。</p><div class="field"><label for="operations-token">{{ issued.source.name }} 的访问令牌</label><input id="operations-token" ref="tokenInput" class="mono" :value="issued.token" :type="showToken ? 'text' : 'password'" readonly autocomplete="off" spellcheck="false" @focus="tokenInput?.select()"></div><div class="form-actions"><button type="button" class="button button-secondary" @click="showToken = !showToken">{{ showToken ? '遮挡令牌' : '临时显示' }}</button><button type="button" class="button button-secondary" @click="showToken = false; issued = null; copyNotice = ''">我已保存，关闭显示</button><button type="button" class="button button-primary" @click="copyToken">复制令牌</button></div><p v-if="copyNotice" role="status">{{ copyNotice }}</p></div></section>
       <section v-if="revokeTarget" class="panel" aria-labelledby="operations-revoke-title"><div class="panel-heading"><h2 id="operations-revoke-title">撤销 {{ revokeTarget.name }} 的令牌</h2></div><div class="operations-body"><p>撤销后，该来源不能继续上报或领取新的处置指令。已有处置的实际回滚结果仍须核对来源回执。</p><p v-if="revokeError" class="message message-error" role="alert">{{ revokeError }}</p><div class="form-actions"><button type="button" class="button button-secondary" :disabled="revoking" @click="revokeTarget = null">取消</button><button type="button" class="button button-danger" :disabled="revoking" @click="revokeSource">{{ revoking ? '撤销中…' : '确认撤销令牌' }}</button></div></div></section>
       <details class="panel operations-protocol"><summary>接入协议与执行边界</summary><div class="operations-body"><p>安全事件由已授权的来源上报，页面不提供手工构造事件的入口。仅发送规则、范围、窗口计数与观测时间，原始安全日志保留在来源侧。</p><p>接收地址：<code>{{ sourceEndpoint }}</code>。使用 <code>Authorization: Bearer</code> 认证，事件标识用于幂等去重。</p><p>Wazuh / 规范化事件可通过 <code>scarlet-event-bridge</code> 转发，将令牌放在环境变量 <code>SCARLET_OPERATIONS_TOKEN</code>。示例命令从标准输入读取来源数据：</p><pre data-copy-enhanced="true"><code>{{ bridgeCommand }}</code></pre><p>来源上报 <code>observed</code> 表示发现信号；<code>cleared</code> 表示在同一来源的后续窗口未再检出，仍按证据时序完成整改复测与独立复核。</p><p>PostgreSQL 执行来源绑定已配置的采集任务，平台只下发范围内的表级权限动作；执行器在客户侧使用数据库凭据，审批后的指令与回执分别留档。</p></div></details>

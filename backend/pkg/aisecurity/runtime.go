@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
+	"github.com/hjh006/scarlet-plume/backend/pkg/workloadidentity"
 )
 
 type Identity struct {
@@ -224,13 +225,17 @@ func (h *runtimeHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		respond(w, 401, map[string]string{"code": "authentication_required"})
 		return
 	}
-	sum := sha256.Sum256([]byte(strings.TrimPrefix(auth, "Bearer ")))
-	identity, authErr := h.authenticate(in.Context(), hex.EncodeToString(sum[:]))
+	credentialHash := workloadidentity.CredentialDigest(strings.TrimPrefix(auth, "Bearer "), in.TLS)
+	if credentialHash == "" {
+		respond(w, 401, map[string]string{"code": "authentication_required"})
+		return
+	}
+	identity, authErr := h.authenticate(in.Context(), credentialHash)
 	if authErr != nil {
 		respond(w, 401, map[string]string{"code": "authentication_required"})
 		return
 	}
-	in = in.WithContext(context.WithValue(in.Context(), gatewayCredentialHashKey{}, hex.EncodeToString(sum[:])))
+	in = in.WithContext(context.WithValue(in.Context(), gatewayCredentialHashKey{}, credentialHash))
 	if len(in.Header.Values("Content-Type")) != 1 || in.Header.Get("Content-Type") != "application/json" || len(in.Header.Values("Content-Encoding")) > 1 || in.Header.Get("Content-Encoding") != "" {
 		respond(w, 415, map[string]string{"code": "json_uncompressed_required"})
 		return
@@ -639,6 +644,11 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		req.Header.Set("Mcp-Name", r.Action)
 		setMCPArtifactExpectation(req.Header, artifact)
 	}
+	// One admission permits one dispatch. bytes.Reader installs GetBody and
+	// net/http treats Idempotency-Key as permission to replay on a reused
+	// connection if the reply is lost. Keep the downstream deduplication key
+	// but make this POST non-rewindable, including native and MCP tool calls.
+	req.GetBody = nil
 	req.Header.Set("Idempotency-Key", d.RequestDigest)
 	if target.Authorization != "" {
 		req.Header.Set("Authorization", target.Authorization)
@@ -796,8 +806,8 @@ func (h *runtimeHandler) forward(w http.ResponseWriter, in *http.Request, r Requ
 		return
 	}
 	if cacheable {
-		if err := h.options.Cache.Put(in.Context(), scope, raw); err != nil { /* A cache write never changes a checked provider result. */
-		}
+		// Failure to cache never changes a checked provider result.
+		_ = h.options.Cache.Put(in.Context(), scope, raw)
 	}
 	if !h.fresh(in.Context(), r, d) || in.Context().Err() != nil {
 		// Release failure does not replace the already recorded execution result.

@@ -36,6 +36,9 @@
 !backend/cmd/endpoint-package/**
 !backend/cmd/ai-security-agent/
 !backend/cmd/ai-security-agent/**
+!backend/cmd/aidr-collector/
+!backend/cmd/aidr-collector/*.go
+!backend/cmd/aidr-collector/package.sh
 !backend/cmd/ai-observer/
 !backend/cmd/ai-observer/**
 !backend/cmd/ai-agent-inventory/
@@ -63,6 +66,7 @@
 !web/index.html
 !web/tsconfig.json
 !web/vite.config.ts
+!web/build-release.mjs
 !web/src/
 !web/src/**
 !governance/
@@ -72,10 +76,17 @@
 governance/static/downloads/scarlet-macos-discovery.zip
 governance/static/downloads/scarlet-macos-discovery.pkg
 !extension/
+!extension/browser-ai-dlp/
+!extension/browser-ai-dlp/pack.py
+!extension/browser-ai-dlp/content.js
+!extension/browser-ai-dlp/inspection.js
+!extension/browser-ai-dlp/aidr.js
+!extension/browser-ai-dlp/manifest.json
 !extension/browser-field-labeler/
 !extension/browser-field-labeler/**
 !docs/
 !docs/endpoint-channel-enforcement.md
+!docs/managed-browser-ai-dlp.md
 !docs/endpoint-ai-discovery.md
 !endpoint/macos-discovery/
 !endpoint/macos-discovery/README.md
@@ -112,6 +123,7 @@ governance/static/downloads/scarlet-macos-discovery.pkg
 !docs/windows-clipboard-session.md
 !docs/host-protection.md
 !docs/ai-defense.md
+!docs/aidr-signals.md
 **/.DS_Store
 **/.env
 **/.env.*

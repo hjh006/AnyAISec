@@ -13,6 +13,8 @@ import (
 
 func (s *server) dataSecurityRoutes(mux *http.ServeMux) {
 	const base = "/api/v1/workspaces/{slug}/data-security"
+	mux.HandleFunc("GET "+base+"/transfers", s.workspace(false, s.transferReview))
+	mux.HandleFunc("POST "+base+"/transfers/domains", s.workspace(true, s.transferDomain))
 	mux.HandleFunc("GET "+base+"/events", s.workspace(false, s.dataSecurityEvents))
 	mux.HandleFunc("GET "+base+"/cases", s.workspace(false, s.dataSecurityCases))
 	mux.HandleFunc("POST "+base+"/cases", s.workspace(true, s.createDataSecurityCase))

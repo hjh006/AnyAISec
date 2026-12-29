@@ -212,6 +212,16 @@ Browser field labeling supports user-authorized collection, suggests matching Op
 
 Each module documents the versions, formats, and authorization paths its connectors, checks, and actions support. Test allow, deny, revocation, and failure cases in your environment. Synthetic tests cannot establish production coverage or detection accuracy.
 
+## AIDR · Osiris · Spear of Judgment
+
+[AIDR](docs/aidr.md) 和 [Osiris](docs/tracewing.md) 是工作区侧栏中的独立模块，与「AI 安全」「AI 网关」并列。AIDR 关联受管网关、终端、浏览器与安全平台的运行信号，支持受控响应。[采集器指南](docs/aidr-signals.md)介绍各通道接入方法。Osiris 可独立核验工作区防护配置，也可按运行线索建档、复测并导出脱敏报告。
+
+Open **AIDR** and **Osiris** directly from the workspace sidebar alongside AI Security and AI Gateway. AIDR correlates gateway, endpoint, browser and security events and supports policy-controlled response. Osiris checks workspace controls even without collectors. It also supports evidence review, retesting and redacted investigation reports.
+
+[Spear of Judgment](docs/spear.md) 独立运行。后台对受管网关的签名拒绝去重，每次处置或升级均需通过十项检查。专用工作负载可跨短期凭据关联，从限流、单凭据隔离到身份冻结和受管终端联动共五级，自动执行并恢复。已有绑定默认保留单凭据模式。共享、关键业务和演练用途不参与自动处置。终端联动需另行配置专用设备和[本地适配器](docs/spear-edr.md)。
+
+**Spear of Judgment** correlates signed gateway denials across short-lived credentials for a dedicated workload. All ten checks must pass for each automatic response or escalation. Five levels cover rate limits, credential isolation, identity freezes and optional managed endpoint containment, with automatic recovery. Existing bindings retain single-credential protection by default. Shared, critical and exercise workloads are excluded. Endpoint actions require an authorized local adapter and a dedicated device.
+
 ## AI 安全接入 · AI security integrations
 
 功能和适用范围见[能力范围](docs/ai-data-security-capabilities.md)、[控制面](docs/ai-security-control-plane.md)、[执行器](docs/ai-security-runtime.md)、[运行回执](docs/ai-security-runtime-evidence.md)与[版本化回归门禁](docs/ai-security-regression.md)。系统分别记录控制台评估、来源报告和独立复测。发布配置后，仍需确认执行点是否已接入。

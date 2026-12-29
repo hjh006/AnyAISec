@@ -381,6 +381,13 @@ func (s *server) receiveSecurityEvent(w http.ResponseWriter, r *http.Request, di
 		operationsFailure(w, err)
 		return
 	}
+	if v := r.Header.Values("X-Scarlet-Endpoint-Delivery"); len(v) > 0 {
+		if len(v) != 1 || v[0] != "replay" || input.DataContext == nil || input.DataContext.Endpoint == nil {
+			operationsFailure(w, store.ErrInvalid)
+			return
+		}
+		input.EndpointReplay = true
+	}
 	event, replayed, err := s.store.ReceiveSecurityEvent(r.Context(), digest, input)
 	if err != nil {
 		operationsFailure(w, err)

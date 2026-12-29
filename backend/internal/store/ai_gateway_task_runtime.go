@@ -87,6 +87,9 @@ func gatewayCheckTaskScope(ctx context.Context, tx pgx.Tx, in gatewaygovernance.
 		return
 	}
 	if currentAuthority {
+		if err = spearTaskAllowed(ctx, tx, ws, credential, in); err != nil {
+			return
+		}
 		if err = checkDefenseHold(ctx, tx, ws, credential); err != nil {
 			return
 		}

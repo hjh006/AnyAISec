@@ -60,7 +60,11 @@ func (s *Store) SecurityOverview(ctx context.Context, workspaceID, actorID int64
 		if _, err := checkRole(ctx, tx, workspaceID, actorID, false); err != nil {
 			return err
 		}
-		out.GeneratedAt = time.Now().UTC()
+		var err error
+		out.GeneratedAt, err = aiSnapshotTime(ctx, tx)
+		if err != nil {
+			return err
+		}
 		coverage, _, err := readAIPublishedCoverage(ctx, tx, workspaceID, out.GeneratedAt)
 		if err != nil {
 			return err

@@ -31,7 +31,7 @@ func runRetentionCycle(ctx context.Context, jobs []retentionJob) {
 				if ctx.Err() == nil {
 					slog.Warn("gateway retention cleanup failed", "job", job.name)
 				}
-			} else if n == job.limit {
+			} else if n >= job.limit {
 				next = append(next, job)
 			}
 		}
@@ -42,6 +42,9 @@ func runRetentionCycle(ctx context.Context, jobs []retentionJob) {
 func runGatewayResultMaintenance(ctx context.Context, st *store.Store) {
 	jobs := []retentionJob{
 		{"results", 500, st.PruneExpiredResults},
+		{"aidr_signals", 500, st.PruneExpiredAIDRSignals},
+		{"verification", 500, st.PruneExpiredVerifications},
+		{"security_work", 500, st.MaintainSecurityWork},
 		{"cache", 1000, st.PruneExpiredGatewayCache},
 		{"rate_windows", 1000, st.PruneExpiredGatewayRateWindows},
 	}

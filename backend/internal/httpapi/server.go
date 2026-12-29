@@ -1,3 +1,4 @@
+// Package httpapi serves workspace sessions, administrative APIs and authenticated node traffic.
 package httpapi
 
 import (
@@ -17,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/aidrsignal"
 	"github.com/hjh006/scarlet-plume/backend/internal/classificationai"
 	"github.com/hjh006/scarlet-plume/backend/internal/managed"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
@@ -169,14 +171,14 @@ func machineWrite(r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case aiObservationsPath, alertPath + "/ack", applicationResultsPath, gatewayRuntimePath,
-		otlpResultsPath, CryptoTransformPath, endpointAIResultsPath:
+		otlpResultsPath, CryptoTransformPath, endpointAIResultsPath, aidrsignal.Path:
 		return len(r.Header.Values("Origin")) == 0
 	case aiSecurityRuntimePath, applicationObservationsPath, automationRunPath, inventoryPreflightPath,
 		feedPreflightPath, listenerHeartbeatPath, store.ArtifactCheckPath, legacyGatewayRuntimePath,
 		otlpRuntimePath, CatalogDiscoveryClaimPath, CatalogDiscoveryPreflightPath, CatalogDiscoveryRunPath,
 		securityEventsPath, hostProtectionSnapshotsPath, legacyHostProtectionSnapshotsPath, runtimeControlReceiptsPath,
 		postgresControlClaimPath, postgresControlReceiptsPath, apiValidationClaimPath, apiValidationResultPath,
-		classificationDeliveryClaimPath, classificationDeliveryReceiptPath, legacyCryptoTransformPath, endpointHeartbeatPath,
+		classificationDeliveryClaimPath, classificationDeliveryReceiptPath, modelDesiredPath, modelAdoptedPath, legacyCryptoTransformPath, endpointHeartbeatPath,
 		endpointReceiptsPath, endpointSessionEventsPath, endpointAIDiscoveryPath:
 		return true
 	}

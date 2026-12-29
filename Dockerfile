@@ -3,7 +3,8 @@ WORKDIR /src/web
 RUN apk add --no-cache python3
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
-COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/index.html web/tsconfig.json web/vite.config.ts web/build-release.mjs ./
+COPY backend/internal/store/migrations/ /src/backend/internal/store/migrations/
 COPY web/src/ ./src/
 COPY extension/browser-field-labeler/ /src/extension/browser-field-labeler/
 COPY governance/static/ /src/governance/static/
@@ -35,6 +36,10 @@ RUN go build -trimpath -o /out/scarlet-ai-observer ./cmd/ai-observer
 COPY docs/ai-defense.md /src/docs/ai-defense.md
 COPY LICENSE /src/LICENSE
 RUN sh cmd/ai-observer/package.sh /downloads
+COPY docs/aidr-signals.md docs/managed-browser-ai-dlp.md /src/docs/
+COPY extension/browser-ai-dlp/ /src/extension/browser-ai-dlp/
+RUN go build -trimpath -o /out/aidr-collector ./cmd/aidr-collector \
+    && sh cmd/aidr-collector/package.sh /downloads
 RUN go build -trimpath -o /out/scarlet-ai-agent-inventory ./cmd/ai-agent-inventory
 RUN go build -trimpath -o /out/scarlet-ai-security-receipts ./cmd/ai-security-receipts
 RUN go build -trimpath -o /out/scarlet-ai-document-file-source ./cmd/ai-document-file-source
@@ -80,7 +85,7 @@ WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
 COPY --from=frontend /src/web/dist/ /app/web/
 COPY --from=backend /downloads/ /app/web/downloads/
-COPY docs/endpoint-channel-enforcement.md docs/endpoint-ai-discovery.md docs/windows-native-endpoint-observation.md docs/windows-enterprise-native-controls.md docs/windows-clipboard-session.md /app/web/downloads/
+COPY docs/endpoint-channel-enforcement.md docs/managed-browser-ai-dlp.md docs/endpoint-ai-discovery.md docs/windows-native-endpoint-observation.md docs/windows-enterprise-native-controls.md docs/windows-clipboard-session.md /app/web/downloads/
 COPY endpoint/macos-discovery/README.md /app/web/downloads/macos-discovery-deployment.md
 RUN set -eu; \
     cd /app/web/downloads; \

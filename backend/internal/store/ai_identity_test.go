@@ -12,7 +12,7 @@ import (
 func identityFixture(t *testing.T) (assessmentSourceFixture, IdentitySettings, string) {
 	t.Helper()
 	f := assessmentSourceTestStore(t)
-	c, e := f.repo.SaveIdentitySettings(t.Context(), f.ws.ID, f.user.ID, IdentitySettings{Enabled: true, Issuer: "https://idp.example.invalid/tenant", ClientID: "test-client", ClientSecretRef: "env:SCARLET_IDP_TEST_SECRET", SCIMEnabled: true, DefaultRole: "viewer", GroupRoles: map[string]string{"operations": "operator"}})
+	_, e := f.repo.SaveIdentitySettings(t.Context(), f.ws.ID, f.user.ID, IdentitySettings{Enabled: true, Issuer: "https://idp.example.invalid/tenant", ClientID: "test-client", ClientSecretRef: "env:SCARLET_IDP_TEST_SECRET", SCIMEnabled: true, DefaultRole: "viewer", GroupRoles: map[string]string{"operations": "operator"}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -20,7 +20,7 @@ func identityFixture(t *testing.T) (assessmentSourceFixture, IdentitySettings, s
 	if e = f.repo.RotateIdentitySCIMToken(t.Context(), f.ws.ID, f.user.ID, h); e != nil {
 		t.Fatal(e)
 	}
-	c, e = f.repo.IdentitySettings(t.Context(), f.ws.ID, f.user.ID)
+	c, e := f.repo.IdentitySettings(t.Context(), f.ws.ID, f.user.ID)
 	if e != nil {
 		t.Fatal(e)
 	}

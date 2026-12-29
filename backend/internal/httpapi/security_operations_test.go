@@ -337,7 +337,7 @@ func TestSecurityOperationsHTTPBoundariesAndSourceCredentials(t *testing.T) {
 	if len(commands.Items) != 1 || commands.Items[0].ID != action.ID || commands.Items[0].Spec.Route != observations[0].Route {
 		t.Fatal("approved gateway command missing")
 	}
-	receipt := store.ControlReceipt{ActionID: action.ID, Revision: action.Revision, Result: store.ControlResult{Phase: "apply", Success: true, Code: "route_blocked", ObservedAt: time.Now().UTC()}}
+	receipt := store.ControlReceipt{ActionID: action.ID, Revision: action.Revision, Result: store.ControlResult{Phase: "apply", Success: true, Code: "route_blocked", ObservedAt: commands.Items[0].IssuedAt}}
 	badReceipt := receipt
 	badReceipt.Result.Code = "free-form SQL or raw request is not a result code"
 	badRaw, _ := json.Marshal(badReceipt)
@@ -346,6 +346,7 @@ func TestSecurityOperationsHTTPBoundariesAndSourceCredentials(t *testing.T) {
 	raw, _ = json.Marshal(receipt)
 	call("POST", runtimeControlReceiptsPath, "", gatewayToken, string(raw), "", 200)
 	call("POST", runtimeControlReceiptsPath, "", gatewayToken, string(raw), "", 200)
+	originalApply := string(raw)
 	receipt.Result.ObservedAt = receipt.Result.ObservedAt.Add(time.Microsecond)
 	raw, _ = json.Marshal(receipt)
 	call("POST", runtimeControlReceiptsPath, "", gatewayToken, string(raw), "", 409)
@@ -364,6 +365,14 @@ func TestSecurityOperationsHTTPBoundariesAndSourceCredentials(t *testing.T) {
 		t.Fatal("operator or rollback note persisted")
 	}
 
+	rollback, _ := json.Marshal(store.ControlReceipt{ActionID: action.ID, Revision: action.Revision, Result: store.ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: action.UpdatedAt}})
+	call("POST", runtimeControlReceiptsPath, "", gatewayToken, string(rollback), "", 200)
+	call("POST", runtimeControlReceiptsPath, "", gatewayToken, originalApply, "", 200)
+	var history store.ControlAction
+	must(json.Unmarshal(call("GET", path, viewer, "", "", "", 200).Body.Bytes(), &history))
+	if history.Status != "rolled_back" || len(history.Receipts) != 2 || history.Receipts[0].Result.Code != "route_blocked" || history.Receipts[1].Result.Code != "route_released" || history.Receipts[0].Digest == history.Receipts[1].Digest {
+		t.Fatalf("independent receipt history incomplete: %+v", history.Receipts)
+	}
 	// Only the customer-side projection may cross the intake boundary.
 	// Rejected attempts must not consume the later valid event identity.
 	const privateCanary = "fixture-private-marker"

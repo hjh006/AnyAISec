@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
 
 const runtimeBaselinePath = "/api/v1/workspaces/{slug}/api-security/runtime/sources/{source}/contract"
 
 func (s *server) runtimeBaselineRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+runtimeBaselinePath+"/history", s.workspace(false, s.runtimeContractHistory))
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		mux.HandleFunc(method+" "+runtimeBaselinePath, s.workspace(method != http.MethodGet, s.runtimeBaseline))
 	}
@@ -81,8 +83,9 @@ func (s *server) runtimeBaseline(w http.ResponseWriter, r *http.Request, user st
 
 func decodeRuntimeBaseline(raw []byte) (store.RuntimeRouteBaseline, error) {
 	var wire struct {
-		KeyRef     string `json:"keyRef"`
-		Complete   bool   `json:"complete"`
+		Review     *runtimesecurity.ContractScan `json:"review,omitempty"`
+		KeyRef     string                        `json:"keyRef"`
+		Complete   bool                          `json:"complete"`
 		Operations []struct {
 			Method     string `json:"method"`
 			RouteRef   string `json:"routeRef"`
@@ -94,7 +97,7 @@ func decodeRuntimeBaseline(raw []byte) (store.RuntimeRouteBaseline, error) {
 	if err := jsonv2.Unmarshal(raw, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return store.RuntimeRouteBaseline{}, store.ErrInvalid
 	}
-	result := store.RuntimeRouteBaseline{KeyRef: wire.KeyRef, Complete: wire.Complete, Operations: make([]store.RuntimeBaselineOperation, 0, len(wire.Operations))}
+	result := store.RuntimeRouteBaseline{Review: wire.Review, KeyRef: wire.KeyRef, Complete: wire.Complete, Operations: make([]store.RuntimeBaselineOperation, 0, len(wire.Operations))}
 	for _, op := range wire.Operations {
 		if op.Deprecated == nil {
 			return store.RuntimeRouteBaseline{}, store.ErrInvalid
@@ -119,4 +122,31 @@ func runtimeBaselineFailure(w http.ResponseWriter, err error) {
 	default:
 		storeFailure(w, err)
 	}
+}
+
+func (s *server) runtimeContractHistory(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	source, err := strconv.ParseInt(r.PathValue("source"), 10, 64)
+	if err != nil || source < 1 {
+		runtimeBaselineFailure(w, store.ErrNotFound)
+		return
+	}
+	q, err := exactQuery(r, "revision")
+	if err != nil {
+		runtimeBaselineFailure(w, store.ErrInvalid)
+		return
+	}
+	var revision int64
+	if q.Has("revision") {
+		revision, err = strconv.ParseInt(q.Get("revision"), 10, 64)
+		if err != nil || revision < 1 || strconv.FormatInt(revision, 10) != q.Get("revision") {
+			runtimeBaselineFailure(w, store.ErrInvalid)
+			return
+		}
+	}
+	out, err := s.store.ContractHistory(r.Context(), ws.ID, u.ID, source, revision)
+	if err != nil {
+		runtimeBaselineFailure(w, err)
+		return
+	}
+	respond(w, 200, out)
 }

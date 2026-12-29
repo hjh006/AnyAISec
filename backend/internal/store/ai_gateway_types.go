@@ -206,17 +206,18 @@ type GatewayResolveInput struct {
 	ModelDiscovery bool   `json:"modelDiscovery,omitempty"`
 }
 type GatewayIdentity struct {
-	RepairRevision int64               `json:"repairRevision,omitempty"`
-	RequireTask    bool                `json:"requireTask,omitempty"`
-	OpenModelIDs   []string            `json:"openModelIds"`
-	Fallbacks      map[string][]string `json:"fallbacks"`
-	ToolIDs        []string            `json:"toolIds"`
-	ModelIDs       *[]string           `json:"modelIds,omitempty"`
-	CatalogDigest  string              `json:"catalogDigest"`
-	ConfigRevision int64               `json:"configRevision"`
-	CredentialID   int64               `json:"credentialId"`
-	ApplicationID  string              `json:"applicationId"`
-	PrincipalID    string              `json:"principalId"`
+	SpearRequestKey string              `json:"spearRequestKey,omitempty"`
+	RepairRevision  int64               `json:"repairRevision,omitempty"`
+	RequireTask     bool                `json:"requireTask,omitempty"`
+	OpenModelIDs    []string            `json:"openModelIds"`
+	Fallbacks       map[string][]string `json:"fallbacks"`
+	ToolIDs         []string            `json:"toolIds"`
+	ModelIDs        *[]string           `json:"modelIds,omitempty"`
+	CatalogDigest   string              `json:"catalogDigest"`
+	ConfigRevision  int64               `json:"configRevision"`
+	CredentialID    int64               `json:"credentialId"`
+	ApplicationID   string              `json:"applicationId"`
+	PrincipalID     string              `json:"principalId"`
 }
 
 // GatewayDeniedEvent is metadata-only and has no reservation or billing fields.

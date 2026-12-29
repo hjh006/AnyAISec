@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AIDataLinks from './AIDataLinks.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Activity } from './activity'
 import type { AIWorkflowEvidenceScope, AIWorkflowKind } from './ai-workflows'
@@ -136,6 +137,7 @@ onBeforeUnmount(() => controller.abort())
         <button v-if="state.applications.length" type="submit" class="button button-primary" :disabled="busy || !draft || (binding?.current && draft === binding.applicationId)">保存应用关联</button>
         <button v-if="binding" type="button" class="button button-secondary" :disabled="busy" @click="save('')">解除关联</button>
       </form>
+      <AIDataLinks :key="state.binding?.revision ?? 0" :workspace="workspace" :activity="activity" @session-expired="emit('sessionExpired')" />
     </template>
   </section>
 </template>

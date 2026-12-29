@@ -15,6 +15,7 @@ type EndpointCapability struct {
 	Privilege    string   `json:"privilege,omitempty"`
 }
 type EndpointHeartbeatInput struct {
+	OSVersion    string               `json:"osVersion,omitempty"`
 	DeviceRef    string               `json:"deviceRef"`
 	OS           string               `json:"os"`
 	AgentVersion string               `json:"agentVersion"`

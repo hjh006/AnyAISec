@@ -1,0 +1,218 @@
+[
+  {
+    "route": "POST /api/v1/ai-security/agent-inventory/kubernetes",
+    "expectedStatus": 410,
+    "role": "Kubernetes 来源",
+    "component": "命名空间引用采集器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/ai-security/agent-inventory/kubernetes/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/application-agent/observations",
+    "expectedStatus": 410,
+    "role": "应用节点",
+    "component": "应用配置采集器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/application-agent/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/endpoint/ai-discovery",
+    "expectedStatus": 410,
+    "role": "终端节点",
+    "component": "终端盘点代理",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/endpoint/ai-discovery/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/internal/ai-gateway/cache/get",
+    "expectedStatus": 410,
+    "role": "无",
+    "component": "网关",
+    "minimumProtocol": "停用",
+    "replacement": "",
+    "guidance": "完整回答禁止上传，存量失效入口仍可用"
+  },
+  {
+    "route": "POST /api/v1/internal/ai-gateway/cache/put",
+    "expectedStatus": 410,
+    "role": "无",
+    "component": "网关",
+    "minimumProtocol": "停用",
+    "replacement": "",
+    "guidance": "完整回答禁止上传，存量失效入口仍可用"
+  },
+  {
+    "route": "POST /api/v1/internal/ai-gateway/events",
+    "expectedStatus": 410,
+    "role": "网关节点",
+    "component": "网关",
+    "minimumProtocol": "results-v1",
+    "replacement": "POST /api/v1/internal/ai-gateway/results",
+    "guidance": "仅提交结构化结果"
+  },
+  {
+    "route": "POST /api/v1/internal/ai-gateway/settle",
+    "expectedStatus": 410,
+    "role": "网关节点",
+    "component": "网关",
+    "minimumProtocol": "results-v1",
+    "replacement": "POST /api/v1/internal/ai-gateway/results",
+    "guidance": "仅提交结构化结果"
+  },
+  {
+    "route": "POST /api/v1/runtime/crypto-transforms",
+    "expectedStatus": 410,
+    "role": "转换证据来源",
+    "component": "链路引用 SDK",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/runtime/crypto-transforms/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/runtime/gateway",
+    "expectedStatus": 410,
+    "role": "运行来源",
+    "component": "日志采集器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/runtime/gateway/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/runtime/otlp/v1/traces",
+    "expectedStatus": 410,
+    "role": "运行来源",
+    "component": "OTLP 本地接收器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/runtime/otlp/results",
+    "guidance": "原始观测留在客户侧"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/api-security/scans",
+    "expectedStatus": 410,
+    "role": "网关节点",
+    "component": "本地投影器",
+    "minimumProtocol": "results-v1",
+    "replacement": "POST /api/v1/internal/ai-gateway/results",
+    "guidance": "统计种类 openapi_scan，历史记录只读"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/automation/managed/jobs",
+    "expectedStatus": 503,
+    "role": "owner",
+    "component": "发现节点",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/discovery/sources",
+    "guidance": "标准服务关闭托管执行，先完成来源迁移"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/automation/managed/jobs/{job}/run",
+    "expectedStatus": 503,
+    "role": "owner",
+    "component": "发现节点",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/discovery/sources/{id}/run",
+    "guidance": "标准服务关闭托管执行，先完成来源迁移"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/automation/managed/test",
+    "expectedStatus": 503,
+    "role": "发现节点",
+    "component": "发现节点",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/discovery-agent/results/preflight",
+    "guidance": "标准服务关闭托管执行，先完成来源迁移"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/browser-annotations",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "浏览器投影器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/browser-annotations/results",
+    "guidance": "页面代号与字段槽号"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/browser-annotations/match",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "浏览器投影器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/browser-annotations/results/match",
+    "guidance": "页面代号与字段槽号"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/checks/{check}/evidence",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "证据采集器",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/checks/{check}/evidence/results",
+    "guidance": "仅限结果"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/classification/knowledge",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "控制面",
+    "minimumProtocol": "v1 引用路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/classification/knowledge/references",
+    "guidance": "提交引用和版本"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/classification/training/models",
+    "expectedStatus": 410,
+    "role": "网关节点",
+    "component": "本地投影器",
+    "minimumProtocol": "results-v1",
+    "replacement": "POST /api/v1/internal/ai-gateway/results",
+    "guidance": "统计种类 classification_training，历史记录只读"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/discovery/rules",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "控制面",
+    "minimumProtocol": "v1 引用路径",
+    "replacement": "POST /api/v1/workspaces/{slug}/discovery/rules/references",
+    "guidance": "提交引用和版本"
+  },
+  {
+    "route": "POST /api/v1/workspaces/{slug}/discovery/rules/test",
+    "expectedStatus": 410,
+    "role": "网关节点",
+    "component": "本地投影器",
+    "minimumProtocol": "results-v1",
+    "replacement": "POST /api/v1/internal/ai-gateway/results",
+    "guidance": "统计种类 rule_calibration，历史记录只读"
+  },
+  {
+    "route": "PUT /api/v1/workspaces/{slug}/ai-gateway/finops/{reservationId}/invoice",
+    "expectedStatus": 410,
+    "role": "owner",
+    "component": "控制面",
+    "minimumProtocol": "停用",
+    "replacement": "",
+    "guidance": "只读历史财务记录，新账单在供应商侧核对"
+  },
+  {
+    "route": "PUT /api/v1/workspaces/{slug}/automation/managed/jobs/{job}",
+    "expectedStatus": 503,
+    "role": "owner",
+    "component": "发现节点",
+    "minimumProtocol": "v1 结果路径",
+    "replacement": "PUT /api/v1/workspaces/{slug}/discovery/sources/{id}",
+    "guidance": "标准服务关闭托管执行，先完成来源迁移"
+  },
+  {
+    "route": "PUT /api/v1/workspaces/{slug}/classification/knowledge/{id}",
+    "expectedStatus": 410,
+    "role": "owner / operator",
+    "component": "控制面",
+    "minimumProtocol": "v1 引用路径",
+    "replacement": "PUT /api/v1/workspaces/{slug}/classification/knowledge/references/{id}",
+    "guidance": "提交引用和版本"
+  }
+]

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/classificationml"
 	"github.com/hjh006/scarlet-plume/backend/internal/collector"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/internal/telemetryref"
@@ -188,6 +189,7 @@ func runOnce(ctx context.Context, cfg configuration, client *http.Client) (bool,
 	return true, nil
 }
 func main() {
+	modelDir := flag.String("model-dir", "", "sync a local classification model directory instead of forwarding webhook deliveries")
 	platform := flag.String("url", os.Getenv("SCARLET_URL"), "Approved Scarlet platform base URL")
 	endpoint := flag.String("endpoint", os.Getenv("SCARLET_DELIVERY_ENDPOINT"), "Exact approved receiver URL")
 	once := flag.Bool("once", false, "Process one eligible delivery")
@@ -199,6 +201,17 @@ func main() {
 	if err := cfg.setReferenceKey(os.Getenv("SCARLET_DELIVERY_REF_KEY_HEX")); err != nil {
 		log.Fatal(err)
 	}
+	var modelKey []byte
+	node := os.Getenv("SCARLET_CLASSIFICATION_NODE_REF")
+	if *modelDir != "" {
+		var err error
+		modelKey, err = collector.CatalogReferenceKey(os.Getenv("SCARLET_CLASSIFICATION_MODEL_KEY_HEX"))
+		if err != nil || *interval > time.Minute || !classificationml.IsRef(node) || !classificationml.PrivateDirectory(*modelDir) || strings.EqualFold(node, hex.EncodeToString(modelKey)) || bytes.Equal(modelKey, cfg.ReferenceKey) {
+			log.Fatal("model sync requires a separate key, private directory, node reference and at most 60s interval")
+		}
+		cfg.Endpoint = cfg.Platform
+		cfg.ReceiverToken = ""
+	}
 	client, e := newClient(cfg)
 	if e != nil {
 		log.Fatal(e)
@@ -207,7 +220,12 @@ func main() {
 		log.Fatal("interval must be at least 1s")
 	}
 	for {
-		worked, e := runOnce(context.Background(), cfg, client)
+		var worked bool
+		if *modelDir != "" {
+			worked, e = syncModel(context.Background(), cfg, client, *modelDir, node, modelKey)
+		} else {
+			worked, e = runOnce(context.Background(), cfg, client)
+		}
 		if e != nil {
 			log.Print(e)
 		} else if worked {

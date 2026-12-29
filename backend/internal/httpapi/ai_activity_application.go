@@ -66,3 +66,40 @@ func (s *server) putAIActivityApplication(w http.ResponseWriter, r *http.Request
 	}
 	respond(w, http.StatusOK, out)
 }
+
+func (s *server) activityDataLinks(w http.ResponseWriter, r *http.Request, user store.User, workspace store.Workspace) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, e := positiveID(r.PathValue("activity"))
+	if e != nil {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	if r.Method == http.MethodPost {
+		var in store.DataLinkCommand
+		if !readGovernanceJSON(w, r, &in, 2048) {
+			return
+		}
+		result, e := s.store.ChangeAIDataLink(r.Context(), workspace.ID, user.ID, id, in)
+		if e != nil {
+			operationsFailure(w, e)
+			return
+		}
+		respond(w, http.StatusOK, map[string]int64{"id": result})
+		return
+	}
+	q, e := exactQuery(r, "before")
+	var before int64
+	if e == nil && q.Has("before") {
+		before, e = positiveID(q.Get("before"))
+	}
+	if e != nil {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	out, e := s.store.AIDataLinks(r.Context(), workspace.ID, user.ID, id, before)
+	if e != nil {
+		operationsFailure(w, e)
+		return
+	}
+	respond(w, http.StatusOK, out)
+}

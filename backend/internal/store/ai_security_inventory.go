@@ -126,7 +126,11 @@ func (s *Store) AISecurityInventory(ctx context.Context, ws, actor int64) (out A
 		out.Models = inventoryEntries(draft.Configuration.Models, published.Models, inventoryModel)
 		out.Tools = inventoryEntries(draft.Configuration.Tools, published.Tools, inventoryTool)
 
-		coverage, applicationCoverage, err := readAIPublishedCoverage(ctx, tx, ws, time.Now().UTC())
+		asOf, err := aiSnapshotTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		coverage, applicationCoverage, err := readAIPublishedCoverage(ctx, tx, ws, asOf)
 		if err != nil {
 			return err
 		}
@@ -158,6 +162,14 @@ func (s *Store) AISecurityInventory(ctx context.Context, ws, actor int64) (out A
 		return inventoryActivities(ctx, tx, ws, &out, enabledPublishedIDs, appIndices)
 	})
 	return out, storeError(err)
+}
+
+// Use the clock that records last_seen and received_at for every coverage
+// window. Comparing them to the API host clock can hide fresh receipts.
+func aiSnapshotTime(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `SELECT transaction_timestamp()`).Scan(&at)
+	return at.UTC(), err
 }
 
 // readAIPublishedCoverage counts distinct enabled applications in the published

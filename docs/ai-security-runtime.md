@@ -385,9 +385,12 @@ Audit or configuration unavailability before execution denies the operation.
 successfully and passed the implemented output guard. It is not independent
 verification of a business side effect or proof that the caller received the
 response. A timeout, incomplete response or post-execution audit failure can
-leave an upstream side effect **unknown**. Output is suppressed; the nonce stays
-consumed. The service neither claims rollback nor automatically retries the
-action. Catalog/ACL/approval changes detected after execution also suppress
+leave an upstream side effect **unknown**. Output is suppressed and the nonce stays
+consumed. The runtime keeps the upstream idempotency key but disables transport
+replay of execution requests, including on reused connections. A gateway tool
+receipt with an unknown outcome creates a review for that reservation. Receipt
+replay only reconciles the record. It cannot restart execution or roll back
+the tool. Catalog/ACL/approval changes detected after execution also suppress
 output but cannot undo a side effect already performed upstream.
 
 The platform's separate runtime-event source/forwarder can ingest these

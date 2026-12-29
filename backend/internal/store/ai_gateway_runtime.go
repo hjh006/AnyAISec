@@ -34,7 +34,7 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 	var refused bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var ws int64
-		if e := tx.QueryRow(ctx, `SELECT c.workspace_id,c.id,c.application_id FROM plume.ai_gateway_credentials c JOIN plume.workspaces w ON w.id=c.workspace_id WHERE w.slug=$1 AND c.token_hash=$2 AND c.enabled AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())`, in.WorkspaceSlug, in.TokenHash).Scan(&ws, &out.CredentialID, &out.ApplicationID); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT c.workspace_id,c.id,c.application_id FROM plume.ai_gateway_credentials c JOIN plume.workspaces w ON w.id=c.workspace_id WHERE w.slug=$1 AND c.token_hash=$2 AND c.enabled AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) FOR SHARE OF c`, in.WorkspaceSlug, in.TokenHash).Scan(&ws, &out.CredentialID, &out.ApplicationID); e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrForbidden
 			}
@@ -57,8 +57,20 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 			// Commit only the witness before returning an unconditional denial.
 			return e
 		}
+		access, e := spearForCredential(ctx, tx, ws, out.CredentialID)
+		if e != nil {
+			return e
+		}
+		if access.level >= 2 {
+			refused = true
+			return access.witness(ctx, tx, ws)
+		}
+		out.SpearRequestKey = access.key
 		if out.RepairRevision, e = defenseRepairRevision(ctx, tx, ws, out.CredentialID, cfg.Revision); e != nil {
 			return e
+		}
+		if access.level == 1 {
+			out.RepairRevision = access.id
 		}
 		for _, a := range cfg.Applications {
 			if a.ID == out.ApplicationID && a.Enabled {
@@ -78,6 +90,9 @@ func (s *Store) ResolveGateway(ctx context.Context, in GatewayResolveInput) (out
 				out.ToolIDs = append([]string{}, a.ToolIDs...)
 				if policy.registered {
 					out.ToolIDs = slices.DeleteFunc(out.ToolIDs, func(id string) bool { return !slices.Contains(policy.toolIDs, id) })
+				}
+				if access.level == 1 {
+					out.ToolIDs = []string{}
 				}
 				out.CatalogDigest = cfg.CatalogDigest
 				out.Fallbacks = map[string][]string{}
@@ -166,6 +181,14 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		if refused, e = witnessDefenseHold(ctx, tx, ws, credID); e != nil || refused {
 			return e
 		}
+		access, e := spearForCredential(ctx, tx, ws, credID)
+		if e != nil {
+			return e
+		}
+		if !access.permits(in) {
+			refused = true
+			return access.witness(ctx, tx, ws)
+		}
 		toolFact := gatewaygovernance.TaskCheckInput{TargetRef: in.TargetRef, TaskContext: in.TaskContext, ApprovalID: in.ApprovalID, RequestID: in.RequestID, RequestDigest: in.RequestDigest, Kind: in.Kind, CatalogDigest: in.CatalogDigest, ApplicationID: in.ApplicationID, PrincipalID: in.PrincipalID, ModelID: in.ModelID, ToolID: in.ToolID, Action: in.Action, Target: in.Target}
 		toolPolicy, e := gatewayCurrentCatalogPolicy(ctx, tx, ws, toolFact, true)
 		if e != nil {
@@ -183,6 +206,9 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		repair, e := defenseRepairRevision(ctx, tx, ws, credID, c.Revision)
 		if e != nil {
 			return e
+		}
+		if access.level == 1 {
+			repair = access.id
 		}
 		if repair != in.RepairRevision {
 			return ErrForbidden
@@ -259,6 +285,17 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		if !errors.Is(e, pgx.ErrNoRows) {
 			return e
 		}
+		if access.level == 1 {
+			if provider.ResponseFormat != "openai_chat" {
+				return ErrForbidden
+			}
+			if e = access.capacity(ctx, tx, ws); e != nil {
+				return e
+			}
+			if e = access.witness(ctx, tx, ws); e != nil {
+				return e
+			}
+		}
 		if e = gatewayAuthorizeAttempt(ctx, tx, ws, in, c, provider); e != nil {
 			return e
 		}
@@ -282,17 +319,9 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		if e = gatewayTaskReserve(ctx, tx, ws, in, cost); e != nil {
 			return e
 		}
-		window, e := gatewayNow(ctx, tx)
+		window, e := chargeGatewayWindow(ctx, tx, ws, *app, tokens)
 		if e != nil {
 			return e
-		}
-		var requests, windowTokens int64
-		e = tx.QueryRow(ctx, `SELECT requests,tokens FROM plume.ai_gateway_windows WHERE workspace_id=$1 AND application_id=$2 AND window_start=$3`, ws, appID, window).Scan(&requests, &windowTokens)
-		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-			return e
-		}
-		if requests >= app.RequestsPerMinute || windowTokens > app.TokensPerMinute-tokens {
-			return ErrGatewayRate
 		}
 		id, e := gatewayRandomID()
 		if e != nil {
@@ -316,17 +345,12 @@ func (s *Store) AuthorizeGateway(ctx context.Context, in GatewayAuthorizeInput) 
 		if e = useTenantQuota(ctx, tx, ws, "gateway", 1); e != nil {
 			return e
 		}
-		_, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_reservations(id,workspace_id,application_id,credential_id,request_id,request_hash,model_id,reserved_micros,reserved_tokens,input_price,output_price,authorized,window_start,parent_request_id,root_model_id,attempt,previous_reservation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, id, ws, appID, credID, in.RequestID, requestHash, in.ModelID, cost, tokens, inputPrice, outputPrice, raw, window, in.ParentRequestID, in.RootModelID, in.Attempt, in.PreviousReservationID)
-		if e != nil {
-			return storeError(e)
+		var writes pgx.Batch
+		writes.Queue(`INSERT INTO plume.ai_gateway_reservations(id,workspace_id,application_id,credential_id,request_id,request_hash,model_id,reserved_micros,reserved_tokens,input_price,output_price,authorized,window_start,parent_request_id,root_model_id,attempt,previous_reservation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, id, ws, appID, credID, in.RequestID, requestHash, in.ModelID, cost, tokens, inputPrice, outputPrice, raw, window, in.ParentRequestID, in.RootModelID, in.Attempt, in.PreviousReservationID).Exec(oneGatewayRow)
+		if cost != 0 {
+			writes.Queue(`UPDATE plume.ai_gateway_accounts SET reserved_micros=reserved_micros+$3 WHERE workspace_id=$1 AND application_id=$2`, ws, appID, cost).Exec(oneGatewayRow)
 		}
-		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_accounts SET reserved_micros=reserved_micros+$3 WHERE workspace_id=$1 AND application_id=$2`, ws, appID, cost); e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_windows(workspace_id,application_id,window_start,requests,tokens) VALUES($1,$2,$3,1,$4) ON CONFLICT(workspace_id,application_id,window_start) DO UPDATE SET requests=ai_gateway_windows.requests+1,tokens=ai_gateway_windows.tokens+EXCLUDED.tokens`, ws, appID, window, tokens); e != nil {
-			return e
-		}
-		return identityAudit(ctx, tx, ws, 0, "gateway.call_reserved", id, gatewayCallSummary{Version: 1, Kind: in.Kind, CredentialID: credID, Revision: c.Revision, ReservedTokens: tokens, ReservedMicros: cost, Attempt: in.Attempt})
+		return storeError(identityAuditAfter(ctx, tx, &writes, ws, 0, "gateway.call_reserved", id, gatewayCallSummary{Version: 1, Kind: in.Kind, CredentialID: credID, Revision: c.Revision, ReservedTokens: tokens, ReservedMicros: cost, Attempt: in.Attempt}))
 	})
 	if refused {
 		return GatewayAuthorization{}, ErrForbidden
@@ -440,46 +464,54 @@ func settleGatewayTx(ctx context.Context, tx pgx.Tx, in GatewaySettlement) error
 	if !errors.Is(e, pgx.ErrNoRows) {
 		return e
 	}
-	if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_runtime_events(workspace_id,event_id,reservation_id,event_hash) VALUES($1,$2,$3,$4)`, ws, audit.EventID, in.ReservationID, digest); e != nil {
-		return storeError(e)
-	}
-	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_reservations SET last_audit=$3,provider_usage=COALESCE(provider_usage,$4::jsonb) WHERE workspace_id=$1 AND id=$2`, ws, in.ReservationID, raw, audit.ProviderUsage); e != nil {
-		return e
-	}
-	if admission.Kind == "model" && audit.Execution.Attempted && (audit.Execution.Outcome == "succeeded" || audit.Execution.Outcome == "failed" && slices.Contains([]int{429, 502, 503, 504}, audit.Execution.HTTPStatus)) {
-		failed := audit.Execution.Outcome != "succeeded"
-		if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_route_health(workspace_id,provider_id,failures,open_until,last_outcome) VALUES($1,$2,$3,NULL,$4) ON CONFLICT(workspace_id,provider_id) DO UPDATE SET failures=CASE WHEN $3=0 THEN 0 ELSE ai_gateway_route_health.failures+1 END,open_until=CASE WHEN $3=0 THEN NULL WHEN ai_gateway_route_health.failures+1>=3 THEN clock_timestamp()+interval '30 seconds' ELSE ai_gateway_route_health.open_until END,last_outcome=$4`, ws, admission.ProviderID, map[bool]int{true: 1, false: 0}[failed], audit.Execution.Outcome); e != nil {
-			return e
-		}
-	}
-	if audit.Execution.Attempted && audit.Execution.Outcome != "succeeded" {
-		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_reservations SET state='unknown' WHERE workspace_id=$1 AND id=$2`, ws, in.ReservationID); e != nil {
-			return e
-		}
-		return recordGatewayTerminalAudit(ctx, tx, ws, "gateway.call_unknown", in.ReservationID, *audit, 0, 0)
-	}
 	if state == "unknown" && !audit.Execution.Attempted {
 		return ErrConflict
 	}
-	// A successful execution consumes the fixed quote. A proven pre-dispatch rejection releases it.
+	// Keep the account, reservation and audit lock order. Batch the writes
+	// only after verifying the prior event, contract pins and terminal facts.
+	var writes pgx.Batch
+	writes.Queue(`INSERT INTO plume.ai_gateway_runtime_events(workspace_id,event_id,reservation_id,event_hash)
+		VALUES($1,$2,$3,$4)`, ws, audit.EventID, in.ReservationID, digest).Exec(oneGatewayRow)
+	if admission.Kind == "model" && audit.Execution.Attempted && (audit.Execution.Outcome == "succeeded" || audit.Execution.Outcome == "failed" && slices.Contains([]int{429, 502, 503, 504}, audit.Execution.HTTPStatus)) {
+		failed := audit.Execution.Outcome != "succeeded"
+		writes.Queue(`INSERT INTO plume.ai_gateway_route_health(workspace_id,provider_id,failures,open_until,last_outcome) VALUES($1,$2,$3,NULL,$4) ON CONFLICT(workspace_id,provider_id) DO UPDATE SET failures=CASE WHEN $3=0 THEN 0 ELSE ai_gateway_route_health.failures+1 END,open_until=CASE WHEN $3=0 THEN NULL WHEN ai_gateway_route_health.failures+1>=3 THEN clock_timestamp()+interval '30 seconds' ELSE ai_gateway_route_health.open_until END,last_outcome=$4`, ws, admission.ProviderID, map[bool]int{true: 1, false: 0}[failed], audit.Execution.Outcome).Exec(oneGatewayRow)
+	}
+	if audit.Execution.Attempted && audit.Execution.Outcome != "succeeded" {
+		writes.Queue(`UPDATE plume.ai_gateway_reservations SET state='unknown',last_audit=$3,provider_usage=COALESCE(provider_usage,$4::jsonb)
+			WHERE workspace_id=$1 AND id=$2`, ws, in.ReservationID, raw, audit.ProviderUsage).Exec(oneGatewayRow)
+		return storeError(recordGatewayTerminalAudit(ctx, tx, &writes, ws, "gateway.call_unknown", in.ReservationID, *audit, 0, 0))
+	}
+	// Success consumes the full quote already counted in the minute window.
+	// Only a proven pre-dispatch rejection can return those tokens.
 	cost, chargedTokens := int64(0), int64(0)
 	if audit.Execution.Attempted {
 		cost = reserved
 		chargedTokens = tokens
 	}
-	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_accounts SET reserved_micros=reserved_micros-$3,spent_micros=spent_micros+$4 WHERE workspace_id=$1 AND application_id=$2`, ws, appID, reserved, cost); e != nil {
-		return e
+	if reserved != 0 {
+		writes.Queue(`UPDATE plume.ai_gateway_accounts SET reserved_micros=reserved_micros-$3,spent_micros=spent_micros+$4
+			WHERE workspace_id=$1 AND application_id=$2`, ws, appID, reserved, cost).Exec(oneGatewayRow)
 	}
-	if e = gatewayTaskSettle(ctx, tx, ws, admission, reserved, cost); e != nil {
-		return e
+	if admission.TaskID != "" {
+		// Task settlement reads and locks the ancestor chain. Flush in the
+		// original order before acquiring those locks, still in this tx.
+		if err := tx.SendBatch(ctx, &writes).Close(); err != nil {
+			return storeError(err)
+		}
+		writes = pgx.Batch{}
+		if err := gatewayTaskSettle(ctx, tx, ws, admission, reserved, cost); err != nil {
+			return err
+		}
 	}
-	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_windows SET tokens=tokens-$4+$5 WHERE workspace_id=$1 AND application_id=$2 AND window_start=$3`, ws, appID, window, tokens, chargedTokens); e != nil {
-		return e
+	if chargedTokens != tokens {
+		// Expired windows may already be pruned. Never touch a newer minute.
+		writes.Queue(`UPDATE plume.ai_gateway_windows SET tokens=tokens-$4 WHERE workspace_id=$1 AND application_id=$2 AND window_start=$3`, ws, appID, window, tokens)
 	}
-	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_reservations SET state='settled',actual_micros=$3,actual_tokens=$4,settlement_hash=$5,settled_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, ws, in.ReservationID, cost, chargedTokens, digest); e != nil {
-		return e
-	}
-	return recordGatewayTerminalAudit(ctx, tx, ws, "gateway.call_settled", in.ReservationID, *audit, cost, chargedTokens)
+	writes.Queue(`UPDATE plume.ai_gateway_reservations
+		SET state='settled',actual_micros=$3,actual_tokens=$4,settlement_hash=$5,settled_at=clock_timestamp(),
+		    last_audit=$6,provider_usage=COALESCE(provider_usage,$7::jsonb)
+		WHERE workspace_id=$1 AND id=$2`, ws, in.ReservationID, cost, chargedTokens, digest, raw, audit.ProviderUsage).Exec(oneGatewayRow)
+	return storeError(recordGatewayTerminalAudit(ctx, tx, &writes, ws, "gateway.call_settled", in.ReservationID, *audit, cost, chargedTokens))
 }
 
 func (s *Store) GatewayHeartbeat(ctx context.Context, slug string, node GatewayNode) error {

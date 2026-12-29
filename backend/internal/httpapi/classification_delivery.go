@@ -12,6 +12,7 @@ const classificationDeliveryReceiptPath = "/api/v1/classification-delivery-agent
 const classificationDeliveryTokenPrefix = "spcd_"
 
 func (s *server) classificationDeliveryRoutes(mux *http.ServeMux) {
+	s.modelReleaseRoutes(mux)
 	const base = "/api/v1/workspaces/{slug}/classification"
 	mux.HandleFunc("GET "+base+"/delivery-targets", s.workspace(false, s.classificationDeliveryTargets))
 	mux.HandleFunc("POST "+base+"/delivery-targets", s.workspace(false, s.saveClassificationDeliveryTarget))

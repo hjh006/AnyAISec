@@ -117,7 +117,7 @@ func (s *server) exchangeGatewayWorkloadToken(w http.ResponseWriter, r *http.Req
 	if !readJSONLimit(w, r, &in, 1024) {
 		return
 	}
-	out, err := s.store.ExchangeGatewayWorkloadToken(r.Context(), r.PathValue("slug"), in.BindingID, assertion)
+	out, err := s.store.ExchangeGatewayWorkloadTokenTLS(r.Context(), r.PathValue("slug"), in.BindingID, assertion, r.TLS)
 	if err != nil {
 		if errors.Is(err, store.ErrWorkloadAssertion) {
 			w.Header().Set("WWW-Authenticate", "Bearer")

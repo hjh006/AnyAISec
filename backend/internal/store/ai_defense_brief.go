@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// These read-only questions have a closed vocabulary. Names, source values and
-// other free text are returned to the local UI only, never to a model.
+// DefenseQuestion restricts advice to a fixed vocabulary. Free text and names
+// stay in the UI and do not enter model prompts.
 type DefenseQuestion struct {
 	Intent       string `json:"intent"`
 	CaseID       int64  `json:"caseId,omitempty"`
@@ -171,7 +171,7 @@ func (s *Store) DefenseBriefing(ctx context.Context, ws, actor int64, q DefenseQ
 			return e
 		case "overview", "plan":
 			out.Cases, e = listDefenseRows[DefenseCase](ctx, tx, `SELECT `+defenseCaseColumns+` FROM plume.ai_defense_cases c
-        WHERE c.workspace_id=$1 AND c.changed_at>transaction_timestamp()-interval '90 days' AND
+        WHERE c.workspace_id=$1 AND c.changed_at>transaction_timestamp()-interval '90 days'`+visibleCase+` AND
           (($2::bigint=0 AND c.state<>'resolved') OR c.id=$2) ORDER BY priority,changed_at DESC,c.id DESC LIMIT 8`, ws, q.CaseID)
 			if e != nil {
 				return e
@@ -261,8 +261,8 @@ func (b *DefenseBrief) documentGaps(cfg aisecurity.Config) {
 	b.Counts["documentGaps"] = int64(len(b.Documents))
 }
 
-// Authorize only the specific aggregate the owner previewed. The audit trail
-// records consent, not the prompt, model output, case data or credentials.
+// AuthorizeDefenseAdvice checks the particular aggregate the owner previewed.
+// The audit trail records consent and excludes prompts, responses and case data.
 func (s *Store) AuthorizeDefenseAdvice(ctx context.Context, ws, actor, id, rev, engineRev int64, brief DefenseBrief) error {
 	return storeError(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, e := defenseAssetRole(ctx, tx, ws, actor, true); e != nil {

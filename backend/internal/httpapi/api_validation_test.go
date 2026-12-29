@@ -129,6 +129,22 @@ func TestAPIValidationHTTPAuthScopesAndMetadataOnlyResults(t *testing.T) {
 	if !strings.Contains(report.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatal("JSON report not a download")
 	}
+	retryPath := path + "/runs/" + issued.Claim.RunRef + "/retry"
+	call("POST", retryPath, nil, review, "", "https://console.invalid", 403)
+	call("POST", path+"/runs/missing/retry", nil, own, "", "https://console.invalid", 404)
+	call("POST", retryPath, nil, own, "", "https://console.invalid", 200)
+	call("POST", retryPath, nil, own, "", "https://console.invalid", 200)
+	disable := map[string]int64{"revision": plan.Revision}
+	call("POST", path+"/disable", disable, review, "", "https://console.invalid", 403)
+	disabled := contractDecode[store.APIValidationPlan](t, call("POST", path+"/disable", disable, own, "", "https://console.invalid", 200))
+	call("POST", path+"/disable", map[string]int64{"revision": plan.Revision + 1}, own, "", "https://console.invalid", 409)
+	again := contractDecode[store.APIValidationPlan](t, call("POST", path+"/disable", disable, own, "", "https://console.invalid", 200))
+	if again.State != disabled.State || again.ID != disabled.ID || again.Revision != disabled.Revision {
+		t.Fatal("repeated disable changed policy state")
+	}
+	if disabled.State != "disabled" {
+		t.Fatal("plan still active")
+	}
 	call("GET", "/api/v1/workspaces/no-such-tenant/api-validation/plans", nil, own, "", "", 404)
 	_, err = pool.Exec(ctx, `UPDATE plume.operations_sources SET revoked_at=clock_timestamp()WHERE id=$1`, source.ID)
 	must(err)

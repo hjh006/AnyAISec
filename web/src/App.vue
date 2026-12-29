@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { investigationModule } from './investigation-module.ts'
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref, watch, type AsyncComponentLoader, type Component } from 'vue'
 import { ApiError, describeError, request, roleLabels, sessionPath, type Session, type Workspace } from './api'
 import { consoleTheme, toggleTheme } from './appearance'
@@ -65,6 +66,12 @@ function loadPage<T extends Component>(loader: AsyncComponentLoader<T>, label: s
 const ScenarioView = loadPage(() => import('./ScenarioView.vue'), '场景检查')
 const CapabilityToolsView = loadPage(() => import('./CapabilityToolsView.vue'), '能力接入')
 const AIDefense = loadPage(() => import('./AIDefense.vue'), '防护中心')
+const AIContinuousVerification = loadPage(() => import('./AIContinuousVerification.vue'), '持续安全验证')
+const AIAgentBehavior = loadPage(() => import('./AIAgentBehavior.vue'), 'Agent 行为分析')
+const AIDRWorkbench = loadPage(() => import('./AIDRWorkbench.vue'), 'AIDR')
+const SpearWorkbench = loadPage(() => import('./SpearWorkbench.vue'), 'Spear of Judgment')
+const Tracewing = loadPage(() => import('./Tracewing.vue'), investigationModule.name)
+const AIRiskGraph = loadPage(() => import('./AIRiskGraph.vue'), 'AI 风险图谱')
 const AIWorkspaceOverview = loadPage(() => import('./AIWorkspaceOverview.vue'), '概览')
 const AIWorkflowView = loadPage(() => import('./AIWorkflowView.vue'), 'AI 工作流')
 const WorkspaceView = loadPage(() => import('./WorkspaceView.vue'), '工作区概览')
@@ -119,6 +126,10 @@ const allNavigation = mergeNavigationEntries([
   ...workflowNavigation,
 ])
 
+function isIndependentModule(page: string) {
+  return page === 'aidr' || page === investigationModule.path || page === 'spear'
+}
+
 function readRoute() {
   const [path = '', rawQuery = ''] = window.location.hash.split('?')
   const [, rawSlug, ...segments] = path.split('/')
@@ -145,9 +156,12 @@ function readRoute() {
     navigationPath: [page, recordId, contextId].filter(Boolean).join('/') + (query ? '?' + query : ''),
     scopeAssetId: parameters.get('assetId') || '', scopeActivityId: parameters.get('activityId') || '',
     capabilityTab: parameters.get('tab') || '', securitySection: parameters.get('section') || '', kind: parameters.get('kind') || '',
-    workflow: readAIWorkflow(parameters.get('workflow')), runtimeScope,
+    workflow: isIndependentModule(page) ? '' : readAIWorkflow(parameters.get('workflow')), runtimeScope,
     workspaceEvidence: parameters.get('evidenceScope') === 'workspace' && !runtimeScope,
     operationsSource: page === 'operations' ? parameters.get('sourceId') || '' : '',
+    findingKey: page === investigationModule.path ? parameters.get('key') || '' : '',
+    findingHours: parameters.get('hours') === '168' ? 168 : 24,
+    graphNode: page === 'ai-security' && recordId === 'risk-graph' ? parameters.get('node') || '' : '',
   }
 }
 
@@ -312,7 +326,7 @@ function syncRoute() {
   if (next.slug !== previous.slug) {
     for (const key of ['assetId', 'activityId', 'task']) scopeParameters.delete(key)
   } else {
-    if (previous.workflow && !scopeParameters.has('workflow') && !workflowLanding(next) && !['overview', 'ai-defense'].includes(next.page)) {
+    if (previous.workflow && !isIndependentModule(next.page) && !scopeParameters.has('workflow') && !workflowLanding(next) && !['overview', 'ai-defense'].includes(next.page)) {
       scopeParameters.set('workflow', previous.workflow)
       next.workflow = previous.workflow
     }
@@ -529,7 +543,7 @@ onUnmounted(() => {
         </div>
       </header>
       <NavigationPalette ref="navigationPalette" :entries="allNavigation" :defaults="defaultNavigation" :role="workspace.role"
-                         :workspace-slug="workspace.slug" :current-path="route.navigationPath" :theme="consoleTheme"
+                         :workspace-slug="workspace.slug" :current-path="isIndependentModule(route.page) ? activeMenuEntry?.item.path : route.navigationPath" :theme="consoleTheme"
                          :sidebar-collapsed="sidebarCollapsed" :href="navigationHref"
                          @activate-current="focusMain" @toggle-theme="toggleTheme" @toggle-sidebar="toggleSidebar" @open-guide="openGuide('context')" />
       <QuickGuideModal ref="quickGuide" :page="route.page" :record-id="route.recordId" :capability-tab="route.capabilityTab"
@@ -550,6 +564,20 @@ onUnmounted(() => {
                           :workspace="workspace" :initial-section="route.securitySection" @session-expired="sessionExpired" />
         <AISecurityHostProtection v-else-if="route.page === 'ai-security' && route.recordId === 'host-protection'"
                                   :key="workspace.slug" :workspace="workspace" @session-expired="sessionExpired" />
+        <AIContinuousVerification v-else-if="route.page === 'ai-security' && route.recordId === 'continuous-verification'"
+                                  :key="workspace.slug" :workspace="workspace" @session-expired="sessionExpired" />
+        <AIDRWorkbench v-else-if="route.page === 'aidr'"
+                       :key="workspace.slug" :workspace="workspace" :tab="route.capabilityTab" @session-expired="sessionExpired" />
+        <SpearWorkbench v-else-if="route.page === 'spear'"
+                        :key="workspace.slug" :workspace="workspace" :tab="route.capabilityTab" @session-expired="sessionExpired" />
+        <Tracewing v-else-if="route.page === investigationModule.path"
+                   :key="workspace.slug + '/' + route.findingKey + '/' + route.findingHours"
+                   :workspace="workspace" :tab="route.capabilityTab" :finding-key="route.findingKey" :initial-hours="route.findingHours"
+                   @session-expired="sessionExpired" />
+        <AIAgentBehavior v-else-if="route.page === 'ai-security' && route.recordId === 'agent-behavior'"
+                         :key="workspace.slug" :workspace="workspace" @session-expired="sessionExpired" />
+        <AIRiskGraph v-else-if="route.page === 'ai-security' && route.recordId === 'risk-graph'"
+                     :key="workspace.slug" :workspace="workspace" :initial-node="route.graphNode" @session-expired="sessionExpired" />
         <AISecurityView v-else-if="route.page === 'ai-security'"
           :key="`${workspace.slug}/${route.runtimeScope}/${route.capabilityTab === 'evidence' && !route.workspaceEvidence && Boolean(route.scopeActivityId || route.scopeAssetId)}`"
           :initial-tab="route.capabilityTab" :initial-section="route.securitySection" :runtime-scope="route.runtimeScope"

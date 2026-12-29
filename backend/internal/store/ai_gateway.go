@@ -347,9 +347,3 @@ func gatewayRandomID() (string, error) {
 	_, e := rand.Read(b[:])
 	return hex.EncodeToString(b[:]), e
 }
-
-func gatewayNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
-	var now time.Time
-	e := tx.QueryRow(ctx, `SELECT date_trunc('minute',clock_timestamp())`).Scan(&now)
-	return now, e
-}

@@ -19,9 +19,11 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/endpointguard"
+	"github.com/hjh006/scarlet-plume/backend/internal/eventack"
 	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
+	"mime"
 )
 
 type endpointClient struct {
@@ -147,6 +149,9 @@ func (c *endpointClient) send(ctx context.Context, method, path string, in any, 
 		return nil, errors.New("metadata request failed")
 	}
 	r.Header.Set("Authorization", "Bearer "+c.token)
+	if event, ok := in.(store.SecurityEventInput); ok && event.EndpointReplay {
+		r.Header.Set("X-Scarlet-Endpoint-Delivery", "replay")
+	}
 	if in != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -169,6 +174,14 @@ func (c *endpointClient) request(ctx context.Context, method, path string, in, o
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return endpointHTTPError{status: response.StatusCode}
+	}
+	if event, ok := in.(store.SecurityEventInput); ok {
+		const limit = 32 << 10
+		content, _, parseErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+		if response.StatusCode != http.StatusOK || parseErr != nil || content != "application/json" || err != nil || len(raw) > limit || eventack.Verify(event, raw) != eventack.Confirmed {
+			return errors.New("endpoint event not confirmed; retain local evidence and do not repeat the action")
+		}
 	}
 	if out != nil {
 		raw, err := io.ReadAll(io.LimitReader(response.Body, 2<<20+1))
@@ -199,7 +212,11 @@ func (c *endpointClient) heartbeat(ctx context.Context) error {
 	if c.nativeCapabilities != nil {
 		caps = append(caps, c.nativeCapabilities()...)
 	}
-	return c.request(ctx, "POST", "/api/v1/endpoint/heartbeat", map[string]any{"deviceRef": c.device, "os": runtime.GOOS, "agentVersion": "endpoint-agent-v2", "observedAt": time.Now().UTC(), "capabilities": caps}, nil)
+	in := map[string]any{"deviceRef": c.device, "os": runtime.GOOS, "agentVersion": "endpoint-agent-v2", "observedAt": time.Now().UTC(), "capabilities": caps}
+	if version := endpointBuildVersion(); version != "" {
+		in["osVersion"] = version
+	}
+	return c.request(ctx, "POST", "/api/v1/endpoint/heartbeat", in, nil)
 }
 func (c *endpointClient) policy(ctx context.Context, id int64) (activePolicy, error) {
 	var bundle policyBundle

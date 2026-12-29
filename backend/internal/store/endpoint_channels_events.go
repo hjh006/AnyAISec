@@ -43,6 +43,11 @@ func validateEndpointSecurityEvent(ctx context.Context, tx pgx.Tx, ws, sourceID 
 	if p.SourceID != sourceID || p.DeviceRef != c.DeviceRef || p.OS != d.OS || p.Revision != e.PolicyRevision || p.Digest != c.PolicyDigest || p.Channel != c.Channel || p.Scope != e.Scope || p.Executor != e.Executor {
 		return ErrConflict
 	}
+	if e.Fixture != "" && (p.OS != "windows" || p.Mode != "block_sensitive" || !slices.Contains(p.Categories, "email") || c.Capture != "complete" ||
+		e.Fixture == "email" && (!slices.Equal(c.Categories, []string{"email"}) || c.Enforcement != "blocked") ||
+		e.Fixture == "plain" && len(c.Categories) > 0) {
+		return ErrInvalid
+	}
 	if p.Mode == "monitor" && c.Enforcement == "blocked" || p.Mode == "block_all" && c.Enforcement == "allowed" {
 		return ErrInvalid
 	}
@@ -60,7 +65,7 @@ func validateEndpointSecurityEvent(ctx context.Context, tx pgx.Tx, ws, sourceID 
 	asOf := in.ObservedAt
 	if e.Stage == "completed" || e.Stage == "post_action" {
 		var beganAt time.Time
-		err = tx.QueryRow(ctx, `SELECT x.observed_at FROM plume.operations_security_events x WHERE x.workspace_id=$1 AND x.source_id=$2 AND x.metadata->'dataContext'->'endpoint'->>'policyId'=$3 AND x.metadata->'dataContext'->'endpoint'->>'operationRef'=$4 AND x.metadata->'dataContext'->>'deviceRef'=$5 AND x.metadata->'dataContext'->>'channel'=$6 AND x.metadata->'dataContext'->>'enforcement'='observed' AND x.metadata->'dataContext'->'endpoint'->>'stage'='observed' AND COALESCE(x.metadata->'dataContext'->>'subjectRef','')=$7 AND COALESCE(x.metadata->'dataContext'->>'fileDigest','')=$8 AND x.metadata->'dataContext'->>'operation'=$9 AND x.observed_at<=$10 AND x.observed_at>=$10::timestamptz-interval '10 minutes' AND x.metadata->'dataContext'->'endpoint'->>'policyRevision'=$11 AND x.metadata->'dataContext'->>'policyDigest'=$12 AND x.metadata->'dataContext'->'endpoint'->>'scope'=$13 AND x.metadata->'dataContext'->'endpoint'->>'executor'=$14 AND (x.metadata->>'count')::bigint>0 ORDER BY x.observed_at DESC,x.id DESC LIMIT 1`, ws, sourceID, fmt.Sprint(p.ID), e.OperationRef, c.DeviceRef, c.Channel, c.SubjectRef, c.FileDigest, c.Operation, in.ObservedAt, fmt.Sprint(p.Revision), p.Digest, p.Scope, p.Executor).Scan(&beganAt)
+		err = tx.QueryRow(ctx, `SELECT x.observed_at FROM plume.operations_security_events x WHERE x.workspace_id=$1 AND x.source_id=$2 AND x.metadata->'dataContext'->'endpoint'->>'policyId'=$3 AND x.metadata->'dataContext'->'endpoint'->>'operationRef'=$4 AND x.metadata->'dataContext'->>'deviceRef'=$5 AND x.metadata->'dataContext'->>'channel'=$6 AND x.metadata->'dataContext'->>'enforcement'='observed' AND x.metadata->'dataContext'->'endpoint'->>'stage'='observed' AND COALESCE(x.metadata->'dataContext'->>'subjectRef','')=$7 AND COALESCE(x.metadata->'dataContext'->>'fileDigest','')=$8 AND x.metadata->'dataContext'->>'operation'=$9 AND x.observed_at<=$10 AND x.observed_at>=$10::timestamptz-interval '10 minutes' AND x.metadata->'dataContext'->'endpoint'->>'policyRevision'=$11 AND x.metadata->'dataContext'->>'policyDigest'=$12 AND x.metadata->'dataContext'->'endpoint'->>'scope'=$13 AND x.metadata->'dataContext'->'endpoint'->>'executor'=$14 AND COALESCE(x.metadata->'dataContext'->'endpoint'->>'fixture','')=$15 AND COALESCE(x.metadata->'dataContext'->'endpoint'->>'osVersion','')=$16 AND (x.metadata->>'count')::bigint>0 ORDER BY x.observed_at DESC,x.id DESC LIMIT 1`, ws, sourceID, fmt.Sprint(p.ID), e.OperationRef, c.DeviceRef, c.Channel, c.SubjectRef, c.FileDigest, c.Operation, in.ObservedAt, fmt.Sprint(p.Revision), p.Digest, p.Scope, p.Executor, e.Fixture, e.OSVersion).Scan(&beganAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrConflict
 		}

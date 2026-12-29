@@ -156,6 +156,15 @@ func (s *Store) ReceiveGatewayResultWithProof(ctx context.Context, slug string, 
 			if e = settleGatewayTx(ctx, tx, GatewaySettlement{WorkspaceSlug: slug, ReservationID: in.ReservationID, RequestDigest: saved.RequestDigest, Audit: &audit}); e != nil {
 				return e
 			}
+			// A tool may already have acted when its response is lost. Bind the
+			// review to the server-issued reservation, never a caller request ID,
+			// task group or a similarly numbered independent-source receipt.
+			if r.Stage == "completed" && r.Kind == "tool" && r.Execution.Attempted && r.Execution.Outcome == "unknown" {
+				return openSecurityWork(ctx, tx, ws, 0, []workSignal{{
+					Kind: "execution", Signal: gatewayUnknownSignal, Target: assessmentDigest("gateway/tool/" + in.ReservationID),
+					SourceID: out.ID, Ref: saved.TaskID, Priority: 1,
+				}})
+			}
 			if r.Stage == "completed" && r.Decision == "allow" && r.Execution.Attempted && !r.Execution.CacheHit && r.Execution.Outcome == "succeeded" {
 				return witnessDefenseRecovery(ctx, tx, ws, saved.CredentialID, out.ID, in.ReservationID)
 			}
@@ -213,8 +222,8 @@ func (s *Store) StructuredResults(ctx context.Context, ws, actor, after int64, l
 	return
 }
 
-// Independent source tokens grant reporting only; they cannot reserve or settle.
-// Preserve the existing runtime evidence view using server-bound source scope.
+// ReceiveSourceResult records evidence within the registered source scope.
+// An independent source has no authority to reserve or settle executions.
 func (s *Store) ReceiveSourceResult(ctx context.Context, tokenHash string, in aisecurity.ResultEnvelope) (out AISecurityRuntimeReceipt, err error) {
 	if !validReport(in) || in.Result.TextRepair != "" || in.ReservationID != "" || in.Binding != "" || !securityHex(tokenHash, 64) {
 		return out, ErrInvalid
@@ -223,7 +232,8 @@ func (s *Store) ReceiveSourceResult(ctx context.Context, tokenHash string, in ai
 		var ws, source int64
 		var count int
 		var app, catalog string
-		e := tx.QueryRow(ctx, `SELECT s.workspace_id,s.id,s.application_id,s.catalog_digest,s.receipt_count FROM plume.ai_security_runtime_sources s WHERE token_hash=$1 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner') FOR UPDATE`, tokenHash).Scan(&ws, &source, &app, &catalog, &count)
+		var key flowResultKey
+		e := tx.QueryRow(ctx, `SELECT s.workspace_id,s.id,s.application_id,s.catalog_digest,s.receipt_count,w.data_flow_result_key FROM plume.ai_security_runtime_sources s JOIN plume.workspaces w ON w.id=s.workspace_id WHERE token_hash=$1 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM plume.memberships m WHERE m.workspace_id=s.workspace_id AND m.user_id=s.created_by AND m.role='owner') FOR UPDATE OF s`, tokenHash).Scan(&ws, &source, &app, &catalog, &count, &key)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrAutomationUnauthorized
 		}
@@ -276,6 +286,11 @@ func (s *Store) ReceiveSourceResult(ctx context.Context, tokenHash string, in ai
 			}
 			if e = tx.QueryRow(ctx, `INSERT INTO plume.ai_security_runtime_events(source_id,event_id,payload_digest,record) VALUES($1,$2,$3,$4) RETURNING id`, source, a.EventID, assessmentDigest(scenarioCanonicalJSON(body)), body).Scan(&out.ID); e != nil {
 				return storeError(e)
+			}
+		}
+		if in.Result.GatewayKind() {
+			if e = queueReceiptRecheck(ctx, tx, ws, source, rc.ID, key.ref("ai-decision-app", app), catalog, in.Result); e != nil {
+				return e
 			}
 		}
 		if e = defenseResult(ctx, tx, ws, "runtime", source, rc.ID, in.Result, defenseBinding{}); e != nil {

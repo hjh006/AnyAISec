@@ -61,6 +61,7 @@ const validationGapLabels: Record<string, string> = {
   invalid_json: '来源响应不是预期的受支持 JSON',
   response_too_large: '来源响应超过本轮验证大小范围',
   connection_only: '本轮仅作连接诊断',
+  later_evidence_required: '复测不能证明整改已生效。请核对来源时钟及整改记录，补充整改之后的复测证据。',
   projection_failed: '运行结果已留存，关联检查汇总未完成',
 }
 export function validationGap(code: string) { return validationGapLabels[code] || code }

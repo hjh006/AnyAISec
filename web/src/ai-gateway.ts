@@ -1,3 +1,6 @@
+import { spearScopes, type SpearScope } from './ai-gateway-workloads.ts'
+import { spearEndpointLabels } from './spear.ts'
+
 export type GatewayRole='viewer'|'operator'|'reviewer'
 export interface GatewayIdentity {
   revision:number;enabled:boolean;issuer:string;clientId:string;clientSecretRef:string;scimEnabled:boolean;hasScimToken:boolean;defaultRole:GatewayRole;groupRoles:Record<string,GatewayRole>;updatedAt?:string
@@ -56,7 +59,7 @@ export interface GatewayRouteHealth {providerId:string;failures:number;openUntil
 export const gatewayCapabilities=[
   {id:'streaming_strict_hold',label:'流式安全缓冲',boundary:'strict_hold：完整接收、检查及重新授权后回放；不承诺首令牌低延迟。'},
   {id:'multimodal_projection',label:'多模态媒体检查',boundary:'仅支持已配置的 PNG/JPEG 与受限 WAV；实际 OCR/ASR 成功且策略通过后才外发。'},
-  {id:'encrypted_exact_cache',label:'应用隔离加密缓存',boundary:'仅按明确应用策略缓存精确请求；命中仍需检查授权与策略。'},
+  {id:'encrypted_exact_cache',label:'历史加密缓存',boundary:'完整回答缓存已停用，历史上报不代表当前可用。'},
   {id:'governed_fallback',label:'逐目的端受控回退',boundary:'按已保存顺序尝试，每个目的端独立核对可信目录、授权、地域和适用额度。'},
   {id:'task_scope_and_kill',label:'任务范围与中止约束',boundary:'任务、精确工具动作/目标、祖先中止与跨节点步数/预算均需真实请求验证。节点上报不代表执行效果已验收。'},
   {id:'source_document_binding',label:'实际资料来源绑定',boundary:'只代表节点配置了资料来源；源 ACL、正文摘要、租约与撤权需在各实际链路核对。'},
@@ -86,10 +89,9 @@ export function gatewayCachePolicy(value?:GatewayCachePolicy):GatewayCachePolicy
 }
 function gatewayCachePayload(value?:GatewayCachePolicy):GatewayCachePolicy {
   const policy=gatewayCachePolicy(value)
-  if(typeof policy.enabled!=='boolean')throw new Error('缓存开关应为布尔值。')
-  if(policy.enabled && (!Number.isSafeInteger(policy.ttlSeconds) || policy.ttlSeconds<1 || policy.ttlSeconds>86400 || !Number.isSafeInteger(policy.maxEntries) || policy.maxEntries<1 || policy.maxEntries>10000 || !Number.isSafeInteger(policy.maxBytes) || policy.maxBytes<1 || policy.maxBytes>16777216))throw new Error('启用缓存需要 TTL 1—86400 秒、1—10000 条目、1—16777216 字节的整数限制。')
-  if((policy.enabled || policy.keyRef) && !gatewayReference.test(policy.keyRef))throw new Error('缓存加密密钥仅支持 env:SCARLET_GATEWAY_* 环境引用，不能填写密钥正文。')
-  if((policy.enabled || policy.keyVersion) && !gatewayRuntimeID.test(policy.keyVersion))throw new Error('缓存加密密钥版本需要明确有效标识。')
+  if(policy.enabled!==false)throw new Error('完整回答缓存已停用，请先移除旧缓存开关。')
+  if(policy.keyRef && !gatewayReference.test(policy.keyRef))throw new Error('缓存密钥引用无效。')
+  if(policy.keyVersion && !gatewayRuntimeID.test(policy.keyVersion))throw new Error('缓存密钥版本无效。')
   return policy
 }
 export function gatewayApplicationDraft(value:GatewayApplication):GatewayApplicationDraft {
@@ -150,7 +152,39 @@ export function gatewayConfigurationPayload(expectedRevision:number,enabled:bool
   if(appValues.some(app=>app.enabled && app.modelIds.some(id=>!routes.has(id))))throw new Error('启用应用允许的每个模型都需要一个明确启用的提供方。')
   return {expectedRevision,enabled,catalogDigest,applications:appValues,providers:providerValues}
 }
+function protectionAuditSummary({ action, payload }: GatewayAudit) {
+  const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  const parts: string[] = []
+  if (action.startsWith('spear.')) {
+    if (positive(payload?.id)) parts.push('值守记录 #' + payload.id)
+    if (positive(payload?.caseId)) parts.push('预警 #' + payload.caseId)
+    const decision = payload?.decision
+    if (decision && typeof decision === 'object' && !Array.isArray(decision)) {
+      const data = decision as Record<string, unknown>
+      if (positive(data.level) && data.level <= 5) parts.push((action === 'spear.cancel' ? '未执行 L' : 'L') + data.level)
+      if (positive(data.credentialCount)) parts.push('关联凭据 ' + data.credentialCount + ' 枚')
+      if (data.mtlsBound === true) parts.push('凭据已绑定 mTLS')
+    }
+    if (action === 'spear.endpoint_request' || action === 'spear.endpoint_receipt') {
+      if (payload?.operation === 'isolate') parts.push('终端隔离')
+      if (payload?.operation === 'release') parts.push('终端解除')
+      const status = payload?.status
+      if (typeof status === 'string' && Object.hasOwn(spearEndpointLabels, status)) parts.push(spearEndpointLabels[status as keyof typeof spearEndpointLabels])
+    }
+  } else {
+    if (positive(payload?.bindingId)) parts.push('工作负载绑定 #' + payload.bindingId)
+    const scope = payload?.spearScope
+    if (typeof scope === 'string' && Object.hasOwn(spearScopes, scope)) parts.push(spearScopes[scope as SpearScope])
+    if (payload?.requireMtls === true) parts.push('强制 mTLS')
+    if (action === 'gateway.workload_token_exchanged' && payload?.mtlsBound === true) parts.push('凭据已绑定 mTLS')
+  }
+  if (positive(payload?.credentialId)) parts.push('凭据 #' + payload.credentialId)
+  if (positive(payload?.revision)) parts.push('修订 ' + payload.revision)
+  return parts.join(' · ') || '本条记录没有可展示的处置摘要。'
+}
+
 export function gatewayAuditSummary(event:GatewayAudit):string {
+  if (event.action?.startsWith('spear.') || event.action?.startsWith('gateway.workload_')) return protectionAuditSummary(event)
   const values=['revision','taskId','taskStepId','taskStepDigest','taskScopeDigest','taskPurpose','parentTaskId','rootTaskId','scopeDigest','purpose','stepsUsed','maxSteps','credentialId','applicationId','principalId','modelId','toolId','kind','status','outcome','requestId','requestDigest','catalogDigest','reservedMicros','spentMicros','chargedMicros','chargeMicros','chargedQuoteMicros','chargedBoundTokens','providerId','reservationId','rootModelId','previousReservationId','configRevision','attempt','attemptNumber','attemptIndex','rootRequestId','parentRequestId','cacheHit','cacheOutcome','invalidated','failureCode','outcomeCode','openUntil'].flatMap(key=>{
     const value=event.payload?.[key]
     return typeof value==='string' || typeof value==='number' || typeof value==='boolean'?[`${key}: ${value}`]:[]

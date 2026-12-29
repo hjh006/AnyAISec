@@ -314,7 +314,6 @@ func (s *Store) ReceiveEndpointSessionEvent(ctx context.Context, digest string, 
 	return out, replay, storeError(err)
 }
 func readEndpointSessionEvents(ctx context.Context, tx pgx.Tx, ws, policyID int64, limit int) ([]EndpointSessionEvent, int64, error) {
-	out := []EndpointSessionEvent{}
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM plume.endpoint_session_events WHERE workspace_id=$1 AND policy_id=$2`, ws, policyID).Scan(&total); err != nil {
 		return nil, 0, err
@@ -323,7 +322,7 @@ func readEndpointSessionEvents(ctx context.Context, tx pgx.Tx, ws, policyID int6
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (EndpointSessionEvent, error) {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (EndpointSessionEvent, error) {
 		var e EndpointSessionEvent
 		err := row.Scan(&e.ID, &e.SourceID, &e.EndpointSessionEventInput, &e.ReceivedAt, &e.SnapshotDigest, &e.Historical, &e.CurrentResponse)
 		return e, err
@@ -356,8 +355,8 @@ func endpointSessionCoverage(ctx context.Context, tx pgx.Tx, ws, policyID, total
 	return missing, err
 }
 
-// Keep legacy snapshot JSON stable while making the new session coverage fields
-// explicit even when no event has arrived.
+// MarshalJSON preserves legacy snapshot JSON and makes new session coverage
+// fields explicit even when no event has arrived.
 func (s EndpointEvidenceSnapshot) MarshalJSON() ([]byte, error) {
 	type legacy EndpointEvidenceSnapshot
 	if s.Policy.Scope != "session_response" {

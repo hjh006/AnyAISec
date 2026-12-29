@@ -1,14 +1,14 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"github.com/hjh006/scarlet-plume/backend/internal/store"
-	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
+	"github.com/hjh006/scarlet-plume/backend/pkg/workloadidentity"
 )
 
 func (s *server) gatewayTaskLeaseRoutes(mux *http.ServeMux) {
@@ -146,12 +146,16 @@ func taskLeaseBearer(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || scheme != "Bearer" || !strings.HasPrefix(token, "sgw_") || len(token) != 68 || strings.ContainsAny(token, " \r\n\t") {
+	if !ok || scheme != "Bearer" || !strings.HasPrefix(token, "sgw_") || len(strings.TrimSuffix(token, workloadidentity.BoundSuffix)) != 68 || strings.ContainsAny(token, " \r\n\t") {
 		fail(w, 401, "工作负载短期凭据无效。")
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:]), true
+	hash := workloadidentity.CredentialDigest(token, r.TLS)
+	if hash == "" {
+		fail(w, 401, "工作负载短期凭据无效。")
+		return "", false
+	}
+	return hash, true
 }
 func (s *server) preflightGatewayTaskLease(w http.ResponseWriter, r *http.Request) {
 	hash, ok := taskLeaseBearer(w, r)

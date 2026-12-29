@@ -22,6 +22,10 @@ type contractObject map[string]json.RawMessage
 // The general scan intentionally skips unsupported operation members. A contract
 // used to decide that an operation is absent must instead decline the entire input.
 func projectRuntimeContract(input io.Reader, secret string) (runtimesecurity.GatewayContractResult, error) {
+	return projectContract(input, secret, false)
+}
+
+func projectContract(input io.Reader, secret string, review bool) (runtimesecurity.GatewayContractResult, error) {
 	var empty runtimesecurity.GatewayContractResult
 	key, err := runtimesecurity.TelemetryPrivacyKey(secret, "")
 	if err != nil {
@@ -63,6 +67,14 @@ func projectRuntimeContract(input io.Reader, secret string) (runtimesecurity.Gat
 		return empty, errIncompleteContract
 	}
 	result := runtimesecurity.GatewayContractResult{Complete: true, Operations: make([]runtimesecurity.GatewayContractOperation, 0, len(scan.Operations))}
+	var inspector *contractInspector
+	if review {
+		inspector, err = newContractInspector(key, body, scan, info.Version)
+		if err != nil {
+			return empty, err
+		}
+		result.Review = inspector.review
+	}
 	seenPaths := map[string]bool{}
 	seenOperations := map[runtimesecurity.GatewayContractOperation]bool{}
 	for path, item := range paths {
@@ -130,6 +142,9 @@ func projectRuntimeContract(input io.Reader, secret string) (runtimesecurity.Gat
 			}
 			seenOperations[operation] = true
 			operation.Deprecated = deprecated
+			if review && !inspector.inspect(path, k, operation) {
+				return empty, errIncompleteContract
+			}
 			result.Operations = append(result.Operations, operation)
 		}
 		// An empty Path Item is legal for a restricted view, but cannot establish absence.

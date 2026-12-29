@@ -1,7 +1,7 @@
 export type DefenseMode = 'monitor' | 'simulate' | 'protect'
-export type DefenseTab = 'cases' | 'collection' | 'quality' | 'landscape' | 'policy' | 'history' | 'alerts'
+export type DefenseTab = 'cases' | 'work' | 'collection' | 'quality' | 'landscape' | 'policy' | 'history' | 'alerts'
 export const defenseTabs: ReadonlyArray<[DefenseTab, string]> = [
-  ['cases', '风险预警'], ['collection', '采集接入'], ['quality', '采集质量'], ['landscape', '应用归集'], ['policy', '自动处置'], ['history', '响应记录'], ['alerts', '告警订阅'],
+  ['cases', '风险预警'], ['work', '值班事项'], ['collection', '采集接入'], ['quality', '采集质量'], ['landscape', '应用归集'], ['policy', '自动处置'], ['history', '响应记录'], ['alerts', '告警订阅'],
 ]
 
 export interface DefenseSettings {
@@ -60,6 +60,7 @@ export interface AlertReader {
   authorized: boolean
 }
 export interface DefenseCase {
+  workId?: number
   id: number
   lane: string
   origin: string
@@ -200,6 +201,7 @@ export interface DefenseOverview {
 }
 export const lanes: Record<string, string> = { ai: 'AI 安全', data: 'AI 数据安全', coverage: '采集与防护缺口' }
 export const origins: Record<string, string> = {
+  verification: '持续验证', operations: '安全运营',
   gateway: '赤翎网关', observer: 'AI 观测', observer_chain: '链路关联', observer_context: '本地指令检查', observer_health: '采集监测', runtime: '应用回执',
   discovery: '数据发现', endpoint: '终端与事件桥', inventory: '端侧盘点',
 }
@@ -213,6 +215,7 @@ export const stageLabels: Record<string, string> = {
   metadata: '仅元数据', absent: '未发现可采样文本', limited: '采样受限', sampled: '本地采样',
 }
 export const operationNames: Record<string, string> = {
+  policy: '策略验证', execution: '执行核查', behavior: '行为风险', event: '安全事件', data_case: '数据调查', finding: '运行发现', supply: '供应链', transfer: '外发风险', contract: '接口契约',
   model: '模型调用', output: '结果输出', rag: '知识检索', chat: '对话', completion: '补全',
   knowledge_scan: '知识库抽检', generation: '生成', embedding: '向量化', rerank: '重排', retrieval: '知识检索', tool: '工具调用',
   workflow: '工作流', memory: '记忆', evaluation: '评测', guardrail: '安全检查', agent: '智能体',
@@ -227,6 +230,12 @@ const categories: Record<string, string> = {
   confidential: '机密数据', image: '图片', audio: '音频', other: '其他类别',
 }
 export const signals: Record<string, string> = {
+  cross_channel_risk: '同一次传输在多个通道出现风险报告',
+  component_digest_mismatch: '制品实测摘要偏离发布声明', component_risk: '组件存在高危或严重风险',
+  component_unassessed: '组件风险评估不完整', component_key_change: '组件引用密钥变更，前后无法比较',
+  component_drift: '组件版本、完整性或依赖关系变化', component_expired: '组件清单已过期',
+  data_category_gap: '资料声明与已确认的资产分类不一致',
+  verification_failed: '草稿策略验证未通过', execution_unknown: '执行结果未知', gateway_execution_unknown: '网关工具执行结果未知', execution_conflict: '执行回执冲突', task_risk: '高风险任务线索', security_event: '关联安全事件', data_investigation: '数据调查', runtime_finding: '运行发现', defense_case: '防护预警',
   injection_then_tool: '注入信号后出现工具调用', retrieval_then_tool: '检索与工具命中同类数据', retrieval_then_model: '检索与模型命中同类数据',
   retrieval_value_tool: '检索与工具入参出现同一敏感值', retrieval_value_model: '检索与模型输入出现同一敏感值',
   injection: '疑似提示注入', tool_abuse: '工具调用越权', acl: '知识库访问越权', unapproved_model: '模型超出授权',
@@ -240,9 +249,10 @@ export const signals: Record<string, string> = {
   skill_changed: '端侧技能文件变更', repair_failed: '文本脱敏复检未通过', none: '未标记风险',
 }
 export const actionNames: Record<string, string> = {
+  work_claim: '认领事项', work_assign: '分派事项', work_submit: '提交复核', work_approve: '独立复核通过', work_return: '退回处理',
   policy_monitor: '切换为仅监测', policy_simulate: '启动模拟处置', policy_protect: '启用自动处置',
   acknowledge: '开始处理', benign: '标记误报并结案', mitigated: '确认已处理并结案',
-  manual_hold: '手动隔离', automatic_hold: '自动隔离', release: '手动解除隔离', expired: '隔离到期',
+  spear_restrict: 'Spear of Judgment 临时限流', spear_hold: 'Spear of Judgment 限时隔离', manual_hold: '手动隔离', automatic_hold: '自动隔离', release: '手动解除隔离', expired: '隔离到期',
   would_hold: '达到模拟隔离阈值', hourly_limit: '达到每小时隔离上限', inactive: '凭据已不可用',
   repair_input: '输入已脱敏并复检', repair_output: '输出已脱敏并复检', repair_both: '输入和输出已脱敏并复检',
   collection_restored: '实际采集恢复', feed_restored: '来源恢复', feed_changed: '来源异常变化', source_revoked: '来源已撤销',
@@ -264,6 +274,7 @@ export const techLabels: Record<string, string> = {
 export function defenseScope(item: DefenseCase, sources: AIObserver[]) {
   if (item.credentialId) return '凭据 #' + item.credentialId
   if (item.origin === 'gateway') return '未绑定凭据'
+  if (item.origin === 'verification' || item.origin === 'operations') return '值班事项 #' + item.sourceId
   const id = item.sourceId
   if (!id) return origins[item.origin]
   if (item.origin.startsWith('observer')) return sources.find(s => s.id === id)?.name || '已撤销来源 #' + id

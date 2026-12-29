@@ -28,6 +28,10 @@ func (s *server) apiValidationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiValidationResultPath, priority.operationsLane(receiptLane, "security_events", priority.resultAPIValidation))
 }
 func apiValidationFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrAPIValidationTimeline) {
+		fail(w, http.StatusConflict, "验证结果已保存。复测证据未晚于问题或整改记录，请核对来源时钟、整改依据和复测时间。")
+		return
+	}
 	if errors.Is(err, store.ErrAPIValidationProjection) {
 		fail(w, 503, "验证结果已保存，安全事件汇总尚未完成；可安全重试同一结果或在界面重试汇总。")
 		return

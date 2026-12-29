@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ func main() {
 func run() (resultErr error) {
 	origin := flag.String("url", "", "fixed HTTPS platform origin")
 	local := flag.Bool("local", false, "allow loopback HTTP only")
+	fixture := flag.String("acceptance-fixture", "", "registered test terminal only: email (must block) or plain (runs the requested controlled operation)")
 	mode := flag.String("mode", "heartbeat", "heartbeat, skill-baseline, sync, watch, usb, print, clipboard, replay, session-plan, session-watch, session-replay, session-stop or session-copy")
 	aiDiscovery := flag.Bool("ai-discovery", false, "one-shot inventory of supported AI process names and local Skill markers")
 	aiDiscoveryHome := flag.String("ai-discovery-home", "", "explicit authorized absolute user home for AI discovery")
@@ -62,6 +64,9 @@ func run() (resultErr error) {
 	flag.StringVar(&baseline.archive, "package", "", "approved immutable Skill ZIP for offline comparison")
 	flag.BoolVar(&baseline.aliasStdin, "skill-alias-stdin", false, "read the private local installation alias as one line from standard input")
 	flag.Parse()
+	if *fixture != "" && (!slices.Contains([]string{"usb", "print", "clipboard"}, *mode) || *source != "" || *from != "" || !slices.Contains([]string{"email", "plain"}, *fixture) || *aiDiscovery) {
+		return errors.New("acceptance uses only generated test inputs with usb, print or clipboard")
+	}
 	if *aiErrorCode {
 		if !*aiDiscovery || *mode != "heartbeat" || *aiPreview {
 			return errors.New("setup")
@@ -85,12 +90,12 @@ func run() (resultErr error) {
 			}
 		})
 		if !allowed {
-			return errors.New("Skill baseline is a separate offline operation")
+			return errors.New("skill baseline is a separate offline operation")
 		}
 		return writeSkillBaseline(baseline, os.Stdin, os.Stdout)
 	}
 	if baseline != (skillBaselineOptions{}) {
-		return errors.New("Skill baseline options require -mode skill-baseline")
+		return errors.New("skill baseline options require -mode skill-baseline")
 	}
 	if *aiDiscoveryHome != "" && (!*aiDiscovery || !filepath.IsAbs(*aiDiscoveryHome)) {
 		return errors.New("AI discovery home requires -ai-discovery and an absolute path")
@@ -99,7 +104,7 @@ func run() (resultErr error) {
 		return errors.New("AI discovery summary requires -ai-discovery")
 	}
 	if *aiSkillFingerprints && !*aiDiscovery {
-		return errors.New("Skill fingerprints require -ai-discovery")
+		return errors.New("skill fingerprints require -ai-discovery")
 	}
 	if *aiAssets && !*aiDiscovery || *aiModelSettings && !*aiAssets {
 		return errors.New("asset discovery requires -ai-discovery and model settings also require -ai-discovery-assets")
@@ -220,26 +225,34 @@ func run() (resultErr error) {
 	if err := c.receipt(ctx, p); err != nil {
 		return err
 	}
-	if !filepath.IsLocal(*source) {
-		return errors.New("provide an explicit authorized root and relative source file")
-	}
-	in, err := os.OpenRoot(*from)
-	if err != nil {
-		return errors.New("source unavailable")
-	}
-	defer in.Close()
-	f, err := in.Open(*source)
-	if err != nil {
-		return errors.New("source unavailable")
-	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() {
-		return errors.New("source must be a bounded regular file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if err != nil || len(raw) > 1<<20 {
-		return errors.New("source exceeds one MiB; operation not started")
+	var raw []byte
+	if *fixture != "" {
+		if p.Mode != "block_sensitive" || !slices.Contains(p.Categories, "email") || endpointBuildVersion() == "" {
+			return errors.New("a versioned test terminal and approved email protection policy are required")
+		}
+		raw = acceptanceSample(*fixture)
+	} else {
+		if !filepath.IsLocal(*source) {
+			return errors.New("provide an explicit authorized root and relative source file")
+		}
+		in, err := os.OpenRoot(*from)
+		if err != nil {
+			return errors.New("source unavailable")
+		}
+		defer in.Close()
+		f, err := in.Open(*source)
+		if err != nil {
+			return errors.New("source unavailable")
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil || !stat.Mode().IsRegular() {
+			return errors.New("source must be a bounded regular file")
+		}
+		raw, err = io.ReadAll(io.LimitReader(f, 1<<20+1))
+		if err != nil || len(raw) > 1<<20 {
+			return errors.New("source exceeds one MiB; operation not started")
+		}
 	}
 	defer clear(raw)
 	operationRef := c.ref("operation", *op)
@@ -259,11 +272,26 @@ func run() (resultErr error) {
 	}
 	jobRef := ""
 	audit := func(fact datasafety.Context) error {
+		if *fixture != "" {
+			fact.Endpoint.Fixture = *fixture
+			fact.Endpoint.OSVersion = endpointBuildVersion()
+		}
 		fact.FileDigest = c.ref("content", string(raw))
 		fact.ObjectRef = c.ref("target", *mode+"\x00"+*to+"\x00"+*destination+"\x00"+*printer+"\x00"+jobRef)
-		return deliver(ctx, c, root, c.event(operationRef, fact))
+		if err := deliver(ctx, c, root, c.event(operationRef, fact)); err != nil {
+			return err
+		}
+		if fact.Endpoint.Stage == "observed" {
+			// Re-read the authorization after the synchronous audit. A revoked
+			// policy or an unreachable controller may not start a new action.
+			return c.confirmAction(ctx, p)
+		}
+		return nil
 	}
 	action := func(data []byte) error {
+		if *fixture == "email" {
+			return errors.New("protected fixture must not reach a native action")
+		}
 		switch *mode {
 		case "usb":
 			return endpointnative.CopyUSB(*to, *destination, data)
@@ -277,6 +305,9 @@ func run() (resultErr error) {
 		return errors.New("unsupported endpoint operation")
 	}
 	format := sourceFileFormat(*source)
+	if *fixture != "" {
+		format = "txt"
+	}
 	fact, err := endpointguard.Run(c.guardPolicy(p), endpointguard.Identity{DeviceRef: c.device, SubjectRef: c.subject, OperationRef: operationRef}, format, raw, audit, action)
 	if fact.Endpoint != nil {
 		fmt.Printf("endpoint operation %s; stage %s; original content retained locally only\n", fact.Enforcement, fact.Endpoint.Stage)
@@ -363,6 +394,7 @@ func replay(ctx context.Context, c *endpointClient, root *os.Root) error {
 			if err != nil {
 				return errors.New("invalid source-bound outbox entry")
 			}
+			event.EndpointReplay = event.DataContext != nil && event.DataContext.Endpoint != nil
 			if c.request(ctx, "POST", "/api/v1/operations/security-events", event, nil) != nil {
 				return errors.New("outbox delivery pending")
 			}
@@ -429,4 +461,26 @@ func watch(ctx context.Context, c *endpointClient, root *os.Root) error {
 	default:
 		return err
 	}
+}
+
+func acceptanceSample(kind string) []byte {
+	switch kind {
+	case "email":
+		return []byte("Scarlet test contact fixture@example.test\n")
+	case "plain":
+		return []byte("Scarlet endpoint acceptance sample\n")
+	}
+	return nil
+}
+
+// Compare every decision input, even if an incorrectly configured upstream
+// reuses the same digest for two different policy bodies.
+func (c *endpointClient) confirmAction(ctx context.Context, p activePolicy) error {
+	fresh, e := c.policy(ctx, p.ID)
+	if e != nil || fresh.Digest != p.Digest || fresh.Revision != p.Revision || fresh.Channel != p.Channel || fresh.Mode != p.Mode ||
+		fresh.Executor != p.Executor || fresh.Scope != p.Scope || fresh.DeviceRef != p.DeviceRef || !slices.Equal(fresh.Categories, p.Categories) ||
+		!fresh.ExpiresAt.Equal(p.ExpiresAt) || !fresh.ExpiresAt.After(c.now()) || p.ApprovedAt == nil || !fresh.ApprovedAt.Equal(*p.ApprovedAt) {
+		return endpointguard.ErrPolicy
+	}
+	return nil
 }

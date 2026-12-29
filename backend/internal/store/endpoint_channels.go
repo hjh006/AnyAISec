@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -12,6 +13,8 @@ import (
 )
 
 const endpointHeartbeatTTL = 5 * time.Minute
+
+var endpointOSVersion = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,7}$`)
 
 var endpointModes = []string{"monitor", "block_sensitive", "block_all", "clear_sensitive", "clear_all"}
 var endpointCategories = []string{"email", "phone", "national_id", "financial_account", "credential", "personal_name", "address", "ip_address", "business"}
@@ -38,6 +41,9 @@ func endpointExecutor(os, channel, scope string) string {
 	return ""
 }
 func normalizeEndpointHeartbeat(in *EndpointHeartbeatInput) bool {
+	if in.OSVersion != "" && !endpointOSVersion.MatchString(in.OSVersion) {
+		return false
+	}
 	in.ObservedAt = in.ObservedAt.UTC().Truncate(time.Microsecond)
 	if !digestPattern.MatchString(in.DeviceRef) || !slices.Contains([]string{"windows", "linux", "darwin"}, in.OS) || !validCheckText(in.AgentVersion, 80) || in.ObservedAt.Before(time.Now().Add(-endpointHeartbeatTTL)) || in.ObservedAt.After(time.Now().Add(time.Minute)) || len(in.Capabilities) > 10 || len(in.Capabilities) == 0 {
 		return false

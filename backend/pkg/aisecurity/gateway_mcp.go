@@ -225,7 +225,8 @@ func (g *gatewayHandler) mcpFacade(w http.ResponseWriter, in *http.Request, iden
 		return
 	}
 	if g.discoverTools != nil {
-		allowed, err := g.discoverTools(in.Context(), identity, tokenHash(strings.TrimPrefix(in.Header.Get("Authorization"), "Bearer ")), catalogDigest)
+		hash, _ := in.Context().Value(gatewayCredentialHashKey{}).(string)
+		allowed, err := g.discoverTools(in.Context(), identity, hash, catalogDigest)
 		if err != nil {
 			gatewayMCPError(w, 503, rpc.ID, -32603, "Tool authorization unavailable", nil)
 			return
@@ -275,7 +276,7 @@ func (g *gatewayHandler) mcpFacade(w http.ResponseWriter, in *http.Request, iden
 		if _, allowed := g.mcpVisibleTools(current, identity); !allowed {
 			return false
 		}
-		hash := tokenHash(strings.TrimPrefix(in.Header.Get("Authorization"), "Bearer "))
+		hash, _ := in.Context().Value(gatewayCredentialHashKey{}).(string)
 		if g.runtime.options.Authenticate != nil {
 			live, err := g.runtime.authenticate(in.Context(), hash)
 			if err != nil || live != identity {

@@ -10,7 +10,7 @@ import (
 func TestInventoryTransferPreservesHistoryAndReplacesCredential(t *testing.T) {
 	f := newOperationsFixture(t)
 	ctx, repo, ws, actor := f.ctx, f.repo, f.workspace.ID, f.owner.ID
-	job, config, _, check := operationsPostgresFixture(t, f)
+	job, config, historical, check := operationsPostgresFixture(t, f)
 	f.must(t, repo.BindCheckPostgres(ctx, ws, actor, check.ID, job.ID))
 	_, err := repo.CreateOperationsSource(ctx, ws, actor, OperationsSourceInput{Name: "Postgres status", Kind: "postgres_control", OwnerTeam: "Owner", JobID: job.ID}, operationsTestDigest(f.slug+"-operations"))
 	f.must(t, err)
@@ -48,10 +48,23 @@ func TestInventoryTransferPreservesHistoryAndReplacesCredential(t *testing.T) {
 	if err == nil {
 		t.Fatal("wrong tenant")
 	}
+	before, err := repo.GetAssetClassification(ctx, ws, actor, historical.ID)
+	f.must(t, err)
+	if before.Collection == nil || before.Collection.Kind != "managed" || before.Collection.JobID != job.ID {
+		t.Fatalf("managed binding missing: %+v", before.Collection)
+	}
 	moved, err := repo.TransferInventory(ctx, ws, actor, job.ID, in)
 	f.must(t, err)
 	if !moved.Applied || moved.Source != preview.Source || moved.IntervalMinutes != config.IntervalMinutes {
 		t.Fatal(moved)
+	}
+	after, err := repo.GetAssetClassification(ctx, ws, f.viewer.ID, historical.ID)
+	f.must(t, err)
+	if after.Collection == nil || after.Collection.Kind != "inventory" || after.Collection.State != "inventory_only" || after.Automatic != nil || after.Collection.SourceID != 0 {
+		t.Fatalf("inventory mistaken for discovery: %+v", after.Collection)
+	}
+	if before.Automatic != nil && (after.InventorySnapshot == nil || !after.InventorySnapshot.Stale) {
+		t.Fatal("archived result lost or treated as current")
 	}
 	expect(actor, in, ErrNotFound)
 	cmd, err := repo.ClaimPostgresControl(ctx, operationsTestDigest(f.slug+"-operations"), "retired-claim")

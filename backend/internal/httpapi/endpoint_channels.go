@@ -17,6 +17,8 @@ const endpointReceiptsPath = "/api/v1/endpoint/receipts"
 func (s *server) endpointChannelRoutes(mux *http.ServeMux) {
 	s.endpointAIDiscoveryRoutes(mux)
 	const base = "/api/v1/workspaces/{slug}/endpoint"
+	mux.HandleFunc("GET "+base+"/acceptance", s.workspace(false, s.endpointAcceptance))
+	mux.HandleFunc("POST "+base+"/acceptance", s.workspace(false, s.endpointTrial))
 	mux.HandleFunc("GET "+base+"/devices", s.workspace(false, s.endpointDevices))
 	mux.HandleFunc("GET "+base+"/policies", s.workspace(false, s.endpointPolicies))
 	mux.HandleFunc("POST "+base+"/policies", s.workspace(false, s.createEndpointPolicy))
@@ -28,6 +30,40 @@ func (s *server) endpointChannelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+endpointPolicyPath, priority.operationsLane(heartbeatLane, "security_events", priority.endpointAgentPolicy))
 	mux.HandleFunc("POST "+endpointSessionEventsPath, s.operationsExternal("security_events", s.endpointSessionEvent))
 	mux.HandleFunc("POST "+endpointReceiptsPath, priority.operationsLane(receiptLane, "security_events", priority.endpointReceipt))
+}
+func (s *server) endpointAcceptance(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	q, e := exactQuery(r, "sourceId")
+	if e != nil {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	id, e := positiveID(q.Get("sourceId"))
+	if e != nil {
+		operationsFailure(w, store.ErrInvalid)
+		return
+	}
+	out, e := s.store.EndpointAcceptance(r.Context(), ws.ID, u.ID, id)
+	if e != nil {
+		operationsFailure(w, e)
+		return
+	}
+	respond(w, 200, out)
+}
+func (s *server) endpointTrial(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
+	var input store.BrowserTrialInput
+	if !readGovernanceJSON(w, r, &input, 4096) {
+		return
+	}
+	out, created, e := s.store.RecordBrowserTrial(r.Context(), ws.ID, u.ID, input)
+	if e != nil {
+		operationsFailure(w, e)
+		return
+	}
+	if created {
+		respond(w, 201, out)
+		return
+	}
+	respond(w, 200, out)
 }
 func (s *server) endpointDevices(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {
 	items, err := s.store.ListEndpointDevices(r.Context(), ws.ID, u.ID)

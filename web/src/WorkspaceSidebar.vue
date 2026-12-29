@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { investigationModule } from './investigation-module.ts'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { roleLabels, type Workspace } from './api'
 import DefenseInbox from './DefenseInbox.vue'
@@ -61,6 +62,15 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
         ],
       },
       {
+        id: 'security-assurance',
+        label: '验证与行为分析',
+        paths: [
+          'ai-security/continuous-verification',
+          'ai-security/agent-behavior',
+          'ai-security/risk-graph',
+        ],
+      },
+      {
         id: 'security-runtime',
         label: '执行点与主机防护',
         drawer: true,
@@ -113,6 +123,21 @@ const DOMAIN_META: Record<string, DomainMetaConfig> = {
         ],
       },
     ],
+  },
+  aidr: {
+    tone: 'blue',
+    subtitle: 'AI 检测与响应',
+    sections: [],
+  },
+  [investigationModule.path]: {
+    tone: 'emerald',
+    subtitle: '防护核验与安全调查',
+    sections: [],
+  },
+  spear: {
+    tone: 'cyan',
+    subtitle: '分级处置与自动恢复',
+    sections: [],
   },
   gateway: {
     tone: 'violet',
@@ -257,7 +282,7 @@ const domains = computed<RenderDomain[]>(() => {
     if (remaining.length) {
       sections.push({
         id: `${group.id}-other`,
-        label: '更多能力',
+        label: sections.length ? '更多能力' : '',
         drawer: sections.length > 0,
         items: remaining,
       })
@@ -735,7 +760,7 @@ onUnmounted(() => {
                           @transitionend="measureIndicator"
                         >
                           <div class="nav-accordion-inner">
-                            <ul class="nav-section-list" :aria-label="section.label">
+                            <ul class="nav-section-list" :aria-label="section.label || domain.label">
                               <li v-for="entry in section.items" :key="entry.path">
                                 <a
                                   class="workspace-nav-link"
@@ -756,8 +781,8 @@ onUnmounted(() => {
 
                       <!-- Direct Categorized Mini-Section -->
                       <div v-else class="nav-section">
-                        <div class="nav-section-heading">{{ section.label }}</div>
-                        <ul class="nav-section-list" :aria-label="section.label">
+                        <div v-if="section.label" class="nav-section-heading">{{ section.label }}</div>
+                        <ul class="nav-section-list" :aria-label="section.label || domain.label">
                           <li v-for="entry in section.items" :key="entry.path">
                             <a
                               class="workspace-nav-link"

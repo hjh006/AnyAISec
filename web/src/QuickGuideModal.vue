@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { investigationModule } from './investigation-module.ts'
 import { computed, nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { highlightSearchTerms } from './navigation'
@@ -70,6 +71,95 @@ const pageGuides: Record<string, GuideInfo> = {
       { label: 'AI 资产目录', path: 'ai-security/inventory' },
       { label: 'AI 网关控制平面', path: 'ai-gateway' },
       { label: '关联安全检查', path: 'checks' },
+    ],
+  },
+  'continuous-verification': {
+    headline: '分别核对已保存配置和已发布应用',
+    summary: '平台用合成探针复查策略，并核对已发布版本的近期运行回执。验证不会发出真实业务请求，也不会发布配置。',
+    steps: [
+      '负责人或经办人可点击「立即验证」。负责人也可选择验证频率并保存计划，交由后台执行。',
+      '选择验证记录并查看协同研判，可下载中文报告。按建议核对探针和运行回执，再到对应功能处理问题。',
+      '查看整改复测结果。每轮验证都会复核未结项，缺失的运行证据需用新回执核实。',
+    ],
+    tip: '最多显示保留期内最近 30 次验证。基线通过仅说明所测配置符合预期，仍需在获准的业务环境中验收实际效果。',
+    links: [
+      { label: '回归评测与发布', path: 'ai-security?tab=evaluations' },
+      { label: '运行回执', path: 'ai-security?tab=evidence&evidenceScope=workspace' },
+      { label: 'Agent 行为分析', path: 'ai-security/agent-behavior' },
+    ],
+  },
+  aidr: {
+    headline: '检测智能体和端侧风险，核对响应效果',
+    summary: 'AIDR 汇总工作区内的网关步骤与多源事件。',
+    steps: [
+      '在「接入来源」查看端侧和安全系统的观测情况。按来源筛选「事件」并用主体引用核对时间线。',
+      '选择风险线索，核对关联事件、发生顺序与影响范围，需要进一步调查时可转到 ' + investigationModule.name + '。',
+      '在「响应」核对网关隔离与恢复记录。自动隔离策略须由负责人预演后发布。',
+    ],
+    tip: '外部系统报告的拒绝不计入网关隔离阈值。',
+    links: [
+      { label: 'Agent 行为分析', path: 'ai-security/agent-behavior' },
+      { label: '持续安全验证', path: 'ai-security/continuous-verification' },
+      { label: '隔离与恢复记录', path: 'ai-defense?tab=history' },
+    ],
+  },
+  spear: {
+    headline: '核对自动处置与恢复',
+    summary: 'Spear of Judgment 自动关联受管工作负载的签名拒绝。每次处置或升级，后台都须同时验证十项条件。',
+    steps: [
+      '查看记录中的绑定用途、目标凭据与持有证明。专用绑定可以跨凭据关联，正常轮换不会单独触发处置。',
+      '对照十项判断和五级处置，核对预警、去重阻断次数与关联凭据数量。观察中的建议等级不表示已经执行。',
+      '核对主处置和恢复期的截止时间。是否实际拦截请求请查看网关拦截回执，是否隔离设备以终端回执为准。',
+    ],
+    tip: '共享、关键业务和授权演练不参与自动处置。系统自动恢复，负责人或复核人可紧急提前解除。',
+    links: [
+      { label: '工作负载身份', path: 'ai-gateway?tab=applications' },
+      { label: 'AIDR 风险线索', path: 'aidr' },
+      { label: '隔离与恢复记录', path: 'ai-defense?tab=history' },
+    ],
+  },
+  [investigationModule.path]: {
+    headline: '核验防护、调查线索并复测',
+    summary: investigationModule.name + ' 保存发起调查时的证据，协助分析影响、复核假设和制定整改计划。',
+    steps: [
+      '在「防护核验」检查当前工作区的防护配置，也可以从「可调查线索」选择一组关联事件。',
+      '打开详情，确认依据后发起调查。核实调查结果和待核实项，完成整改后再运行复测。',
+      '在「调查记录」查看草稿策略回归和线索复核结果，选择结案结论、导出脱敏报告或重新打开案件。',
+    ],
+    tip: '草稿策略回归通过不能证明线上策略已生效。请到实际来源复核整改效果后再结案。',
+    links: [
+      { label: '自动调查', path: investigationModule.path + '?tab=automation' },
+      { label: '持续安全验证', path: 'ai-security/continuous-verification' },
+    ],
+  },
+  'agent-behavior': {
+    headline: '沿父子任务核对风险线索',
+    summary: '平台用网关步骤和匹配回执查找同一任务树中的异常行为。只有已核对的步骤会进入分析。',
+    steps: [
+      '选择近 24 小时或近 7 天，对照已扫描步骤和已核对回执的步骤数，注意读取上限提示。',
+      '选择行为规则，展开线索，核对根任务、各步骤的执行结果与回执编号。',
+      '点击任务编号查看授权范围和完整步骤。工具输出被拦截时，还应向目标系统核实操作是否生效。',
+    ],
+    tip: '系统不会因线索自动停止任务。缺少匹配回执的步骤无法判断，请先核查网关上报情况。',
+    links: [
+      { label: 'Agent 任务与委托', path: 'ai-gateway?tab=tasks' },
+      { label: 'AI 风险图谱', path: 'ai-security/risk-graph' },
+      { label: '调用审计', path: 'ai-gateway?tab=audit' },
+      { label: '持续安全验证', path: 'ai-security/continuous-verification' },
+    ],
+  },
+  'risk-graph': {
+    headline: '从一个节点追踪关联应用',
+    summary: '图谱展示当前目录声明、任务绑定和近期回执。节点采用工作区引用，连线表示相应依据中的关系。',
+    steps: [
+      '选择近 24 小时或 7 天，按节点类型、引用或风险规则定位起点。',
+      '点击相邻节点切换视角。查看直接关联明细，核对关系依据和回执结果。',
+      '查看两步内有关联的其他应用，再到任务详情或行为分析核对执行记录。',
+    ],
+    tip: '目录声明无法证明实际访问。关联只用于确定调查范围，确认受影响的应用还需要执行证据。',
+    links: [
+      { label: 'Agent 行为分析', path: 'ai-security/agent-behavior' },
+      { label: '持续安全验证', path: 'ai-security/continuous-verification' },
     ],
   },
   'ai-gateway': {
@@ -516,6 +606,9 @@ const currentGuide = computed<GuideInfo>(() => {
   if (props.page === 'ai-gateway' && props.capabilityTab === 'results') return pageGuides['gateway-results']!
   if (props.page === 'ai-gateway' && props.capabilityTab === 'usage') return pageGuides['gateway-usage']!
   if (props.page === 'ai-security' && props.recordId === 'inventory') return pageGuides.inventory!
+  if (props.page === 'ai-security' && props.recordId === 'continuous-verification') return pageGuides['continuous-verification']!
+  if (props.page === 'ai-security' && props.recordId === 'agent-behavior') return pageGuides['agent-behavior']!
+  if (props.page === 'ai-security' && props.recordId === 'risk-graph') return pageGuides['risk-graph']!
   if (props.page === 'ai-security' && props.recordId === 'host-protection') return pageGuides['host-protection']!
   if (props.page === 'ai-security' && props.recordId === 'workflows') return pageGuides['ai-data-security']!
   if (props.page === 'classification' && props.recordId === 'tools') return pageGuides['classification-tools']!

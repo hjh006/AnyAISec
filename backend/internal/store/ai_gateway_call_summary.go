@@ -100,13 +100,13 @@ func readCallSummary(e GatewayAuditEvent) (gatewayCallSummary, bool) {
 	return v, e.Action == "gateway.call_settled" || e.Action == "gateway.call_unknown" || e.Action == "gateway.task_step_completed" && v.StepRowID > 0
 }
 
-func recordGatewayTerminalAudit(ctx context.Context, tx pgx.Tx, ws int64, action, reservationID string, a aisecurity.AuditRecord, chargedMicros, chargedTokens int64) error {
+func recordGatewayTerminalAudit(ctx context.Context, tx pgx.Tx, writes *pgx.Batch, ws int64, action, reservationID string, a aisecurity.AuditRecord, chargedMicros, chargedTokens int64) error {
 	summary := terminalCallSummary(a)
 	summary.ChargedQuoteMicros, summary.ChargedTokens = chargedMicros, chargedTokens
-	if err := identityAudit(ctx, tx, ws, 0, action, reservationID, summary); err != nil {
+	if err := identityAuditAfter(ctx, tx, writes, ws, 0, action, reservationID, summary); err != nil {
 		return err
 	}
-	// identityAudit owns the head row lock until commit. Two submissions can
+	// identityAuditAfter owns the head row lock until commit. Two submissions can
 	// never claim one another's sequence, even for the same reservation.
 	result, err := tx.Exec(ctx, `UPDATE plume.ai_gateway_runtime_events e SET audit_sequence=h.sequence
 		FROM plume.ai_gateway_audit_heads h WHERE h.workspace_id=$1 AND e.workspace_id=h.workspace_id

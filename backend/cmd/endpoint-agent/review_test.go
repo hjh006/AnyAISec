@@ -86,7 +86,10 @@ func TestEndpointFinalAuditOutboxReplayCannotRepeatAction(t *testing.T) {
 				return
 			}
 		}
-		w.WriteHeader(201)
+		if len(completionBodies) == 2 && r.Header.Get("X-Scarlet-Endpoint-Delivery") != "replay" {
+			t.Error("replay marker missing")
+		}
+		writeTestEventReceipt(w, event)
 	}))
 	defer s.Close()
 	c := &endpointClient{origin: s.URL, key: []byte(strings.Repeat("k", 32)), scope: "test", device: strings.Repeat("a", 64), http: s.Client()}
@@ -132,7 +135,10 @@ func TestEndpointOfflinePreflightRemainsAnUnperformedAttemptAfterReplay(t *testi
 		if json.NewDecoder(r.Body).Decode(&e) != nil || e.DataContext == nil || e.DataContext.Endpoint.Stage != "observed" {
 			t.Error("preflight replay became a completed action")
 		}
-		w.WriteHeader(201)
+		if r.Header.Get("X-Scarlet-Endpoint-Delivery") != "replay" {
+			t.Error("replay marker missing")
+		}
+		writeTestEventReceipt(w, e)
 	}))
 	defer s.Close()
 	c := &endpointClient{origin: s.URL, key: []byte(strings.Repeat("k", 32)), scope: "test", device: strings.Repeat("a", 64), http: s.Client()}

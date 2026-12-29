@@ -54,7 +54,8 @@ func (s *Store) ListOperationsSources(ctx context.Context, workspaceID, actorID 
 }
 
 func (s *Store) CreateOperationsSource(ctx context.Context, workspaceID, actorID int64, input OperationsSourceInput, digest string) (OperationsSource, error) {
-	if !validOperationsSourceCredentials(input, digest) || !slices.Contains([]string{"security_events", "postgres_control"}, input.Kind) {
+	if !validOperationsSourceCredentials(input, digest) || !slices.Contains([]string{"security_events", "postgres_control", "aidr"}, input.Kind) ||
+		input.Kind == "aidr" && !validAIDRSource(input) || input.Kind != "aidr" && input.SignalChannel != "" {
 		return OperationsSource{}, ErrInvalid
 	}
 	var source OperationsSource
@@ -65,7 +66,7 @@ func (s *Store) CreateOperationsSource(ctx context.Context, workspaceID, actorID
 			}
 			return err
 		}
-		scope := OperationsScope{}
+		scope := OperationsScope{Source: input.SignalChannel}
 		if input.Kind == "postgres_control" {
 			if input.JobID < 1 {
 				return ErrInvalid
@@ -210,6 +211,9 @@ func validSecurityEvent(input *SecurityEventInput) bool {
 }
 
 func validSecurityEventAt(input *SecurityEventInput, now time.Time) bool {
+	if input.Transfer != nil && (!input.Transfer.Valid() || input.DataContext == nil || input.Outcome == "cleared" || input.Count != 1) {
+		return false
+	}
 	if input.DataContext != nil && input.DataContext.Validate() != nil {
 		return false
 	}
@@ -262,10 +266,27 @@ func receiveSecurityEvent(ctx context.Context, db interface {
 		// A clear from another subject/device/file/channel must not clear this event's check.
 		scopeRaw, _ = json.Marshal([]string{input.Category, input.Service, input.Method, runtimesecurity.RouteKey(input.Route), d.Kind, d.Channel, d.SubjectRef, d.DeviceRef, d.FileDigest, d.DestinationDomain, d.DatabaseRef, d.ObjectRef, d.Operation})
 	}
+	transfer := input.Transfer
+	if transfer != nil {
+		// Keep the receipt digest bound to the submitted trace. The durable
+		// base event and outbound incident deliveries contain no trace tokens.
+		scopeRaw, _ = json.Marshal([]any{scopeRaw, transfer.KeyRef, transfer.TraceRef, transfer.ContentRef})
+		input.Transfer = nil
+	}
 	scopeSum := sha256.Sum256(scopeRaw)
 	scopeKey := hex.EncodeToString(scopeSum[:])
 	var result OperationsSecurityEvent
 	var replayed bool
+	if input.EndpointReplay && (input.DataContext == nil || input.DataContext.Endpoint == nil) {
+		return OperationsSecurityEvent{}, false, ErrInvalid
+	}
+	recordDelivery := func(tx pgx.Tx) error {
+		if !input.EndpointReplay {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO plume.endpoint_replay_ack(event_id) VALUES($1) ON CONFLICT DO NOTHING`, result.ID)
+		return err
+	}
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		source, workspaceID, actorID, err := operationsSourceActor(ctx, tx, "security_events", tokenDigest)
 		if err != nil {
@@ -278,10 +299,17 @@ func receiveSecurityEvent(ctx context.Context, db interface {
 			if existingDigest != digest {
 				return ErrConflict
 			}
+			if transfer != nil {
+				var linked bool
+				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plume.transfer_observations o JOIN plume.workspaces w ON w.id=o.workspace_id WHERE o.workspace_id=$1 AND o.event_id=$2 AND o.observed_at>now()-w.result_retention_days*interval '24 hours')`, workspaceID, result.ID).Scan(&linked); err != nil {
+					return err
+				}
+				result.TransferAttached = &linked
+			}
 			replayed = true
 			result.AssetID = replayAssetID
 			result.SourceID, result.Source = source.ID, operationsSourceLabel(source.ID)
-			return nil
+			return recordDelivery(tx)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -383,6 +411,9 @@ func receiveSecurityEvent(ctx context.Context, db interface {
 		if err := tx.QueryRow(ctx, `INSERT INTO plume.operations_security_events(workspace_id,source_id,event_id,digest,observed_at,category,rule,scope_key,severity,asset_id,check_id,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11::bigint,0),$12) RETURNING id`, workspaceID, source.ID, input.EventID, digest, input.ObservedAt, input.Category, input.Rule, scopeKey, input.Severity, assetID, checkID, input).Scan(&result.ID); err != nil {
 			return err
 		}
+		if err = recordDelivery(tx); err != nil {
+			return err
+		}
 		if d := input.DataContext; d != nil && input.Outcome == "observed" && (d.Kind == "ai" || input.Category == "data_leak" || input.Category == "key") {
 			signal := "data_exposure"
 			if d.Kind == "ai" {
@@ -423,12 +454,22 @@ func receiveSecurityEvent(ctx context.Context, db interface {
 				return err
 			}
 		}
+		if transfer != nil {
+			linked, e := recordTransfer(ctx, tx, workspaceID, result, *transfer)
+			if e != nil {
+				return e
+			}
+			result.TransferAttached = &linked
+		}
 		if err := enqueueSecurityEventDeliveries(ctx, tx, workspaceID, actorID, result); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, "UPDATE plume.operations_sources SET last_seen=clock_timestamp() WHERE id=$1", source.ID)
 		return err
 	})
+	if err == nil {
+		result.Transfer = transfer
+	}
 	return result, replayed, storeError(err)
 }
 

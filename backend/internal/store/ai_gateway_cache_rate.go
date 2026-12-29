@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"github.com/jackc/pgx/v5"
 )
 
-// Admission reads only the current minute. Keep an hour of completed windows
-// for delayed settlements; each reservation already records its own outcome.
+// PruneExpiredGatewayRateWindows retains an hour of completed windows for
+// delayed settlements. Each reservation records its own outcome.
 func (s *Store) PruneExpiredGatewayRateWindows(ctx context.Context) (int64, error) {
 	result, err := s.pool.Exec(ctx, `
 		WITH expired AS (
@@ -30,22 +31,26 @@ func gatewayCacheTerminalRate(ctx context.Context, tx pgx.Tx, ws int64, app Gate
 	if e := tx.QueryRow(ctx, `SELECT reserved_micros FROM plume.ai_gateway_accounts WHERE workspace_id=$1 AND application_id=$2 FOR UPDATE`, ws, app.ID).Scan(&dummy); e != nil {
 		return e
 	}
-	if app.RequestsPerMinute == 0 || app.TokensPerMinute == 0 {
-		return ErrGatewayRate
+	_, err := chargeGatewayWindow(ctx, tx, ws, app, max(int64(1), evidence.InputBytes+evidence.OutputBytes))
+	return err
+}
+
+// Cache and provider admissions already hold the application account lock.
+// Select the database minute and charge it atomically, including on the
+// first request. A rejected transaction must not create an empty window.
+func chargeGatewayWindow(ctx context.Context, tx pgx.Tx, ws int64, app GatewayApplication, tokens int64) (time.Time, error) {
+	var window time.Time
+	if app.RequestsPerMinute < 1 || tokens < 1 || tokens > app.TokensPerMinute {
+		return window, ErrGatewayRate
 	}
-	tokens := max(int64(1), evidence.InputBytes+evidence.OutputBytes)
-	window, e := gatewayNow(ctx, tx)
-	if e != nil {
-		return e
+	err := tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_windows AS w(workspace_id,application_id,window_start,requests,tokens)
+		VALUES($1,$2,date_trunc('minute',clock_timestamp()),1,$3)
+		ON CONFLICT(workspace_id,application_id,window_start) DO UPDATE
+		SET requests=w.requests+1,tokens=w.tokens+EXCLUDED.tokens
+		WHERE w.requests<$4 AND w.tokens<=$5
+		RETURNING window_start`, ws, app.ID, tokens, app.RequestsPerMinute, app.TokensPerMinute-tokens).Scan(&window)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return window, ErrGatewayRate
 	}
-	var requests, priorTokens int64
-	e = tx.QueryRow(ctx, `SELECT requests,tokens FROM plume.ai_gateway_windows WHERE workspace_id=$1 AND application_id=$2 AND window_start=$3`, ws, app.ID, window).Scan(&requests, &priorTokens)
-	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-		return e
-	}
-	if requests >= app.RequestsPerMinute || priorTokens > app.TokensPerMinute-tokens {
-		return ErrGatewayRate
-	}
-	_, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_windows(workspace_id,application_id,window_start,requests,tokens) VALUES($1,$2,$3,1,$4) ON CONFLICT(workspace_id,application_id,window_start) DO UPDATE SET requests=ai_gateway_windows.requests+1,tokens=ai_gateway_windows.tokens+EXCLUDED.tokens`, ws, app.ID, window, tokens)
-	return e
+	return window, err
 }

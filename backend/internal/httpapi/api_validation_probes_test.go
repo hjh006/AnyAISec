@@ -124,6 +124,9 @@ func TestAPIValidationApprovedExtendedProbesHTTP(t *testing.T) {
 	client, e := apivalidator.PrivateClient("")
 	must(e)
 	positive := apivalidator.Execute(ctx, client, manifest, *getClaim("validation"))
+	// Keep this synthetic source, the remediation record and the later
+	// retest on the same clock, including when PostgreSQL runs in a VM.
+	must(pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&positive.ObservedAt))
 	for _, r := range positive.Results {
 		if r.Outcome != "vulnerable" {
 			t.Fatalf("missing positive proof %s %v", r.Rule, r.Gaps)
@@ -158,7 +161,23 @@ func TestAPIValidationApprovedExtendedProbesHTTP(t *testing.T) {
 	if len(accepted.Run.EventIDs) != 0 {
 		t.Fatal("connection test cleared a finding")
 	}
+	// A stale result cannot close a newer finding, even if every rule
+	// reports a clean outcome. Replaying those bytes cannot move its time.
+	early := apivalidator.Execute(ctx, client, manifest, *getClaim("validation"))
+	early.ObservedAt = positive.ObservedAt
+	for range 2 {
+		resp := call("POST", apiValidationResultPath, early, "", token, 409)
+		if !strings.Contains(resp.Body.String(), "复测证据") {
+			t.Fatal("stale retest reported as a transient failure")
+		}
+	}
+	var evidenceCount int
+	must(pool.QueryRow(ctx, `SELECT count(*) FROM plume.check_evidence WHERE check_id=ANY($1::bigint[]) AND kind='retest'`, originalChecks).Scan(&evidenceCount))
+	if evidenceCount != 0 {
+		t.Fatal("stale retest closed the finding")
+	}
 	negative := apivalidator.Execute(ctx, client, manifest, *getClaim("validation"))
+	must(pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&negative.ObservedAt))
 	for _, r := range negative.Results {
 		if r.Outcome != "not_observed" {
 			t.Fatalf("fixed control not proven %s %v", r.Rule, r.Gaps)

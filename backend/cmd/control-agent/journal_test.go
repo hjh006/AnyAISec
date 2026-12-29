@@ -47,6 +47,7 @@ func TestControlJournalLegacyReplayAndPairedRecovery(t *testing.T) {
 				t.Error("changed migrated result")
 			}
 			receipts++
+			_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
 		default:
 			t.Error("unexpected path")
 		}

@@ -80,3 +80,42 @@ func TestRuntimeContractRejectsPartialOrAmbiguousInputs(t *testing.T) {
 		t.Fatal("accepted missing customer key")
 	}
 }
+
+func TestVersionedContractReviewPrivateDependencies(t *testing.T) {
+	const secret = "domain-secret-id-001000000000000000"
+	const input = `{"openapi":"3.1.0","info":{"title":"private-company","version":"internal-release"},"paths":{"/private-route":{"get":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Account"}}}}}}},"/another":{"post":{"responses":{"204":{"description":"ok"}}}}},"components":{"schemas":{"Account":{"type":"object","properties":{"password":{"type":"string","format":"password","example":"private-example"}}}}}}`
+	project := func(body, key string) runtimesecurity.GatewayContractResult {
+		t.Helper()
+		got, err := projectContract(strings.NewReader(body), key, true)
+		if err != nil || got.Review == nil || len(got.Review.Operations) != 2 {
+			t.Fatal(err)
+		}
+		wire, _ := json.Marshal(got)
+		for _, raw := range []string{"private-", "password", "Account", "internal-release", secret, "/another", "components"} {
+			if bytes.Contains(wire, []byte(raw)) {
+				t.Fatalf("raw input %s", raw)
+			}
+		}
+		return got
+	}
+	first := project(input, secret)
+	second := project(strings.Replace(input, "\"format\":\"password\"", "\"format\":\"password\",\"minLength\":12", 1), secret)
+	if first.Review.Digest == second.Review.Digest || first.Review.VersionRef != second.Review.VersionRef {
+		t.Fatal("document/version separation")
+	}
+	for id, old := range first.Review.Operations {
+		next := second.Review.Operations[id]
+		if (old.Digest != next.Digest) != strings.HasPrefix(id, "GET:") {
+			t.Fatal("wrong operation dependency diff")
+		}
+		if strings.HasPrefix(id, "GET:") && (old.Sensitive != 1 || len(old.Rules) < 2) {
+			t.Fatal("missing rule results")
+		}
+	}
+	if project(input, secret+"2").Review.Digest == first.Review.Digest {
+		t.Fatal("unkeyed digest")
+	}
+	if _, e := projectContract(strings.NewReader(strings.Replace(input, "#/components/schemas/Account", "https://invalid.example/schema", 1)), secret, true); e == nil {
+		t.Fatal("external ref allowed")
+	}
+}

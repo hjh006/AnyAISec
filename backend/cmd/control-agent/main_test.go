@@ -181,6 +181,10 @@ func TestControlAgentRealPostgresQuotedTargetsAndExactRollback(t *testing.T) {
 
 func TestControlAgentDurableReceiptRetryDoesNotRepeatSQL(t *testing.T) {
 	ctx, conn, a, command := controlPGFixture(t)
+	// Simulate a wall clock two hours ahead of the platform. The grant is
+	// still valid for one minute from the issuing database's perspective.
+	command.IssuedAt = time.Now().UTC().Add(-2 * time.Hour)
+	command.ExpiresAt = command.IssuedAt.Add(time.Minute)
 	var receipts []store.ControlReceipt
 	claims := 0
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +256,9 @@ func TestControlAgentDurableReceiptRetryDoesNotRepeatSQL(t *testing.T) {
 	}
 	if len(receipts) != 2 {
 		t.Fatal("expected failed and retried source receipts")
+	}
+	if receipts[0].Result.ObservedAt.Before(command.IssuedAt) || !receipts[0].Result.ObservedAt.Before(command.ExpiresAt) {
+		t.Fatal("receipt timestamp did not follow issuer time")
 	}
 	firstResult, _ := json.Marshal(receipts[0].Result)
 	secondResult, _ := json.Marshal(receipts[1].Result)

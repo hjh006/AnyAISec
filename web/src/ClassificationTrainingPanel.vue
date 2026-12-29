@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelRegistry from './ModelRegistry.vue'
 import LocalProjection from './LocalProjection.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, assetCategoryLabels, describeError, formatDate, request, workspacePath, type Workspace } from './api'
@@ -17,13 +18,16 @@ onMounted(load);onBeforeUnmount(()=>{active.abort()})
 </script>
 <template>
 <section class="training-panel">
+  <ModelRegistry :workspace="workspace" @session-expired="emit('sessionExpired')" />
+  <h3>历史训练记录与独立统计</h3>
+  <p class="table-secondary">旧模型仅供回看与参考预测。下方客户侧统计不能作为版本发布或节点采用的依据。</p>
   <div class="ac-fields">
     <LocalProjection :slug="workspace.slug" kind="classification_training" />
     <LocalProjection :slug="workspace.slug" kind="classification_evaluation" />
   </div>
   <p v-if="error" class="message message-error" role="alert">{{error}}</p>
   <p v-if="notice" class="message message-success" role="status">{{notice}}</p>
-<section class="panel training-form"><label>已训练模型<select v-model="modelId"><option value="">请选择模型</option><option v-for="m in models" :key="m.id" :value="String(m.id)">{{m.name}} · #{{m.id}}</option></select></label><p v-if="!models.length" class="empty-state">尚无已训练模型。默认规则识别引擎仍可正常使用。</p><template v-if="selected"><dl class="training-metrics"><div class="glass-spotlight"><dt>算法</dt><dd>{{selected.algorithm}}</dd></div><div class="glass-spotlight"><dt>训练样本</dt><dd>{{(selected.trainCount ?? 0).toLocaleString('zh-CN')}}</dd></div><div class="glass-spotlight"><dt>独立评估样本</dt><dd>{{(selected.evaluation?.count ?? 0).toLocaleString('zh-CN')}}</dd></div><div class="glass-spotlight"><dt>评估准确率</dt><dd>{{percent(selected.evaluation?.accuracy ?? NaN)}}</dd></div><div class="glass-spotlight"><dt>宏平均 F1</dt><dd>{{percent(selected.evaluation?.macroF1 ?? NaN)}}</dd></div></dl><p>结果仅反映这份评估集；不代表所有行业、来源或法律分类的整体准确率。</p><details><summary>每类指标、混淆矩阵与版本证据</summary><pre data-copy-enhanced="true">{{JSON.stringify({perClass:selected.evaluation?.perClass,confusion:selected.evaluation?.confusion,datasetDigest:selected.datasetDigest,modelDigest:selected.modelDigest,minScore:selected.minScore,createdAt:selected.createdAt},null,2)}}</pre></details></template></section>
+<section class="panel training-form"><label>历史模型<select v-model="modelId"><option value="">请选择模型</option><option v-for="m in models" :key="m.id" :value="String(m.id)">{{m.name}} · #{{m.id}}</option></select></label><p v-if="!models.length" class="empty-state">尚无已训练模型。默认规则识别引擎仍可正常使用。</p><template v-if="selected"><dl class="training-metrics"><div class="glass-spotlight"><dt>算法</dt><dd>{{selected.algorithm}}</dd></div><div class="glass-spotlight"><dt>训练样本</dt><dd>{{(selected.trainCount ?? 0).toLocaleString('zh-CN')}}</dd></div><div class="glass-spotlight"><dt>独立评估样本</dt><dd>{{(selected.evaluation?.count ?? 0).toLocaleString('zh-CN')}}</dd></div><div class="glass-spotlight"><dt>评估准确率</dt><dd>{{percent(selected.evaluation?.accuracy ?? NaN)}}</dd></div><div class="glass-spotlight"><dt>宏平均 F1</dt><dd>{{percent(selected.evaluation?.macroF1 ?? NaN)}}</dd></div></dl><p>结果仅反映这份评估集；不代表所有行业、来源或法律分类的整体准确率。</p><details><summary>每类指标、混淆矩阵与版本证据</summary><pre data-copy-enhanced="true">{{JSON.stringify({perClass:selected.evaluation?.perClass,confusion:selected.evaluation?.confusion,datasetDigest:selected.datasetDigest,modelDigest:selected.modelDigest,minScore:selected.minScore,createdAt:selected.createdAt},null,2)}}</pre></details></template></section>
 <section class="panel training-form"><h3>对实际资产生成本地参考</h3><CapabilityAssetPicker :workspace="workspace" @change="asset=$event" @session-expired="emit('sessionExpired')"/><p v-if="asset">资产 #{{asset.asset.id}} · {{asset.asset.name}}<template v-if="asset.revision != null"> · 分类修订 v{{asset.revision}}</template></p><button class="button button-primary" :disabled="!selected||!asset||!editor||busy" @click="predict">{{busy?'识别中…':'生成本地模型参考'}}</button><article v-if="prediction" class="training-prediction"><h3>{{assetCategoryLabels[prediction.category]||prediction.category||'未达到采用分数，需人工核对'}}</h3><p>{{prediction.reason}}</p><p>匹配词项：{{prediction.matchedTokens.join('、')||'未匹配到有效词项'}}</p><ul><li v-for="score in prediction.scores" :key="score.category">{{assetCategoryLabels[score.category]||score.category}}：相对分数 {{score.relativeScore.toFixed(3)}}</li></ul><small>模型 #{{prediction.modelId}} · 资产修订 v{{prediction.assetRevision}} · {{formatDate(prediction.createdAt)}}</small><p>相对分数不是校准概率；不自动写入正式分类，也不认定重要或核心数据。</p></article></section></section></template>
 <style scoped>
 .training-panel { display: grid; gap: 18px; min-width: 0; }

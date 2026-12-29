@@ -50,11 +50,14 @@ func TestDefenseGatewayFullPath(t *testing.T) {
 	_, other, err := f.repo.CreateGatewayCredential(ctx, ws, actor, "app", "Unselected")
 	must(err)
 	d := store.DefenseProposal{Settings: store.DefenseSettings{Mode: "protect", Credentials: []int64{c.ID}, Isolate: true, RepairText: true, WindowMinutes: 10, Threshold: 2, HoldMinutes: 5, HourlyLimit: 3}}
-	preview, err := f.repo.PreviewDefense(ctx, ws, actor, d)
-	must(err)
+	api := contractFor(t, f)
+	api.call("POST", "/ai-defense/policy/preview", d, f.viewerCookie, 403)
+	api.call("POST", "/ai-defense/policy/preview", `{"invalid":true}`, f.cookie, 400)
+	preview := contractDecode[store.DefensePreview](t, api.call("POST", "/ai-defense/policy/preview", d, f.cookie, 200))
 	d.Confirmation = preview.Confirmation
-	policy, err := f.repo.SaveDefense(ctx, ws, actor, d)
-	must(err)
+	api.call("PUT", "/ai-defense/policy", d, f.viewerCookie, 403)
+	policy := contractDecode[store.DefensePolicy](t, api.call("PUT", "/ai-defense/policy", d, f.cookie, 200))
+	api.call("PUT", "/ai-defense/policy", d, f.cookie, 409)
 
 	const email = "local-canary@example.test"
 	const phone = "13800000000"
@@ -177,14 +180,15 @@ func TestDefenseGatewayFullPath(t *testing.T) {
 		info.Proofs[0].Policy == nil || info.SnapshotPolicy == nil || len(info.SnapshotPolicy.Credentials) > 0 || info.Receipt == nil || info.Receipt.Outcome != "blocked_output" {
 		t.Fatalf("incomplete or incorrectly attributed evidence %+v %+v", info.Proofs, info.Receipt)
 	}
-	checked, err := f.repo.ReviewDefenseHold(ctx, ws, actor, hold.ID)
-	must(err)
+	reviewPath := fmt.Sprintf("/ai-defense/holds/%d/review", hold.ID)
+	api.call("POST", reviewPath, "{}", f.viewerCookie, 403)
+	api.call("POST", reviewPath, `{"release":true}`, f.cookie, 400)
+	checked := contractDecode[struct{ Result string }](t, api.call("POST", reviewPath, "{}", f.cookie, 200)).Result
 	if checked != "held" {
 		t.Fatal(checked)
 	}
 	must(f.repo.ActOnDefenseCase(ctx, ws, actor, hold.CaseID, store.DefenseCommand{Action: "release", Revision: info.Item.Revision, CredentialID: c.ID, HoldID: hold.ID}))
-	checked, err = f.repo.ReviewDefenseHold(ctx, ws, actor, hold.ID)
-	must(err)
+	checked = contractDecode[struct{ Result string }](t, api.call("POST", reviewPath, "{}", f.cookie, 200)).Result
 	pg, err := f.repo.DefenseProofs(ctx, ws, actor, store.DefensePageFilter{Limit: 2})
 	must(err)
 	if checked != "clear" || len(pg.Items) != 1 || pg.Items[0].RestoredAt != nil || pg.Items[0].Active {

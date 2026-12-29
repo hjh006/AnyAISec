@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/receipt"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
@@ -58,7 +57,11 @@ func (s *Store) RegisterAIIntake(ctx context.Context, ws, actor int64, req recei
 		if e = tx.QueryRow(ctx, `SELECT 100-count(*) FROM plume.ai_security_runtime_sources WHERE workspace_id=$1 AND revoked_at IS NULL`, ws).Scan(&out.RemainingSlots); e != nil {
 			return e
 		}
-		_, coverage, e := readAIPublishedCoverage(ctx, tx, ws, time.Now().UTC())
+		asOf, e := aiSnapshotTime(ctx, tx)
+		if e != nil {
+			return e
+		}
+		_, coverage, e := readAIPublishedCoverage(ctx, tx, ws, asOf)
 		if e != nil {
 			return e
 		}

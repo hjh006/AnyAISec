@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 type serviceStores struct {
 	api, critical, worker *store.Store
+	workloadTLS           *tls.Config
 	role                  string
 }
 
@@ -32,20 +34,32 @@ func poolLimit(key string, fallback int32) (int32, error) {
 	return int32(v), nil
 }
 
-func runServices(ctx context.Context, st *store.Store, cfg *pgxpool.Config, addr, web, origin string, secure bool, cert, key string, strict bool) error {
+func runServices(ctx context.Context, st *store.Store, cfg *pgxpool.Config, addr, web, origin string, secure bool, cert, key string, workloadTLS *tls.Config, strict bool) error {
 	role := envDefault("SCARLET_SERVICE_ROLE", "all")
-	if cert != "" {
+	if cert != "" && workloadTLS == nil {
 		role = "api"
 	}
 	if role != "all" && role != "api" && role != "worker" && role != "ingest" {
 		return errors.New("SCARLET_SERVICE_ROLE must be all, api, ingest or worker")
 	}
+	// Workers and ingestion services do not serve bundled files.
+	publishedWeb := web
+	if role == "worker" || role == "ingest" {
+		publishedWeb = ""
+	}
+	if os.Getenv("SCARLET_SERVER_SHA256") != "" || publishedWeb != "" && (strict || os.Getenv("SCARLET_REQUIRE_RUNTIME_ROLE") == "1" || os.Getenv("SCARLET_WEB_SHA256") != "") {
+		if _, err := inspectRelease(publishedWeb); err != nil {
+			return err
+		}
+	}
+	ready := st.Ready
 	if strict || os.Getenv("SCARLET_REQUIRE_RUNTIME_ROLE") == "1" {
-		if e := st.CheckRuntimeRole(ctx); e != nil {
+		ready = func(ctx context.Context) error { return st.CheckServiceRole(ctx, role) }
+		if e := ready(ctx); e != nil {
 			return e
 		}
 	}
-	services := serviceStores{api: st, role: role}
+	services := serviceStores{api: st, role: role, workloadTLS: workloadTLS}
 	open := func(label, setting string, max int32) (*pgxpool.Pool, error) {
 		conf := cfg.Copy()
 		n, e := poolLimit(setting, max)
@@ -88,7 +102,7 @@ func runServices(ctx context.Context, st *store.Store, cfg *pgxpool.Config, addr
 	if role == "ingest" || role == "worker" {
 		web = ""
 	}
-	return serve(services, st.Ready, addr, web, origin, secure, cert, key)
+	return serve(services, ready, addr, web, origin, secure, cert, key)
 }
 
 func (v serviceStores) apiHandler(origin string, secure bool) (http.Handler, error) {

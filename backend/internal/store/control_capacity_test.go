@@ -89,7 +89,7 @@ func TestGatewayControlApprovalReservesRoomForEveryOutstandingCommand(t *testing
 	if release.ID == 0 {
 		t.Fatal("missing eligible rollback")
 	}
-	receipt := ControlReceipt{ActionID: release.ID, Revision: release.Revision, Result: ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: time.Now().UTC()}}
+	receipt := ControlReceipt{ActionID: release.ID, Revision: release.Revision, Result: ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: release.IssuedAt}}
 	f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, receipt))
 	_, e = repo.ApproveControlAction(ctx, ws.ID, f.reviewer.ID, blocked.ID, blocked.Revision)
 	f.must(t, e)
@@ -103,7 +103,7 @@ func TestGatewayControlApprovalReservesRoomForEveryOutstandingCommand(t *testing
 		if cmd.Status == "applied" {
 			r, e := repo.RollbackControlAction(ctx, ws.ID, f.owner.ID, cmd.ID, cmd.Revision, "synthetic")
 			f.must(t, e)
-			f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, ControlReceipt{ActionID: r.ID, Revision: r.Revision, Result: ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: time.Now().UTC()}}))
+			f.must(t, repo.RecordControlReceipt(ctx, "gateway", token, ControlReceipt{ActionID: r.ID, Revision: r.Revision, Result: ControlResult{Phase: "rollback", Success: true, Code: "route_released", ObservedAt: r.UpdatedAt}}))
 			break
 		}
 	}

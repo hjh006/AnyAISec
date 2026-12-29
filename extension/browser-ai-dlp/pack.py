@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--category", required=True, action="append", choices=CATEGORIES)
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--aidr", action="store_true", help="Enable AIDR native messaging for metadata-only events")
     args = parser.parse_args()
     try:
         parsed = urlsplit(args.origin)
@@ -45,6 +46,11 @@ def main():
     manifest["content_scripts"][0]["matches"] = [f"{parsed.scheme}://{host}{args.page}*"]
     policy = {"version": args.version, "origin": origin, "page": args.page, "mode": args.mode, "categories": args.category}
     with ZipFile(args.output, "x", ZIP_DEFLATED) as archive:
+        if args.aidr:
+            policy["aidr"] = True
+            manifest["permissions"] = ["nativeMessaging"]
+            manifest["background"] = {"service_worker": "aidr.js"}
+            archive.write(SOURCE / "aidr.js", "aidr.js")
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         archive.writestr("policy.js", "globalThis.ScarletAIDLPPolicy = Object.freeze(" + json.dumps(policy) + ");\n")
         for file in ("inspection.js", "content.js"):

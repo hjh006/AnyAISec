@@ -15,6 +15,18 @@ test('credential history keeps exact state/app filters and opaque cursor without
 import assert from 'node:assert/strict'
 import {gatewayIdentityDraft,gatewayIdentityPayload,gatewayPublicURLs,gatewayMicros,gatewayDollars,gatewayConfigurationPayload,gatewayAuditSummary,gatewayApplicationDraft,gatewayProviderDraft} from './ai-gateway.ts'
 
+test('网关处置审计只显示已验证的标识、决策、持有证明和回执状态',()=>{
+  const payload={id:42,caseId:16,credentialId:27,decision:{level:4,credentialCount:2,mtlsBound:true,secret:'do-not-render'},rawBody:'do-not-render'}
+  assert.equal(gatewayAuditSummary({action:'spear.hold',payload}),'值守记录 #42 · 预警 #16 · L4 · 关联凭据 2 枚 · 凭据已绑定 mTLS · 凭据 #27')
+  assert.match(gatewayAuditSummary({action:'spear.cancel',payload}),/未执行 L4/)
+  assert.equal(gatewayAuditSummary({action:'spear.endpoint_receipt',payload:{id:42,operation:'release',status:'unconfirmed',revision:3}}),'值守记录 #42 · 终端解除 · 执行结果未确认 · 修订 3')
+  assert.equal(gatewayAuditSummary({action:'gateway.workload_token_exchanged',payload:{bindingId:9,spearScope:'dedicated',requireMtls:true,mtlsBound:true,credentialId:27}}),'工作负载绑定 #9 · 专用工作负载 · 强制 mTLS · 凭据已绑定 mTLS · 凭据 #27')
+  for(const action of ['spear.endpoint_receipt','gateway.workload_binding_saved']){
+    const invalid={spearScope:'constructor',status:'constructor',operation:'do-not-render',credentialId:'do-not-render',decision:{level:11},revision:-1,mtlsBound:'true',requireMtls:'true'}
+    assert.doesNotMatch(gatewayAuditSummary({action,payload:invalid}),/do-not-render|constructor|修订|mTLS|L11/)
+  }
+})
+
 const stored={revision:4,enabled:true,issuer:'https://idp.example/tenant',clientId:'client-a',clientSecretRef:'env:SCARLET_IDP_CLIENT_SECRET',scimEnabled:true,hasScimToken:true,defaultRole:'viewer',groupRoles:{team:'operator'},updatedAt:'2026-11-15T00:00:00Z'}
 test('identity edit and save whitelist fields and preserve the original CAS revision',()=>{
   const draft=gatewayIdentityDraft({...stored,clientSecret:'must-never-copy',scimToken:'must-never-copy'})
@@ -126,14 +138,15 @@ test('audit display includes whitelisted decision evidence and never renders arb
 
 const cachePolicy={enabled:true,ttlSeconds:600,maxEntries:250,maxBytes:1048576,keyRef:'env:SCARLET_GATEWAY_CACHE_KEY',keyVersion:'v1'}
 const backup={...provider,id:'route-b',provider:'other-provider',modelId:'model-b',region:'private-b',fallbackModelIds:[]}
-test('cache policy saves only bounded encrypted application settings and preserves exact revision',()=>{
-  const saved=gatewayConfigurationPayload(19,true,[{...app,cachePolicy:{...cachePolicy,encryptionKey:'never-send',runtimeReady:true}}],[provider],digest)
+test('retired cache settings must be disabled explicitly before saving',()=>{
+  assert.throws(()=>gatewayConfigurationPayload(19,true,[{...app,cachePolicy}],[provider],digest),/已停用/)
+  const saved=gatewayConfigurationPayload(19,true,[{...app,cachePolicy:{...cachePolicy,enabled:false,encryptionKey:'never-send',runtimeReady:true}}],[provider],digest)
   assert.equal(saved.expectedRevision,19)
-  assert.deepEqual(saved.applications[0].cachePolicy,cachePolicy)
+  assert.deepEqual(saved.applications[0].cachePolicy,{...cachePolicy,enabled:false})
   assert.equal(JSON.stringify(saved).includes('never-send'),false)
   assert.equal(Object.hasOwn(saved.applications[0].cachePolicy,'runtimeReady'),false)
   for(const revision of [-1,0.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1])assert.throws(()=>gatewayConfigurationPayload(revision,true,[app],[provider],digest))
-  for(const override of [{ttlSeconds:0},{ttlSeconds:86401},{ttlSeconds:1.5},{maxEntries:10001},{maxBytes:16777217},{keyRef:'plaintext'},{keyRef:'env:OTHER_CACHE_KEY'},{keyVersion:''}])assert.throws(()=>gatewayConfigurationPayload(19,true,[{...app,cachePolicy:{...cachePolicy,...override}}],[provider],digest))
+  for(const override of [{keyRef:'plaintext'},{keyRef:'env:OTHER_CACHE_KEY'},{keyVersion:'bad version'}])assert.throws(()=>gatewayConfigurationPayload(19,true,[{...app,cachePolicy:{...cachePolicy,enabled:false,...override}}],[provider],digest))
 })
 test('cache defaults stay disabled and disabled saved settings survive editing without claiming readiness',()=>{
   const saved=gatewayConfigurationPayload(2,true,[app],[provider],digest)

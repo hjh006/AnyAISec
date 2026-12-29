@@ -6,7 +6,7 @@ import {
 } from './api'
 import { postgresSensitivityLabel } from './postgresql'
 import { classificationOriginLabels, isReferencePublication, standardKindLabels, standardsByIndustry, type ClassificationStandards, type ClassificationStandardSnapshot, type ClassificationRecord } from './classification-standards'
-import { automationRunDetail, type AutomationJob } from './automation'
+import { canRecollect, collectionInfo, collectionProgress, type ClassificationCollection } from './classification-collection'
 import ClassificationEvaluation from './ClassificationEvaluation.vue'
 import Icon from './Icon.vue'
 import GovernanceSteps from './GovernanceSteps.vue'
@@ -32,7 +32,12 @@ interface History extends Values {
   origin?: 'manual' | 'automatic'
   taxonomy?: ClassificationRecord['taxonomy']
 }
-interface Detail extends Classification { history: History[]; historyTruncated?: boolean }
+interface Detail extends Classification {
+  history: History[]
+  historyTruncated?: boolean
+  collection?: ClassificationCollection
+  inventorySnapshot?: ClassificationRecord['automatic']
+}
 
 const props = defineProps<{ workspace: Workspace; assetId?: string }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
@@ -65,7 +70,8 @@ const ruleId = ref('')
 const draft = reactive<Values>({ category: 'unknown', businessLevel: 'unknown', statutoryCategory: 'unknown' })
 const classificationConfirmed = ref(false)
 const formTitle = ref<HTMLElement>()
-const managedTask = computed(() => detail.value?.asset.sourceProvider === 'postgresql' && (detail.value.automatic?.jobId ?? 0) > 0)
+const collection = computed(() => detail.value?.collection)
+const sourceHref = computed(() => collection.value?.sourceId ? home + '/discovery?sourceId=' + collection.value.sourceId : link('discovery'))
 function goToForm() {
   formTitle.value?.focus({ preventScroll: true })
   formTitle.value?.scrollIntoView({ block: 'start' })
@@ -139,48 +145,43 @@ function changeLevel() {
   if (!selectedRule.value) ruleId.value = ''
 }
 
-function trackCollection(jobId: number, previousRunId: string, startedAt: number) {
+function trackCollection(previous: ClassificationCollection, priorSnapshot: string, startedAt: number) {
   collectionTimer = window.setTimeout(async () => {
     if (active.signal.aborted) return
     try {
-      const page = await request<{ items: AutomationJob[] }>(workspacePath(props.workspace.slug) + '/automation/jobs', { signal: active.signal })
-      const job = page.items.find(item => item.id === jobId)
-      if (!job || job.revokedAt) {
-        collecting.value = false
-        collectionError.value = '采集任务已撤销或不可访问，请在自动采集中检查任务。'
+      const next = await request<Detail>(detailPath, { signal: active.signal })
+      if (active.signal.aborted) return
+      const status = collectionProgress(previous, next.collection)
+      if (status === 'pending' && Date.now() - startedAt < 45_000) {
+        trackCollection(previous, priorSnapshot, startedAt)
         return
       }
-      if (job.latestRun && job.latestRun.runId !== previousRunId && !job.managed?.running && !job.managed?.queued) {
-        collecting.value = false
-        if (job.latestRun.status === 'error') collectionError.value = automationRunDetail(job.latestRun, true)
-        await load()
-        if (!collectionError.value) collectionNotice.value = '本次采集已完成，分类记录已刷新。'
-        return
-      }
-      if (Date.now() - startedAt < 45_000) trackCollection(jobId, previousRunId, startedAt)
+      collecting.value = false
+      if (status === 'changed') collectionError.value = '节点绑定、运行状态或授权范围已改变，请刷新并核对来源。'
+      else if (status === 'unconfirmed') collectionError.value = '未取得成功的采集结果，请核对来源运行记录。'
+      else if (status === 'pending') collectionNotice.value = '正在等待节点处理，可在发现来源中查看进度。'
       else {
-        collecting.value = false
-        collectionNotice.value = '采集仍在处理中，可在自动采集页面查看进度。'
+        setDetail(next)
+        collectionNotice.value = next.automatic && next.automatic.runId !== priorSnapshot
+          ? '采集完成，已刷新本资产的自动判定快照。' : '节点采集完成，本资产未取得新快照，请核对采集范围。'
       }
     } catch (error) {
       collecting.value = false
       collectionError.value = errorText(error)
     }
-  }, 1000)
+  }, 2000)
 }
 
 async function collect() {
-  const automatic = detail.value?.automatic
-  if (props.workspace.role !== 'owner' || !managedTask.value || !automatic || collecting.value || loading.value || saving.value) return
+  const binding = collection.value
+  if (!binding || !canRecollect(props.workspace.role, binding) || collecting.value || loading.value || saving.value) return
   collecting.value = true
-  collectionError.value = ''
-  collectionNotice.value = ''
-  notice.value = ''
+  collectionError.value = collectionNotice.value = notice.value = ''
   try {
-    await request(workspacePath(props.workspace.slug) + '/automation/managed/jobs/' + automatic.jobId + '/run', {
-      method: 'POST', signal: active.signal,
+    await request(workspacePath(props.workspace.slug) + '/discovery/sources/' + binding.sourceId + '/run', {
+      method: 'POST', signal: active.signal, body: JSON.stringify({ revision:binding.revision, mode:'collect' }),
     })
-    if (!active.signal.aborted) trackCollection(automatic.jobId, automatic.runId, Date.now())
+    if (!active.signal.aborted) trackCollection(binding, detail.value?.automatic?.runId || '', Date.now())
   } catch (error) {
     collecting.value = false
     collectionError.value = errorText(error)
@@ -314,13 +315,18 @@ onBeforeUnmount(() => {
         <div class="panel-heading">
           <div><h2 id="classification-automatic-title">自动判定快照</h2><p>查看本次采集事实与标准条款的对应结果。</p></div>
           <div class="page-actions">
-            <button v-if="workspace.role === 'owner' && managedTask" type="button" class="button button-secondary"
+            <button v-if="canRecollect(workspace.role, collection)" type="button" class="button button-secondary"
                     :disabled="loading || saving || collecting" @click="collect">{{ collecting ? '正在采集…' : '重新采集' }}</button>
-            <a v-if="managedTask" class="button button-secondary" :href="home + '/automation'">查看采集任务</a>
-            <a v-else-if="detail.asset.sourceProvider" class="button button-secondary" :href="link('discovery')">核对来源</a>
+            <a v-if="collection?.jobId && workspace.role === 'owner'" class="button button-secondary" :href="home + '/automation'">查看采集任务</a>
+            <a v-if="collection || detail.asset.sourceProvider" class="button button-secondary" :href="sourceHref">核对来源</a>
           </div>
         </div>
+        <p v-if="collection" class="field-hint classification-note"><span v-if="collection.sourceId">发现来源 #{{ collection.sourceId }} · v{{ collection.revision }} · </span>{{ collectionInfo(collection) }}</p>
         <div v-if="detail.automatic" class="classification-automatic-body"><ClassificationEvaluation :automatic="detail.automatic" /></div>
+        <details v-else-if="detail.inventorySnapshot" class="classification-automatic-body">
+          <summary>查看迁移前的历史快照（不计入当前判定）</summary>
+          <ClassificationEvaluation :automatic="detail.inventorySnapshot" />
+        </details>
         <p v-else class="empty-state">暂无自动判定快照。支持的来源完成采集后，这里会显示事实、条款结果和待补条件。</p>
       </section>
 <section class="panel" aria-labelledby="classification-candidates-title">

@@ -106,7 +106,9 @@ func (s *Store) MaintainDefense(ctx context.Context) error {
 		`DELETE FROM plume.ai_observations WHERE id IN (SELECT id FROM plume.ai_observations WHERE observed_at<=statement_timestamp()-interval '7 days' ORDER BY observed_at LIMIT 10000 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM plume.ai_defense_evidence WHERE id IN (SELECT id FROM plume.ai_defense_evidence WHERE observed_at<=statement_timestamp()-interval '7 days' ORDER BY observed_at LIMIT 10000 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM plume.ai_defense_actions WHERE id IN (SELECT id FROM plume.ai_defense_actions WHERE occurred_at<=statement_timestamp()-interval '90 days' ORDER BY occurred_at LIMIT 5000 FOR UPDATE SKIP LOCKED)`,
-		`DELETE FROM plume.ai_defense_cases WHERE id IN (SELECT id FROM plume.ai_defense_cases WHERE changed_at<=statement_timestamp()-interval '90 days' ORDER BY changed_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+		`UPDATE plume.spear_guards SET next_run_at=NULL WHERE id IN (SELECT id FROM plume.spear_guards WHERE next_run_at IS NOT NULL AND expires_at<=statement_timestamp() ORDER BY next_run_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+		`DELETE FROM plume.spear_guards WHERE id IN (SELECT id FROM plume.spear_guards WHERE created_at<=statement_timestamp()-interval '90 days' ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+		`DELETE FROM plume.ai_defense_cases WHERE id IN (SELECT id FROM plume.ai_defense_cases c WHERE changed_at<=statement_timestamp()-interval '90 days' AND NOT EXISTS(SELECT 1 FROM plume.security_work_items t WHERE t.workspace_id=c.workspace_id AND t.case_id=c.id) ORDER BY changed_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
 	} {
 		if _, e = s.pool.Exec(ctx, q); e != nil {
 			return storeError(e)

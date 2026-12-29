@@ -101,6 +101,14 @@ func TestCatalogGraphAndClassificationCheckLifecycle(t *testing.T) {
 		t.Fatal("no table")
 	}
 	assetID := entries[0].AssetID
+	binding, err := repo.GetAssetClassification(ctx, ws.ID, reviewer.ID, assetID)
+	must(err)
+	if binding.Collection == nil || binding.Collection.Kind != "discovery" || binding.Collection.SourceID != source.ID || binding.Collection.Revision != source.Revision || binding.Collection.State != "ready" || binding.Automatic == nil {
+		t.Fatalf("unexpected classification binding %+v", binding.Collection)
+	}
+	if e = repo.QueueDiscoverySource(ctx, ws.ID, reviewer.ID, source.ID, source.Revision, "collect"); !errors.Is(e, store.ErrForbidden) {
+		t.Fatal("reviewer queued collection", e)
+	}
 	var basis, historicalBasis string
 	must(pool.QueryRow(ctx, `SELECT a.classification_basis,h.basis FROM plume.assets a
 		JOIN plume.asset_classification_history h ON h.asset_id=a.id AND h.revision=a.classification_revision

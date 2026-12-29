@@ -86,8 +86,10 @@ func TestAISecurityInventoryHTTP(t *testing.T) {
 	}
 	observe := func(f identityHTTPFixture, app, digest, token, stage string, execution aisecurity.Execution) {
 		t.Helper()
+		var observed time.Time
+		must(f.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&observed))
 		event := aisecurity.AuditRecord{
-			EventID: strings.Repeat("a", 32), RequestID: "inventory-fixture", Stage: stage, ObservedAt: time.Now().UTC(),
+			EventID: strings.Repeat("a", 32), RequestID: "inventory-fixture", Stage: stage, ObservedAt: observed.UTC(),
 			Decision: aisecurity.Decision{Outcome: "allow", Code: "allowed", CatalogVersion: published.Version,
 				CatalogDigest: digest, RequestDigest: strings.Repeat("c", 64), Kind: "model", ApplicationID: app,
 				PrincipalID: "private-principal-id"},

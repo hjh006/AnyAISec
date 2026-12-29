@@ -41,12 +41,25 @@
     status.textContent = text;
   }
 
-  function report(form, channel, inspectionResult) {
+  function report(form, channel, inspectionResult, waitingForFile = false) {
     const hits = inspectionResult.categories.filter(value => protectedCategories.has(value));
     const outcome = !inspectionResult.complete ? 'unsupported' : hits.length ? 'matched' : 'clear';
     const label = blocking ? '已阻止' : '已观察';
     showStatus(form, channel, outcome, outcome === 'unsupported' ? `赤翎 ${label}。${reasons[inspectionResult.reason]}。` :
       outcome === 'matched' ? `赤翎 ${label}。检测类别为${hits.map(value => categoryNames[value]).join('、')}。` : '赤翎检查通过。');
+    // Submit attempts and local policy stops only. Never send the form,
+    // detection category, prompt, attachment or active URL.
+    if (policy.aidr && ((channel === 'submit' && !waitingForFile) || (blocking && outcome !== 'clear'))) {
+      const kind = blocking && outcome !== 'clear' ? 'policy_block' : 'ai_usage';
+      const warn = () => console.warn('AIDR 未收到采集回执，页面防护策略继续生效。');
+      try {
+        chrome.runtime.sendMessage({kind}, reply => {
+          if (chrome.runtime.lastError || !reply?.confirmed) warn();
+        });
+      } catch {
+        warn();
+      }
+    }
     return outcome === 'clear';
   }
 
@@ -143,7 +156,7 @@
       return;
     }
     const promptResult = inspection.inspectText(current.value);
-    if (!report(form, 'submit', promptResult) && blocking) {
+    if (!report(form, 'submit', promptResult, Boolean(current.file)) && blocking) {
       stop(event);
       return;
     }

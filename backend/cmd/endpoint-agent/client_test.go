@@ -17,6 +17,16 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/pkg/datasafety"
 )
 
+func writeTestEventReceipt(w http.ResponseWriter, ev store.SecurityEventInput) {
+	ev.AssetID = 10
+	ev.ObservedAt = ev.ObservedAt.UTC().Truncate(time.Microsecond)
+	if ev.DataContext != nil && ev.DataContext.Categories == nil {
+		ev.DataContext.Categories = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"event": store.OperationsSecurityEvent{ID: 1, SourceID: 2, SecurityEventInput: ev}, "replayed": false})
+}
+
 func TestEndpointMetadataAuditAndOutbox(t *testing.T) {
 	var count atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +41,7 @@ func TestEndpointMetadataAuditAndOutbox(t *testing.T) {
 			t.Error("unprojected event on wire")
 		}
 		count.Add(1)
-		w.WriteHeader(201)
+		writeTestEventReceipt(w, result)
 	}))
 	defer s.Close()
 	c := &endpointClient{origin: s.URL, token: "spr_" + strings.Repeat("A", 43), key: []byte(strings.Repeat("k", 32)), scope: "test", device: strings.Repeat("a", 64), http: s.Client()}
@@ -87,7 +97,9 @@ func TestEndpointClientRejectsRedirectAndUnsafeOrigins(t *testing.T) {
 	var leaked atomic.Int64
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Add(1) }))
 	defer target.Close()
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
 	defer origin.Close()
 	c, e := newEndpointClient(origin.URL, true)
 	if e != nil {

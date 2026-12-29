@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +12,28 @@ import (
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
+
+// ReleaseSchema identifies the exact ordered migration source set in this
+// executable, including names and contents, independently of the live database.
+func ReleaseSchema() (digest, latest string, count int, err error) {
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		return "", "", 0, err
+	}
+	h := sha256.New()
+	for _, entry := range entries {
+		name := entry.Name()
+		body, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			return "", "", 0, err
+		}
+		sum := sha256.Sum256(body)
+		h.Write([]byte(name + "\x00"))
+		h.Write(sum[:])
+		latest = name
+	}
+	return hex.EncodeToString(h.Sum(nil)), latest, len(entries), nil
+}
 
 // Ready checks the schema required by this binary. Additional migrations may
 // already be present during a rolling upgrade.

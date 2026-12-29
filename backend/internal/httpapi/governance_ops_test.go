@@ -151,6 +151,16 @@ func TestGovernanceOpsHTTPAuthStrictInputAndIndependentReview(t *testing.T) {
 	var one, two store.GovernanceOpsRecord
 	must(json.Unmarshal(call("POST", base+"/records?"+query, ownerCookie, "https://console.invalid", in, 201).Body.Bytes(), &one))
 	must(json.Unmarshal(call("POST", base+"/records?"+query, ownerCookie, "https://console.invalid", in, 201).Body.Bytes(), &two))
+	edit := in
+	edit.Revision = one.Revision
+	updatePath := fmt.Sprintf("%s/records/%d", base, one.ID)
+	call("PUT", updatePath, reviewCookie, "https://console.invalid", edit, 403)
+	revised := contractDecode[store.GovernanceOpsRecord](t, call("PUT", updatePath, ownerCookie, "https://console.invalid", edit, 200))
+	if revised.Revision != one.Revision+1 || len(revised.History) <= len(one.History) {
+		t.Fatal("missing revision history")
+	}
+	call("PUT", updatePath, ownerCookie, "https://console.invalid", edit, 409)
+	one = revised
 	in.ActivityID = otherActivity.ID
 	call("POST", base+"/records", ownerCookie, "https://console.invalid", in, 201)
 

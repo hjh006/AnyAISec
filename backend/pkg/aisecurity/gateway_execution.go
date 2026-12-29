@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
@@ -193,7 +192,6 @@ func (g *gatewayHandler) execute(w http.ResponseWriter, in *http.Request, identi
 	ctx = context.WithValue(ctx, gatewayOpenModelsKey{}, openModels)
 	var liveRevision int64
 	ctx = context.WithValue(ctx, gatewayLiveRevisionKey{}, &liveRevision)
-	ctx = context.WithValue(ctx, gatewayCredentialHashKey{}, tokenHash(strings.TrimPrefix(in.Header.Get("Authorization"), "Bearer ")))
 	in = in.WithContext(ctx)
 	attempts := []string{root.ModelID}
 	if wire.Kind == "model" {

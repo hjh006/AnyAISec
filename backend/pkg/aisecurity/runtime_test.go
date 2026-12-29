@@ -378,3 +378,74 @@ func TestRAGIntegrityPinRejectsContentChangeWithSameVersion(t *testing.T) {
 		t.Fatal(out.Code, out.Body.String())
 	}
 }
+
+// A reused HTTP/1.1 connection can fail after the upstream has consumed the
+// entire POST. An idempotency header does not prove the target deduplicates.
+func TestRuntimeLostResponseDoesNotRedispatch(t *testing.T) {
+	for _, kind := range []string{"model", "tool", "mcp"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg := fixture()
+			request := testRequest(kind)
+			if kind == "model" {
+				request.ModelID = "enterprise"
+				request.Input = `{"prompt":"second query"}`
+			} else {
+				request.Kind = "tool"
+				request.ToolID = "ticket"
+				request.Action = "close"
+				request.Target = "ticket-17"
+				request.Arguments = map[string]string{"resolution": "fixed"}
+				if kind == "mcp" {
+					cfg.Tools[0].Protocol = "mcp_http"
+					cfg.Tools[0].ProtocolVersion = MCPVersion
+					cfg.Tools[0].TargetArgument = "ticketId"
+				}
+				approve(&cfg, &request)
+			}
+			var calls atomic.Int32
+			first := make(chan string, 1)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if n, e := io.Copy(io.Discard, r.Body); n == 0 || e != nil || r.Header.Get("Idempotency-Key") == "" {
+					t.Error("missing request or downstream deduplication key")
+				}
+				switch calls.Add(1) {
+				case 1:
+					first <- r.RemoteAddr
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"reply":"warmup"}`)
+					return
+				case 2:
+					if <-first != r.RemoteAddr {
+						t.Error("connection not reused")
+					}
+					if kind == "mcp" && r.Header.Get("Mcp-Method") != "tools/call" {
+						t.Error("not the MCP dispatch")
+					}
+				}
+				panic(http.ErrAbortHandler)
+			}))
+			defer up.Close()
+			var terminal []AuditRecord
+			h, _ := runtimeFixture(t, func(context.Context) (Config, error) { return cfg, nil }, up.URL, func(_ context.Context, a AuditRecord) error {
+				if a.Stage == "completed" {
+					terminal = append(terminal, a)
+				}
+				return nil
+			}, nil)
+			warm := testRequest("model")
+			warm.ModelID = "enterprise"
+			warm.RequestID = "warmup-request-123456"
+			warm.Input = `{"prompt":"first query"}`
+			if w := callRuntime(t, h, aliceToken, wire(warm)); w.Code != 200 {
+				t.Fatal("warmup", w.Code)
+			}
+			w := callRuntime(t, h, aliceToken, wire(request))
+			if w.Code != 502 || calls.Load() != 2 || len(terminal) != 2 || !terminal[1].Execution.Attempted || terminal[1].Execution.Outcome != "unknown" || terminal[1].Execution.OutputReleased {
+				t.Fatalf("lost result: HTTP %d dispatches=%d final receipts=%d", w.Code, calls.Load()-1, len(terminal)-1)
+			}
+			if replay := callRuntime(t, h, aliceToken, wire(request)); replay.Code != 409 || calls.Load() != 2 {
+				t.Fatal("replay after lost response", replay.Code, calls.Load())
+			}
+		})
+	}
+}

@@ -152,4 +152,16 @@ func TestOperationsReportHTTPScopesExportsAndSchedules(t *testing.T) {
 	must(json.Unmarshal(call("POST", "/operations-report-schedules", ownerToken, string(scheduleRaw), 201).Body.Bytes(), &schedule))
 	call("POST", fmt.Sprintf("/operations-report-schedules/%d/run", schedule.ID), ownerToken, "", 201)
 	call("GET", "/operations-report-schedules", reviewToken, "", 200)
+	live := contractDecode[store.OperationsInvestigationReport](t, call("GET", "/operations-reports/"+id, reviewToken, "", 200))
+	if live.SnapshotDigest != report.SnapshotDigest {
+		t.Fatal("report snapshot changed")
+	}
+	change, _ := json.Marshal(store.OperationsReportScheduleInput{Title: "每日运营", Period: "daily", Timezone: "Asia/Shanghai", Scope: scope, Enabled: false, Revision: schedule.Revision})
+	path := fmt.Sprintf("/operations-report-schedules/%d", schedule.ID)
+	call("PUT", path, reviewToken, string(change), 403)
+	revised := contractDecode[store.OperationsReportSchedule](t, call("PUT", path, ownerToken, string(change), 200))
+	if revised.Enabled || revised.Revision <= schedule.Revision {
+		t.Fatal("schedule update lost")
+	}
+	call("PUT", path, ownerToken, string(change), 409)
 }

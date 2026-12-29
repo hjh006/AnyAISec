@@ -1,7 +1,8 @@
 import { ApiError, describeError } from './api.ts'
 import type { Check } from './workflow'
 
-export const operationsSourceKinds = { security_events: '安全事件集成', postgres_control: 'PostgreSQL 权限执行器' }
+export const generalSourceKinds = { security_events: '安全事件集成', postgres_control: 'PostgreSQL 权限执行器' }
+export const operationsSourceKinds = { ...generalSourceKinds, aidr: 'AIDR 信号' }
 export type OperationsSourceKind = keyof typeof operationsSourceKinds
 export interface OperationsSource {
   id: number; name: string; kind: OperationsSourceKind; ownerTeam: string
@@ -78,6 +79,7 @@ export interface ControlAction {
   runtimeSourceId?: number; operationsSourceId?: number; assetId?: number; checkId?: number
   spec: { service?: string; method?: string; route?: string; host?: string; port?: number; database?: string; schema?: string; table?: string; role?: string; expectedSelect: boolean }
   reason: string; status: string; revision: number; result?: ControlResult; expiresAt: string; createdAt: string; updatedAt: string
+  receipts?: { revision: number; result: ControlResult; digest: string; receivedAt: string }[]
   events?: { action: string; actor: string; note: string; automated: boolean; createdAt: string }[]
 }
 export interface OperationsRuntimeSource { id: number; name: string; service: string; kind: 'gateway' | 'otlp'; revokedAt?: string }

@@ -1,5 +1,7 @@
 # 模型、Skills 与 MCP 制品准入
 
+接入步骤见[客户侧签名组件清单、版本变更和时效](customer-assurance.md#组件清单和变更)。
+
 按工作区登记经独立核实的发布者公钥、制品版本、来源和摘要。工作台分别显示已保存草稿和已发布目录的签名校验与目录比对结果。对需要强制准入的受管 MCP 工具，在已发布的 `policy.artifactProvenance.requiredMcpToolIds` 中放入现有工具 ID。
 
 ## 生成完整包证据

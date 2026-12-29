@@ -10,7 +10,7 @@ Windows 执行器提供 USB、打印与剪贴板相关接入。平台策略、�
 | 打印 | 已有队列任务的有界元数据轮询 | 受控文本调用 GDI `StartDocW` 之前 | 不读取第三方 spool 正文，不删除或暂停第三方任务；提交成功仅证明入队，不能证明纸张打印完成。短任务可能在轮询间隔内遗漏。 |
 | 剪贴板 | 监听注册后的新变化，有界 Unicode 文本在源端分类 | `EmptyClipboard` / `SetClipboardData` 之前 | 普通应用的变化通知发生在写入后，不作为预阻断证据；只覆盖当前交互用户窗口站，不能代表其他会话或全部格式。 |
 
-`controlled_operations` 只保护通过执行器/同一 SDK 的显式动作。`observation` 不执行阻断。当前不接受 `native_control` 声明为已支持，不把菜单或能力声明显示为全系统拦截已生效。原生观察 API、边界和官方依据见[原生观察说明](windows-native-endpoint-observation.md)。
+`controlled_operations` 只保护通过执行器/同一 SDK 的显式动作。`observation` 不执行阻断。`native_control` 仅覆盖[已登记的固定原生目标](windows-enterprise-native-controls.md)，需按设备、系统版本、批准范围、配置回读和功能验证逐项评估。剪贴板 `session_response` 另按[交互会话](windows-clipboard-session.md)核对。原生观察 API、边界和官方依据见[原生观察说明](windows-native-endpoint-observation.md)。
 
 ## 平台工作流
 
@@ -139,3 +139,46 @@ umask 077
 ## 验收状态
 
 验收材料区分三层：平台真实PostgreSQL/HTTP工作流、真实Win32调用源码与交叉编译、真实Windows设备上的最终运行。前两层通过不能替代第三层；实际USB硬件、打印机/虚拟打印机、交互剪贴板和权限失败应在目标Windows环境用合成数据分别验收，不需要采集用户个人内容。
+
+## 登记终端的合成验收
+
+在“通道验收与回执对账”选择单台登记的测试终端。工作区下 `GET /endpoint/acceptance?sourceId={来源编号}` 返回操作系统、构建版本和 10 行接入方式。三通道均区分观察、显式受控和固定原生策略。剪贴板另有会话响应。按实际来源能力区分支持、明确不支持、未报告。设备版本变化、心跳不再有效或策略已失效时需要重验。普通变化通知不能证明阻断，打印入队不能证明纸张已输出。
+
+### 两类合成输入
+
+只在获准的 Windows 隔离测试机执行。使用独立测试账号、无业务文件的可移动卷、专用测试队列和空白剪贴板会话。先核对本机版本、下载包摘要和来源授权。为各通道分别独立审批范围 `controlled_operations`、模式 `block_sensitive`、包含 `email` 的当前策略。测试输入由执行器固定生成，不能额外提供文件。每次新尝试都用唯一的操作标识。
+
+**`plain` 会真的写入测试盘、提交打印任务或覆盖当前测试会话的剪贴板。** 只选择经批准的目标，先逐项验证 `email`，确认阻断后才在对应通道单独执行 `plain`。禁止把整段命令作为无人值守脚本运行。示例中的变量分别指经核准的可执行文件、平台来源、私有状态目录、策略编号和测试目标。
+
+```powershell
+# 先执行单个受控通道的阻断验证。另两通道分别指定 print 和 clipboard 及对应的策略编号。
+$id = [Guid]::NewGuid().ToString('N')
+& $Agent -url $Origin -mode usb -state-dir $State -policy $UsbPolicy -operation-id $id -acceptance-fixture email -usb-root $TestVolume -destination "scarlet-$id.txt"
+```
+
+```powershell
+# 仅在独立测试卷上写入新文件，不允许覆盖
+$id = [Guid]::NewGuid().ToString('N')
+& $Agent -url $Origin -mode usb -state-dir $State -policy $UsbPolicy -operation-id $id -acceptance-fixture plain -usb-root $TestVolume -destination "scarlet-$id.txt"
+```
+
+```powershell
+# 仅在专用测试队列上提交合成文本
+$id = [Guid]::NewGuid().ToString('N')
+& $Agent -url $Origin -mode print -state-dir $State -policy $PrintPolicy -operation-id $id -acceptance-fixture plain -printer $TestPrinter
+```
+
+```powershell
+# 仅在可丢弃的交互测试会话中写入合成文本
+$id = [Guid]::NewGuid().ToString('N')
+& $Agent -url $Origin -mode clipboard -state-dir $State -policy $ClipboardPolicy -operation-id $id -acceptance-fixture plain
+```
+
+按设备、系统构建、通道和获批策略核对。合成邮箱需在动作前阻断，普通样本需同时有执行前和成功终态。清单只在当前已加载、两类样本匹配、没有冲突、未知或失败且数据未截断时给出样本对通过。近 24 小时最多取 1,000 条操作，策略回执按全周期计数。测试标记来自登记客户端，不能单独证明设备可信。
+
+### 离线、撤销与回滚
+
+- 对照成功、过期、审批后变更、撤销、终端不支持以及来源暂不可用。正常受控操作在同步审计后重新取策略并比对版本与授权。检查未通过时停止，未上报终态的尝试需另行核查。
+- 只在测试网络模拟审计中断。记录客户端阶段、操作引用及下游事实。恢复后使用 `-mode replay` 补交原审计，再次补交不得新增操作。来源标记的补报与延迟超过 60 秒分别计数。离线时不得凭上次批准自主开启新的受控动作。
+- 对照已加载、功能验证、实际阻断、撤销和回滚各自的证据。固定原生策略见[部署边界](windows-enterprise-native-controls.md)。回滚配置不会撤回已复制的数据、已提交的打印或已发生的外发。外部处置的执行与回退也分别留存回执，不覆盖原执行结果。
+- 受管浏览器使用[受管表单验证](managed-browser-ai-dlp.md#登记本机验收结果)。任何手工导入记录只说明指定范围的测试事实。

@@ -1,8 +1,13 @@
+import { investigationModule } from './investigation-module.ts'
+
 export const productNavigation = [
   { path: 'overview', label: '工作区概览', icon: 'overview', group: '概览', keywords: '首页 工作台 知识库问答' },
   { path: 'ai-security/workflows', label: 'AI 安全工作台', icon: 'shield', group: 'AI 安全', keywords: 'AI 运行时安全 模型防护 策略回归 Agent MCP' },
   { path: 'ai-data-security', label: 'AI 数据安全工作台', icon: 'classification', group: 'AI 数据安全', keywords: '知识库 RAG 授权 ACL 撤权 敏感数据 输入 输出 数据防护' },
   { path: 'ai-gateway', label: '接入概览', icon: 'integrations', group: 'AI 网关', keywords: '网关概览 应用与接入 中转 渠道 供应商 Base URL API Key 企业身份 模型 拦截 策略' },
+  { path: 'aidr', label: '风险线索', icon: 'warning', group: 'AIDR', keywords: 'AI 检测与响应 终端行为 实时事件 风险线索 证据 关联 隔离 恢复 EDR XDR SIEM' },
+  { path: investigationModule.path, label: '调查记录', icon: 'audit', group: investigationModule.name, keywords: '奥西里斯 tracewing 安全调查 自动调查 防护核验 复测 研判 整改 证据 报告' },
+  { path: 'spear', label: '隔离值守', icon: 'shield', group: 'Spear of Judgment', keywords: '审判之矛 凭据隔离 十项条件 严重攻击 自动判断 工作负载身份 紧急解除 五级处置 跨凭据 终端联动 EDR 自动恢复' },
 ] as const
 
 export const auditNavigation = { path: 'ai-gateway?tab=audit', label: '调用审计', icon: 'audit', group: 'AI 网关', keywords: '调用记录 审计证据 导出' } as const
@@ -18,6 +23,9 @@ export const toolGroups = [
     { id: 'security-platform', label: '数据风险与证据', icon: 'shield', description: '核对来源风险、业务关联和证据快照。' },
     { id: 'ai-security', label: 'AI 运行时安全', icon: 'shield', description: '配置知识检索授权、模型数据外发和 Agent 工具动作，查看策略评估与回归证据。' },
     { id: 'tenant', label: '组织与节点', icon: 'workspace', description: '管理组织与工作区，核对配额、节点凭据和采集存储。' },
+    { id: 'aidr', label: 'AIDR', icon: 'api-security', description: '关联 AI 运行风险和多源事件，管理来源，核对响应与恢复。' },
+    { id: 'spear', label: 'Spear of Judgment', icon: 'shield', description: '交叉核验签名阻断与身份绑定，十项条件全部通过后分级处置并自动恢复。' },
+    { id: investigationModule.path, label: investigationModule.name, icon: 'search', description: '核验防护配置，调查线索，复测并导出调查记录。' },
     { id: 'ai-gateway', label: 'AI 网关', icon: 'integrations', description: '管理网关接入、模型应用授权、预算限流、节点健康、企业身份与调用审计。' },
   ] },
   { label: 'AI 数据安全', items: [
@@ -111,6 +119,9 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
   ]),
   navGroup('security', 'AI 安全', 'shield', [
     productNavigation[1],
+    nav('ai-security/continuous-verification', '持续安全验证', 'checks', '定时验证 策略回归 基线 探针 发布 运行回执覆盖'),
+    nav('ai-security/agent-behavior', 'Agent 行为分析', 'data-flows', '智能体 行为风险分析 父子任务 委托 风险链 工具拦截'),
+    nav('ai-security/risk-graph', 'AI 风险图谱', 'data-flows', '知识图谱 风险关联 影响分析 应用 主体 模型 工具 敏感资料'),
     navBranch('AI 资产盘点', 'ai',
       nav('ai-security/inventory', 'AI 资产目录', 'ai', 'AI 应用资产 运行覆盖 AI 模型资产 工具与 MCP 资产'), [
         nav('ai-security/inventory?section=agents', 'Agent 资产与授权', 'shield', '主体 权限 数据 模型 MCP 委托 执行回执', ['owner', 'operator', 'reviewer']),
@@ -144,11 +155,24 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
     nav('security-platform?tab=risks', '数据风险与证据', 'warning', 'DSPM 态势 权限暴露 网络关联 变更 证据快照'),
     ...scenarioMenu.filter(item => item.path === 'scenarios/ai'),
   ], 'data'),
+  navGroup('aidr', 'AIDR', 'api-security', [
+    productNavigation[4],
+    nav('aidr?tab=events', '事件', 'activities', 'AI 多源事件 网关 浏览器 AI 编程 桌面助手 EDR XDR SIEM 身份'),
+    nav('aidr?tab=response', '响应', 'shield', '网关响应策略 凭据隔离 恢复 脱敏 复检'),
+    nav('aidr?tab=sources', '接入来源', 'integrations', '信号 来源令牌 采集器 下载 撤销'),
+  ]),
+  navGroup(investigationModule.path, investigationModule.name, 'search', [
+    productNavigation[5],
+    nav(investigationModule.path + '?tab=checks', '防护核验', 'checks', '配置 权限 授权 策略基线 回执覆盖'),
+    nav(investigationModule.path + '?tab=findings', '可调查线索', 'search', '运行线索 事件 证据 时间线'),
+    nav(investigationModule.path + '?tab=automation', '自动调查', 'automation', 'P1 自动建档 计划 调度'),
+  ]),
+  navGroup('spear', 'Spear of Judgment', 'shield', [productNavigation[6]]),
   navGroup('gateway', 'AI 网关', 'integrations', [
     productNavigation[3],
     nav('ai-gateway?tab=providers', '渠道管理', 'ai', '模型与提供方 供应商 Bifrost 上游 Base URL'),
     nav('ai-security?section=models', '模型目录', 'ai', '固定模型目标 上游映射 处理地域'),
-    nav('ai-gateway?tab=applications', '应用授权与额度', 'integrations', '应用预算 限流 RPM TPM 模型范围'),
+    nav('ai-gateway?tab=applications', '应用授权与额度', 'integrations', '应用预算 限流 RPM TPM 模型范围 工作负载身份 mTLS 持有证明'),
     nav('ai-gateway?tab=credentials', 'API 密钥', 'shield', '应用凭证 API Key Token 工作负载'),
     nav('ai-gateway?tab=connect', '接入与验证', 'external', '网关地址 Base URL 测试 调用示例'),
     navBranch('网关拦截策略', 'shield',
@@ -189,6 +213,7 @@ export const workspaceNavigationGroups: WorkspaceNavGroup[] = [
 // Shortcuts lead directly to a nested tab without adding another sidebar level.
 export const workspaceSearchShortcuts: NavigationEntry[] = [
   ...[
+    nav('ai-defense?tab=work', '值班事项', 'checks', '事件 认领 分派 超期 SLA 复核 回执 核查'),
     nav('ai-defense?tab=collection', '采集接入', 'integrations', 'OTLP gRPC OpenTelemetry OpenInference LangChain Dify MCP 模型调用 观测 知识库抽检 Qdrant Weaviate Milvus Chroma OpenSearch Elasticsearch'),
     nav('ai-defense?tab=quality', '采集质量', 'checks', '来源 采样覆盖 错误 重复 拒收 批次 采集健康'),
     nav('ai-defense?tab=landscape', '应用归集', 'assets', 'AI 应用画像 多源归集 冲突 待确认 影子 AI MCP 工具 归属', ['owner','operator','reviewer']),
@@ -291,6 +316,9 @@ export function mergeNavigationEntries(entries: NavigationEntry[]): NavigationEn
 
 export function workspaceProductPath(value: string) {
   const [path = '', query = ''] = value.split('?')
+  // Old bookmarks may include a time window and an investigation key.
+  if (path === 'ai-security/aidr') return value.slice('ai-security/'.length)
+  if (path === 'tracewing' || path === 'ai-security/tracewing' || path === 'spear-of-judgment') return investigationModule.path + value.slice(path.length)
   if (path === 'ai-security/shirudo') return 'ai-security/host-protection' + (query ? '?' + query : '')
   const [page, record, task] = path.split('/')
   const parameters = new URLSearchParams(query)

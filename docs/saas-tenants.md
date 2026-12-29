@@ -14,11 +14,11 @@
 迁移账号拥有 `plume` 结构，负责迁移、首个负责人开通和套餐管理。各服务使用单独的受限登录。通过部署环境的机密管理机制提供 `SCARLET_DB_DSN`，生产连接使用 `sslmode=verify-full`。这里的 `psql` 使用指向同一数据库的运维连接环境，由迁移账号执行。不要把密码写进脚本或命令历史。
 
 1. 单独创建受限的服务登录，例如 `scarlet_service`。不要授予超级用户、建库、建角色、复制、跳过 RLS、schema 建表或切换到管理角色的权限。
-2. 每次迁移后运行 `psql -X -v runtime_role=scarlet_service -f docs/saas-runtime-grants.sql`。授权脚本适用于专用的全新服务账号，覆盖常规业务读写、序列和受限管理字段。迁移记录只读，运行账号不能更新套餐、平台暂停状态或删除组织。若 API、采集和后台任务使用独立账号，逐个执行。
-3. 切换到服务连接，运行 `scarlet-server -mode check-runtime-role`。托管服务会在启动时复查。开发回环和本机 Docker 为兼容既有安装保留原启动方式，可显式设置 `SCARLET_REQUIRE_RUNTIME_ROLE=1` 验证受限账号。此标志不会自动创建角色或更改密码。
+2. 每次迁移后运行 `psql -X -v runtime_role=scarlet_service -f docs/saas-runtime-grants.sql`。授权脚本适用于专用的全新服务账号，覆盖常规业务读写、序列和受限管理字段。迁移记录只读，运行账号不能更新套餐、平台暂停状态或删除组织。分离进程时使用独立账号，分别传入 `-v service_role=api`、`-v service_role=ingest` 和 `-v service_role=worker`。省略该变量时适用合并服务 `all`。
+3. 切换到对应服务连接，设置该进程的 `SCARLET_SERVICE_ROLE`，运行 `scarlet-server -mode check-runtime-role`。托管服务会在启动时复查。开发回环和本机 Docker 为兼容既有安装保留原启动方式，可显式设置 `SCARLET_REQUIRE_RUNTIME_ROLE=1` 验证受限账号。此标志不会自动创建角色或更改密码。
 4. 反向代理保留原始来源，`SCARLET_ORIGIN` 设为实际 HTTPS 来源。用 `scarlet-server -mode serve -addr 0.0.0.0:8080 -web /app/web` 启动。入口网络只开放所需路由，运维接口限制在管理网段。
 
-节点密钥摘要表启用强制行级安全。服务在事务内设置已解析的工作区，上下文缺失时不可读取密钥行。仍需校验会话、成员、机器身份和资源归属。其他业务表延续应用层工作区约束。此授权脚本给常规业务表提供通用读写权限，未逐表区分每个进程，也没有为每个组织创建独立数据库。需要独立恢复、独立密钥或地域隔离的客户应单独部署。参见 [行级安全](https://www.postgresql.org/docs/18/ddl-rowsecurity.html)。
+节点密钥摘要表启用强制行级安全。服务在事务内设置已解析的工作区，上下文缺失时不可读取密钥行。仍需校验会话、成员、机器身份和资源归属。其他业务表延续应用层工作区约束。授权脚本按角色收紧迁移 127 至 145 新增表与序列的权限，既有常规业务表仍共用读写基线。检查[升级与恢复说明](release-assurance.md)中的运行时权限边界。每个组织共享同一个部署内的数据库。需要独立恢复、独立密钥或地域隔离的客户应单独部署。参见 [行级安全](https://www.postgresql.org/docs/18/ddl-rowsecurity.html)。
 
 ## 开通和管控组织
 

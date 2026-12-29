@@ -106,3 +106,19 @@ test('structured results preserve zero usage and classify operational checks sep
   assert.equal(validPage({...page,items:[null]},0),false)
   assert.equal(validPage({...page,items:[{id:4,result:{...result,eventId:undefined}}]},0),false)
 })
+
+test('versioned contracts reject unrelated rule data and compare changed declarations',()=>{
+ const id='GET:'+hex
+ const review={engine:'openapi-review-v1',versionRef:digest,digest,operations:{[id]:{auth:'anonymous',sensitive:2,rules:['sensitive_response_auth'],digest}}}
+ const result={...current,review}
+ assert.deepEqual(contractFile(JSON.stringify(result)),result)
+ const changed=structuredClone(result)
+ changed.review.operations[id].digest='1'.repeat(64)
+ assert.equal(compareContracts(result,changed).changed,1)
+ for(const op of [{path:'/private'},{digest:'private'},{rules:['freeform']},{rules:[]},{auth:'required'},{sensitive:0}]){
+   const bad=structuredClone(result)
+   Object.assign(bad.review.operations[id],op)
+   assert.equal(contractFile(JSON.stringify(bad)),undefined)
+ }
+ assert.equal(contractFile(JSON.stringify({...current,review:{...review,operations:{}}})),undefined)
+})

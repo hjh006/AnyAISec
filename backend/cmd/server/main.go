@@ -29,6 +29,7 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/internal/httpapi"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
+	"github.com/hjh006/scarlet-plume/backend/pkg/workloadidentity"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,59}$`)
@@ -55,7 +56,7 @@ func loopback(host string) bool {
 }
 
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, tenant-info, tenant-plan, check-runtime-role, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
+	mode := flag.String("mode", "serve", "serve, migrate, tenant-info, tenant-plan, release-info, check-runtime-role, check-release-database, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
 	tenantHome := flag.String("tenant-workspace", "", "home workspace for tenant-info or tenant-plan")
 	inventoryWorkspace := flag.String("inventory-workspace", "", "workspace slug for transfer-inventory")
 	inventoryJob := flag.Int64("inventory-job", 0, "existing managed PostgreSQL job ID")
@@ -69,8 +70,9 @@ func run() error {
 	allowLoopback := flag.Bool("allow-insecure-loopback", false, "allow a localhost HTTP origin and plaintext PostgreSQL on literal loopback only")
 	localDocker := flag.Bool("local-docker", false, "use the loopback-published Docker preview and its private database")
 	localDockerHTTPS := flag.Bool("local-docker-https", false, "serve a loopback-published HTTPS companion with the local Docker database and no background workers")
-	tlsCert := flag.String("tls-cert", "", "HTTPS companion server certificate")
-	tlsKey := flag.String("tls-key", "", "HTTPS companion server private key")
+	tlsCert := flag.String("tls-cert", "", "HTTPS server certificate")
+	tlsKey := flag.String("tls-key", "", "HTTPS server private key")
+	workloadCA := flag.String("workload-client-ca-file", "", "trusted workload client CA PEM for direct HTTPS on the API")
 	flag.Parse()
 	if *mode != "transfer-inventory" && (*inventoryWorkspace != "" || *inventoryJob != 0 || *inventoryRevision != 0 || *applyInventory) {
 		return errors.New("inventory flags require transfer-inventory mode")
@@ -99,18 +101,34 @@ func run() error {
 		if !slugPattern.MatchString(*historyWorkspace) {
 			return errors.New("project-history requires a workspace slug")
 		}
-	case "serve", "migrate", "bootstrap", "add-reviewer", "check-runtime-role":
+	case "release-info":
+		if *applyHistory || *historyWorkspace != "" || flag.NArg() != 0 {
+			return errors.New("release-info accepts only an optional -web directory")
+		}
+		return printReleaseInfo(*web)
+	case "serve", "migrate", "bootstrap", "add-reviewer", "check-runtime-role", "check-release-database":
 		if *applyHistory || *historyWorkspace != "" {
 			return errors.New("history flags require project-history mode")
 		}
 	default:
-		return errors.New("mode must be serve, migrate, tenant-info, tenant-plan, check-runtime-role, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
+		return errors.New("mode must be serve, migrate, tenant-info, tenant-plan, release-info, check-runtime-role, check-release-database, project-history, compact-assessments, transfer-inventory, bootstrap, or add-reviewer")
 	}
 
 	origin := envDefault("SCARLET_ORIGIN", "http://127.0.0.1:5173")
 	var secure bool
 	var err error
-	if *localDockerHTTPS {
+	var workloadTLS *tls.Config
+	if *workloadCA != "" {
+		role := envDefault("SCARLET_SERVICE_ROLE", "all")
+		secure, err = validateOrigin(origin, *addr, false, false)
+		if err != nil || !secure || *mode != "serve" || *localDocker || *localDockerHTTPS || *allowLoopback || *tlsCert == "" || *tlsKey == "" || (role != "api" && role != "all" && role != "ingest") {
+			return errors.New("workload client CA requires direct HTTPS, a certificate and key on an API or ingest listener")
+		}
+		workloadTLS, err = workloadidentity.ClientTLS(*workloadCA)
+		if err != nil {
+			return err
+		}
+	} else if *localDockerHTTPS {
 		if *mode != "serve" || *localDocker || *allowLoopback || *tlsCert == "" || *tlsKey == "" {
 			return errors.New("local Docker HTTPS requires serve mode, a certificate and a key, and a separate listener")
 		}
@@ -119,7 +137,7 @@ func run() error {
 		}
 		secure = true
 	} else if *tlsCert != "" || *tlsKey != "" {
-		return errors.New("TLS files require local Docker HTTPS companion mode")
+		return errors.New("TLS files require a workload client CA or local Docker HTTPS companion mode")
 	} else if *mode == "serve" || *localDocker {
 		secure, err = validateOrigin(origin, *addr, *localDocker, *allowLoopback)
 		if err != nil {
@@ -182,7 +200,13 @@ func run() error {
 	case "tenant-plan":
 		return configureTenant(ctx, st, *tenantHome, os.Stdin)
 	case "check-runtime-role":
-		return st.CheckRuntimeRole(ctx)
+		return st.CheckServiceRole(ctx, envDefault("SCARLET_SERVICE_ROLE", "all"))
+	case "check-release-database":
+		report, err := st.CheckReleaseDatabase(ctx, envDefault("SCARLET_SERVICE_ROLE", "all"), os.Getenv("SCARLET_RELEASE_NONCE"))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(report)
 	case "compact-assessments":
 		if err := st.Ready(ctx); err != nil {
 			return errors.New("apply migrations before compact-assessments")
@@ -229,7 +253,7 @@ func run() error {
 		return addReviewer(ctx, st)
 	default:
 		// Database source credentials stay on the customer's collection agent.
-		return runServices(ctx, st, poolConfig, *addr, *web, origin, secure, *tlsCert, *tlsKey, (secure || !*allowLoopback) && !*localDocker && !*localDockerHTTPS)
+		return runServices(ctx, st, poolConfig, *addr, *web, origin, secure, *tlsCert, *tlsKey, workloadTLS, (secure || !*allowLoopback) && !*localDocker && !*localDockerHTTPS)
 	}
 }
 
@@ -383,16 +407,25 @@ func serve(services serviceStores, checkDatabase func(context.Context) error, ad
 		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
 	if st := services.worker; st != nil {
+		if err := startSpearEDR(shutdown, st, os.Getenv("SCARLET_SPEAR_EDR_CONFIG")); err != nil {
+			return err
+		}
 		go runGatewayResultMaintenance(shutdown, st)
 		go runDiscoveryWorker(shutdown, st)
 		go runAIMonitorWorker(shutdown, st)
+		go runVerificationWorker(shutdown, st)
+		go verifySchedule(shutdown, st.RunDueTracewing)
+		go scheduleWorker(shutdown, st.RunDueSpear, 5*time.Second, "Spear of Judgment")
 		go runAssessmentWorker(shutdown, st)
 		go runOperationsReportWorker(shutdown, st)
 	}
-	slog.Info("Scarlet Plume service starting", "role", services.role, "local_https_companion", tlsCert != "")
+	slog.Info("Scarlet Plume service starting", "role", services.role, "local_https_companion", tlsCert != "" && services.workloadTLS == nil, "workload_mtls", services.workloadTLS != nil)
 	listen := server.ListenAndServe
 	if tlsCert != "" {
-		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		server.TLSConfig = services.workloadTLS
+		if server.TLSConfig == nil {
+			server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
 		listen = func() error { return server.ListenAndServeTLS(tlsCert, tlsKey) }
 	}
 	if err := serveUntilShutdown(shutdown, server, listen, 8*time.Second); err != nil {

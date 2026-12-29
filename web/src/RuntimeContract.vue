@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import ContractTimeline from './ContractTimeline.vue'
 import ResultReference from './ResultReference.vue'
 import { ApiError, describeError, formatDate, request } from './api'
 import {
@@ -7,6 +8,7 @@ import {
 } from './runtime-contract'
 
 const props = defineProps<{
+  home: string
   base: string
   sources: { id: number; kind: string; name: string; revokedAt?: string }[]
   initialSource?: number
@@ -90,6 +92,10 @@ async function checkFile() {
       if (upload.value) upload.value.value = ''
       return
     }
+    if (current.value?.active && current.value.review && !result.review) {
+      error.value = '这个来源已登记逐项扫描结果。请使用 openapi_contract 投影，避免覆盖已有的规则明细。'
+      return
+    }
     preview.value = result
   } catch {
     if (!signal.aborted) error.value = '读取失败，请重新选择结果文件。'
@@ -115,7 +121,7 @@ async function save() {
     const saved = checkedRevision(result, source)
     const delta = compareContracts(expected, saved)
     if (saved.active === remove || saved.revision < revision || saved.revision > revision + 1 ||
-        delta.added || delta.removed || delta.changed || delta.changedKey) throw new Error()
+        saved.review?.digest !== expected.review?.digest || saved.review?.versionRef !== expected.review?.versionRef || delta.added || delta.removed || delta.changed || delta.changedKey) throw new Error()
     current.value = saved
     clear()
     notice.value = (remove ? '已停用本来源的契约。' : '已核对契约登记结果。') + '当前版本为 ' + saved.revision + '。'
@@ -173,7 +179,7 @@ onBeforeUnmount(() => controller.abort())
           <details>
             <summary>在客户节点生成契约结果</summary>
             <p>使用与采集端一致的 SCARLET_OTLP_PRIVACY_KEY 处理已授权的完整 OpenAPI 3.0 或 3.1 文件。只选择生成的结果，原始路径和密钥留在节点。</p>
-            <pre><code>scarlet-result-projector -kind runtime_contract &lt; authorized-openapi.json &gt; contract-result.json</code></pre>
+            <pre><code>scarlet-result-projector -kind openapi_contract &lt; authorized-openapi.json &gt; contract-result.json</code></pre>
           </details>
         </div>
         <p v-else-if="activeSource.revokedAt && !retiring" class="table-secondary">来源已撤销，不能登记新契约。</p>
@@ -181,6 +187,8 @@ onBeforeUnmount(() => controller.abort())
           <strong>预览 {{ rows.length }} 个操作</strong>
           <span>新增 {{ diff.added }}</span><span>移除 {{ diff.removed }}</span>
           <span>状态变更 {{ diff.changed }}</span><span>已弃用 {{ diff.deprecated }}</span>
+          <span v-if="preview.review">逐项规则 · {{ preview.review.engine }}</span>
+          <span v-else>仅路由声明</span>
           <span>密钥代号</span><ResultReference label="待登记密钥代号" :value="preview.keyRef" />
         </div>
         <p v-if="diff?.changedKey" class="message message-warning">密钥引用已变化，原有路由无法直接对照。确认采集端已同步使用新密钥。</p>
@@ -196,6 +204,7 @@ onBeforeUnmount(() => controller.abort())
         </form>
       </template>
     </div>
+    <ContractTimeline v-if="ready && current && !preview && !retiring" :home="home" :base="base" :source="id" :revision="current.revision" @session-expired="emit('sessionExpired')" />
     <template v-if="ready && rows.length">
       <div class="table-scroll" role="region" tabindex="0" aria-label="契约操作清单">
         <table class="data-table">

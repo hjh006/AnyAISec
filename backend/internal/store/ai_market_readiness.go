@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A readiness report is a read-only view of published controls and evidence,
-// not a certification. It never serializes the catalog, routes or source IDs.
+// AIMarketReadiness summarizes published controls and evidence. It does not
+// certify compliance or serialize private catalog, route or source details.
 type AIMarketReadiness struct {
 	PublicationReviewSource string `json:"publicationReviewSource"`
 	nodeDeadline            *time.Time
@@ -32,8 +32,8 @@ type AIMarketReadiness struct {
 	ManualReviewRequired    bool                        `json:"manualReviewRequired"`
 }
 
-// Suggestions reflect exact codes in enabled models, never specific
-// customers, IP addresses, free-form locations or inferred legal scope.
+// AIMarketSelection records explicit codes and suggestions based on enabled
+// model regions. Customer names and IPs never determine legal scope.
 type AIMarketSelection struct {
 	Mode                   string   `json:"mode"`
 	ProcessingMarkets      []string `json:"processingMarkets"`
@@ -308,36 +308,39 @@ func (out *AIMarketReadiness) assess(c aisecurity.Config, g GatewayConfig, diges
 	out.ReviewTasks = groupMarketTasks(out.Reviews)
 }
 
-// Read the published revision, digest, review, gateway, and receipt coverage
-// from one tenant snapshot. Draft settings cannot improve the result.
+// AIMarketReadiness reads the published revision, digest, review, gateway and
+// receipt coverage in one tenant snapshot. Draft changes cannot improve it.
 func (s *Store) AIMarketReadiness(ctx context.Context, ws, actor int64, codes []string) (out AIMarketReadiness, err error) {
 	if len(codes) == 0 {
 		return out, ErrInvalid
-	}
-	out.AsOf = time.Now().UTC()
-	switch {
-	case len(codes) == 1 && codes[0] == "auto":
-		out.Selection.Mode = "auto"
-		out.Catalog = governanceops.MarketDirectory(out.AsOf)
-	case len(codes) == 1 && codes[0] == "all":
-		out.Selection.Mode = "all"
-		out.Catalog, _ = governanceops.Markets(nil, out.AsOf)
-	default:
-		out.Selection.Mode = "explicit"
-		catalog, ok := governanceops.Markets(codes, out.AsOf)
-		if !ok {
-			return out, ErrInvalid
-		}
-		out.Catalog = catalog
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := checkRole(ctx, tx, ws, actor, false); err != nil {
 			return err
 		}
+		var err error
+		out.AsOf, err = aiSnapshotTime(ctx, tx)
+		if err != nil {
+			return err
+		}
+		switch {
+		case len(codes) == 1 && codes[0] == "auto":
+			out.Selection.Mode = "auto"
+			out.Catalog = governanceops.MarketDirectory(out.AsOf)
+		case len(codes) == 1 && codes[0] == "all":
+			out.Selection.Mode = "all"
+			out.Catalog, _ = governanceops.Markets(nil, out.AsOf)
+		default:
+			out.Selection.Mode = "explicit"
+			catalog, ok := governanceops.Markets(codes, out.AsOf)
+			if !ok {
+				return ErrInvalid
+			}
+			out.Catalog = catalog
+		}
 		if err := readAIControls(ctx, tx, ws, &out); err != nil {
 			return err
 		}
-		var err error
 		out.Intake, err = readAIResultIntake(ctx, tx, ws, out.AsOf)
 		return err
 	})
@@ -397,8 +400,8 @@ func readAIControls(ctx context.Context, tx pgx.Tx, ws int64, out *AIMarketReadi
 	return nil
 }
 
-// Intake is intentionally separate from application execution coverage.
-// Uploaded aggregate results do not prove the customer enabled a control.
+// AIResultIntake measures received results. It cannot establish that a
+// customer enabled or enforced a control.
 type AIResultIntake struct {
 	RetentionDays  int             `json:"retentionDays"`
 	ExpiredPending bool            `json:"expiredPending"`

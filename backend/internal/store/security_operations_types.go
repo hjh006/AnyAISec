@@ -25,27 +25,31 @@ type OperationsSource struct {
 	RequireActivity *bool           `json:"requireActivity,omitempty"`
 }
 type OperationsSourceInput struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	OwnerTeam string `json:"ownerTeam"`
-	JobID     int64  `json:"jobId,omitempty"`
+	SignalChannel string `json:"signalChannel,omitempty"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	OwnerTeam     string `json:"ownerTeam"`
+	JobID         int64  `json:"jobId,omitempty"`
 }
 type SecurityEventInput struct {
-	DataContext   *datasafety.Context `json:"dataContext,omitempty"`
-	Outcome       string              `json:"outcome"`
-	EventID       string              `json:"eventId"`
-	ObservedAt    time.Time           `json:"observedAt"`
-	Category      string              `json:"category"`
-	Rule          string              `json:"rule"`
-	Severity      string              `json:"severity"`
-	AssetID       int64               `json:"assetId,omitempty"`
-	Service       string              `json:"service,omitempty"`
-	Method        string              `json:"method,omitempty"`
-	Route         string              `json:"route,omitempty"`
-	Count         int64               `json:"count"`
-	WindowSeconds int                 `json:"windowSeconds"`
+	EndpointReplay bool                          `json:"-"` // transport only, outside the frozen event digest
+	Transfer       *datasafety.TransferReference `json:"transfer,omitempty"`
+	DataContext    *datasafety.Context           `json:"dataContext,omitempty"`
+	Outcome        string                        `json:"outcome"`
+	EventID        string                        `json:"eventId"`
+	ObservedAt     time.Time                     `json:"observedAt"`
+	Category       string                        `json:"category"`
+	Rule           string                        `json:"rule"`
+	Severity       string                        `json:"severity"`
+	AssetID        int64                         `json:"assetId,omitempty"`
+	Service        string                        `json:"service,omitempty"`
+	Method         string                        `json:"method,omitempty"`
+	Route          string                        `json:"route,omitempty"`
+	Count          int64                         `json:"count"`
+	WindowSeconds  int                           `json:"windowSeconds"`
 }
 type OperationsSecurityEvent struct {
+	TransferAttached *bool `json:"transferAttached,omitempty"`
 	SecurityEventInput
 	ID          int64  `json:"id"`
 	SourceID    int64  `json:"sourceId"`
@@ -85,24 +89,31 @@ type ControlResult struct {
 	HasSelect  *bool     `json:"hasSelect,omitempty"`
 	ObservedAt time.Time `json:"observedAt"`
 }
+type ControlReceiptRecord struct {
+	Revision   int64          `json:"revision"`
+	Result     *ControlResult `json:"result"`
+	Digest     string         `json:"digest"`
+	ReceivedAt time.Time      `json:"receivedAt"`
+}
 type ControlAction struct {
-	ID                 int64          `json:"id"`
-	Kind               string         `json:"kind"`
-	Actor              string         `json:"actor"`
-	ApprovedBy         string         `json:"approvedBy,omitempty"`
-	RuntimeSourceID    *int64         `json:"runtimeSourceId,omitempty"`
-	OperationsSourceID *int64         `json:"operationsSourceId,omitempty"`
-	AssetID            *int64         `json:"assetId,omitempty"`
-	CheckID            *int64         `json:"checkId,omitempty"`
-	Spec               ControlSpec    `json:"spec"`
-	Reason             string         `json:"reason"`
-	Status             string         `json:"status"`
-	Revision           int64          `json:"revision"`
-	Result             *ControlResult `json:"result,omitempty"`
-	ExpiresAt          time.Time      `json:"expiresAt"`
-	CreatedAt          time.Time      `json:"createdAt"`
-	UpdatedAt          time.Time      `json:"updatedAt"`
-	Events             []ControlEvent `json:"events,omitempty"`
+	Receipts           []ControlReceiptRecord `json:"receipts,omitempty"`
+	ID                 int64                  `json:"id"`
+	Kind               string                 `json:"kind"`
+	Actor              string                 `json:"actor"`
+	ApprovedBy         string                 `json:"approvedBy,omitempty"`
+	RuntimeSourceID    *int64                 `json:"runtimeSourceId,omitempty"`
+	OperationsSourceID *int64                 `json:"operationsSourceId,omitempty"`
+	AssetID            *int64                 `json:"assetId,omitempty"`
+	CheckID            *int64                 `json:"checkId,omitempty"`
+	Spec               ControlSpec            `json:"spec"`
+	Reason             string                 `json:"reason"`
+	Status             string                 `json:"status"`
+	Revision           int64                  `json:"revision"`
+	Result             *ControlResult         `json:"result,omitempty"`
+	ExpiresAt          time.Time              `json:"expiresAt"`
+	CreatedAt          time.Time              `json:"createdAt"`
+	UpdatedAt          time.Time              `json:"updatedAt"`
+	Events             []ControlEvent         `json:"events,omitempty"`
 }
 type ControlEvent struct {
 	Action    string    `json:"action"`
@@ -112,6 +123,7 @@ type ControlEvent struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 type ControlCommand struct {
+	IssuedAt  time.Time      `json:"issuedAt,omitzero"`
 	ID        int64          `json:"id"`
 	Revision  int64          `json:"revision"`
 	Phase     string         `json:"phase"`

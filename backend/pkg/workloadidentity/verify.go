@@ -36,6 +36,7 @@ type Policy struct {
 
 type Proof struct {
 	Issuer, Audience, Subject, JTIHash, KeyID, Algorithm string
+	ClientThumbprint                                     string
 	IssuedAt, ExpiresAt                                  time.Time
 }
 
@@ -187,7 +188,7 @@ func (v *Verifier) Verify(assertion string, now time.Time) (Proof, error) {
 	}
 	for name := range claims {
 		lower := strings.ToLower(name)
-		if name != lower && (lower == "iss" || lower == "sub" || lower == "aud" || lower == "iat" || lower == "exp" || lower == "nbf" || lower == "jti") {
+		if name != lower && (lower == "iss" || lower == "sub" || lower == "aud" || lower == "iat" || lower == "exp" || lower == "nbf" || lower == "jti" || lower == "cnf") {
 			return out, ErrAssertion
 		}
 	}
@@ -206,12 +207,26 @@ func (v *Verifier) Verify(assertion string, now time.Time) (Proof, error) {
 	if aud != v.policy.Audience {
 		return out, ErrAssertion
 	}
+	// A signed confirmation claim is mandatory to honor even if the
+	// enrollment does not require mTLS for every exchange. Reject unknown
+	// methods, duplicates, null and malformed claims instead of downgrading.
+	var thumbprint string
+	if raw, present := claims["cnf"]; present {
+		var confirmation map[string]string
+		if json.Unmarshal(raw, &confirmation) != nil || len(confirmation) != 1 {
+			return out, ErrAssertion
+		}
+		thumbprint = confirmation["x5t#S256"]
+		if value, err := decode64(thumbprint, sha256.Size); err != nil || len(value) != sha256.Size {
+			return out, ErrAssertion
+		}
+	}
 	jti := sha256.Sum256([]byte(c.JTI))
 	expires := time.Unix(c.ExpiresAt, 0).UTC()
 	if cap := now.Add(time.Duration(v.policy.MaxTTLSeconds) * time.Second); cap.Before(expires) {
 		expires = cap
 	}
-	return Proof{Issuer: c.Issuer, Audience: aud, Subject: c.Subject, JTIHash: hex.EncodeToString(jti[:]), KeyID: h.KeyID, Algorithm: h.Algorithm, IssuedAt: time.Unix(c.IssuedAt, 0).UTC(), ExpiresAt: expires}, nil
+	return Proof{ClientThumbprint: thumbprint, Issuer: c.Issuer, Audience: aud, Subject: c.Subject, JTIHash: hex.EncodeToString(jti[:]), KeyID: h.KeyID, Algorithm: h.Algorithm, IssuedAt: time.Unix(c.IssuedAt, 0).UTC(), ExpiresAt: expires}, nil
 }
 
 // Reject duplicate members before decoding typed security claims. Unknown claims

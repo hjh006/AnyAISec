@@ -86,6 +86,19 @@ func (s *Store) ControlAction(ctx context.Context, workspaceID, actorID, id int6
 			view.CreatedAt = at
 			return view, err
 		})
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `SELECT revision,result,receipt_digest,received_at FROM plume.control_receipt_history WHERE workspace_id=$1 AND action_id=$2 ORDER BY revision`, workspaceID, id)
+		if err != nil {
+			return err
+		}
+		a.Receipts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ControlReceiptRecord, error) {
+			var item ControlReceiptRecord
+			err := row.Scan(&item.Revision, &item.Result, &item.Digest, &item.ReceivedAt)
+			item.Result = controlResultView(a.Kind, item.Result)
+			return item, err
+		})
 		return err
 	})
 	return a, err
@@ -433,18 +446,18 @@ func (s *Store) RuntimeControlCommands(ctx context.Context, digest string) ([]Co
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id,revision,status,spec,expires_at FROM plume.control_actions WHERE workspace_id=$1 AND runtime_source_id=$2 AND `+gatewayOutstandingStatuses+` ORDER BY id LIMIT $3`, workspaceID, sourceID, gatewayControlLimit+1)
+		rows, err := tx.Query(ctx, `SELECT id,revision,status,spec,expires_at,clock_timestamp() FROM plume.control_actions WHERE workspace_id=$1 AND runtime_source_id=$2 AND `+gatewayOutstandingStatuses+` ORDER BY id LIMIT $3`, workspaceID, sourceID, gatewayControlLimit+1)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var cmd ControlCommand
-			if err := rows.Scan(&cmd.ID, &cmd.Revision, &cmd.Status, &cmd.Spec, &cmd.ExpiresAt); err != nil {
+			if err := rows.Scan(&cmd.ID, &cmd.Revision, &cmd.Status, &cmd.Spec, &cmd.ExpiresAt, &cmd.IssuedAt); err != nil {
 				rows.Close()
 				return err
 			}
 			cmd.Phase = "apply"
-			if cmd.Status == "rollback_requested" || !time.Now().Before(cmd.ExpiresAt) {
+			if cmd.Status == "rollback_requested" || !cmd.IssuedAt.Before(cmd.ExpiresAt) {
 				cmd.Phase = "rollback"
 			}
 			result = append(result, cmd)
@@ -463,7 +476,7 @@ func (s *Store) RuntimeControlCommands(ctx context.Context, digest string) ([]Co
 }
 
 func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, input ControlReceipt) error {
-	if input.ActionID < 1 || input.Revision < 1 || !slices.Contains([]string{"apply", "rollback"}, input.Result.Phase) || controlReceiptCode(input.Result.Code) == "" || !input.Result.Success && controlFailureCode(input.Result.Code) == "" || input.Result.ObservedAt.IsZero() || input.Result.ObservedAt.After(time.Now().Add(5*time.Minute)) {
+	if input.ActionID < 1 || input.Revision < 1 || !slices.Contains([]string{"apply", "rollback"}, input.Result.Phase) || controlReceiptCode(input.Result.Code) == "" || !input.Result.Success && controlFailureCode(input.Result.Code) == "" || input.Result.ObservedAt.IsZero() {
 		return ErrInvalid
 	}
 	if kind == "gateway" && (input.Lease != "" || input.Result.HadSelect != nil || input.Result.HasSelect != nil) {
@@ -506,9 +519,9 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 		var runtimeSource, operationsSource, checkID *int64
 		var storedReceipt *string
 		var spec ControlSpec
-		var expiry, created, updated time.Time
+		var expiry, created, updated, dbNow time.Time
 		var lease *string
-		if err := tx.QueryRow(ctx, `SELECT kind,status,revision,runtime_source_id,operations_source_id,check_id,receipt_digest,spec,expires_at,created_at,updated_at,lease_id FROM plume.control_actions WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, workspaceID, input.ActionID).Scan(&actionKind, &status, &storedRevision, &runtimeSource, &operationsSource, &checkID, &storedReceipt, &spec, &expiry, &created, &updated, &lease); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT kind,status,revision,runtime_source_id,operations_source_id,check_id,receipt_digest,spec,expires_at,created_at,updated_at,lease_id,clock_timestamp() FROM plume.control_actions WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, workspaceID, input.ActionID).Scan(&actionKind, &status, &storedRevision, &runtimeSource, &operationsSource, &checkID, &storedReceipt, &spec, &expiry, &created, &updated, &lease, &dbNow); err != nil {
 			return storeError(err)
 		}
 		if kind == "gateway" && (runtimeSource == nil || *runtimeSource != sourceID) || kind == "postgres_control" && (operationsSource == nil || *operationsSource != sourceID) {
@@ -517,9 +530,18 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 		if storedReceipt != nil && *storedReceipt == receiptDigest {
 			return nil
 		}
+		if storedRevision > input.Revision {
+			var identical bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plume.control_receipt_history WHERE workspace_id=$1 AND action_id=$2 AND revision=$3 AND receipt_digest=$4)`, workspaceID, input.ActionID, input.Revision, receiptDigest).Scan(&identical); err != nil {
+				return err
+			}
+			if identical {
+				return nil
+			}
+		}
 		// An authenticated retry of the identical frozen receipt above is safe
 		// after the intake window. Newly offered evidence must still be fresh.
-		if input.Result.ObservedAt.Before(time.Now().Add(-24 * time.Hour)) {
+		if input.Result.ObservedAt.Before(dbNow.Add(-24*time.Hour)) || input.Result.ObservedAt.After(dbNow.Add(5*time.Minute)) {
 			return ErrInvalid
 		}
 		if storedRevision != input.Revision || input.Result.ObservedAt.Before(created) {
@@ -539,7 +561,7 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 			// The gateway releases its approved temporary route at expiry.
 			// Restoring a database privilege always needs an explicit rollback.
 			gatewayExpiry := actionKind == "block_api" && kind == "gateway" && (status == "approved" || status == "applied") &&
-				!time.Now().Before(expiry) && !input.Result.ObservedAt.Before(expiry)
+				!dbNow.Before(expiry) && !input.Result.ObservedAt.Before(expiry)
 			if !gatewayExpiry {
 				return ErrConflict
 			}
@@ -565,6 +587,9 @@ func (s *Store) RecordControlReceipt(ctx context.Context, kind, digest string, i
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE plume.control_actions SET status=$3,result=$4,receipt_digest=$5,revision=revision+1,lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`, workspaceID, input.ActionID, next, input.Result, receiptDigest); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO plume.control_receipt_history(workspace_id,action_id,revision,result,receipt_digest) VALUES($1,$2,$3,$4,$5)`, workspaceID, input.ActionID, input.Revision, input.Result, receiptDigest); err != nil {
 			return err
 		}
 		if err := recordControlEvent(ctx, tx, workspaceID, input.ActionID, actorID, next, input.Result.Code, true); err != nil {
@@ -628,7 +653,7 @@ func (s *Store) ClaimPostgresControl(ctx context.Context, digest, leaseID string
 		}
 		next.Lease = leaseID
 		next.Original = controlResultView("revoke_select", result)
-		if _, err := tx.Exec(ctx, "UPDATE plume.control_actions SET lease_id=$3,lease_until=clock_timestamp()+interval '45 seconds' WHERE workspace_id=$1 AND id=$2", workspaceID, next.ID, leaseID); err != nil {
+		if err := tx.QueryRow(ctx, "UPDATE plume.control_actions SET lease_id=$3,lease_until=clock_timestamp()+interval '45 seconds' WHERE workspace_id=$1 AND id=$2 RETURNING clock_timestamp()", workspaceID, next.ID, leaseID).Scan(&next.IssuedAt); err != nil {
 			return err
 		}
 		cmd = &next

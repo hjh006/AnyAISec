@@ -187,10 +187,13 @@ func (s *Store) ActAPIValidationPlan(ctx context.Context, workspaceID, actorID, 
 			if p.State != "approved" {
 				return ErrConflict
 			}
-			if p.LeaseExpiresAt != nil && p.LeaseExpiresAt.After(time.Now()) {
+			changed, e := tx.Exec(ctx, `UPDATE plume.api_validation_plans SET run_requested=true,request_mode=$2,next_run_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1 AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`, id, mode)
+			if e != nil {
+				return e
+			}
+			if changed.RowsAffected() != 1 {
 				return ErrConflict
 			}
-			_, err = tx.Exec(ctx, `UPDATE plume.api_validation_plans SET run_requested=true,request_mode=$2,next_run_at=clock_timestamp(),updated_at=clock_timestamp()WHERE id=$1`, id, mode)
 		case "disable":
 			if !checkEditor(role) {
 				return ErrForbidden

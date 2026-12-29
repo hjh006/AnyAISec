@@ -128,7 +128,7 @@ func writeAIDraft(ctx context.Context, tx pgx.Tx, ws, actor int64, raw []byte) e
 	if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='当前AI目录配置已变化。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
 		return e
 	}
-	return nil
+	return queueVerificationRetest(ctx, tx, ws)
 }
 
 const aiApprovalColumns = `id,configuration_revision,request_digest,catalog_digest,request_metadata,status,requested_by,reviewed_by,expires_at,created_at,note,COALESCE(task_lease_digest,'')`
@@ -366,6 +366,9 @@ func (s *Store) PublishAISecurity(ctx context.Context, ws, actor, expected, eval
 			return e
 		}
 		if _, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_task_lease_proposals SET status='invalidated',revision=revision+1,note='当前AI目录配置已变化。' WHERE workspace_id=$1 AND status='proposed'`, ws); e != nil {
+			return e
+		}
+		if e = queueVerificationRetest(ctx, tx, ws); e != nil {
 			return e
 		}
 		out, e = aiConfiguration(ctx, tx, ws, false)

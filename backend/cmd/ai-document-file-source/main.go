@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -24,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/privatefile"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 )
 
@@ -100,6 +102,7 @@ type resolveResponse struct {
 }
 
 type fileSource struct {
+	knowledge  *knowledgeSource
 	configPath string
 	workspace  string
 	rootPath   string
@@ -116,7 +119,7 @@ func unchangedFile(before, after fs.FileInfo) bool {
 
 func readPrivate(path string, limit int64) ([]byte, fs.FileInfo, error) {
 	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 || before.Size() > limit {
+	if err != nil || !before.Mode().IsRegular() || !privatefile.OwnerOnly(path, before) || before.Size() > limit {
 		return nil, nil, errors.New("required private bounded file unavailable")
 	}
 	file, err := os.Open(path)
@@ -125,7 +128,7 @@ func readPrivate(path string, limit int64) ([]byte, fs.FileInfo, error) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !os.SameFile(before, info) || info.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(before, info) || !privatefile.OwnerOnly(path, info) {
 		return nil, nil, errors.New("private file changed while opening")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -133,7 +136,7 @@ func readPrivate(path string, limit int64) ([]byte, fs.FileInfo, error) {
 		return nil, nil, errors.New("invalid private file size")
 	}
 	after, err := os.Lstat(path)
-	if err != nil || !unchangedFile(info, after) || int64(len(raw)) != info.Size() {
+	if err != nil || !unchangedFile(info, after) || !privatefile.OwnerOnly(path, after) || int64(len(raw)) != info.Size() {
 		return nil, nil, errors.New("private file changed while reading")
 	}
 	return raw, after, nil
@@ -349,6 +352,10 @@ func (s *fileSource) resolve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document access denied", http.StatusForbidden)
 		return
 	}
+	if s.knowledge != nil {
+		s.knowledge.handle(w, r, in)
+		return
+	}
 	cfg, err := s.currentConfig()
 	if err != nil {
 		http.Error(w, "document source configuration unavailable", http.StatusServiceUnavailable)
@@ -448,8 +455,16 @@ func (s *fileSource) resolve(w http.ResponseWriter, r *http.Request) {
 func (s *fileSource) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /resolve", s.resolve)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if s.knowledge != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if !s.knowledge.ready(ctx) {
+				w.WriteHeader(503)
+				return
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
@@ -462,9 +477,24 @@ func run() error {
 	local := flag.Bool("local", false, "permit HTTP on a literal loopback interface")
 	cert := flag.String("tls-cert", "", "TLS certificate path")
 	key := flag.String("tls-key", "", "TLS private key path")
+	kb := flag.String("knowledge-dsn-file", "", "private PostgreSQL knowledge-source DSN file")
+	ws := flag.String("workspace", "", "bound knowledge workspace")
+	proof := flag.String("knowledge-proof-key-file", "", "local private 32-byte hex evidence key file")
+	receipts := flag.String("knowledge-receipts", "", "private local receipt log path")
+	verify := flag.Bool("verify-knowledge-receipts", false, "verify a closed local knowledge receipt file without a server connection")
+	expected := flag.String("knowledge-expected-tail", "", "independently recorded digest of the last receipt")
 	flag.Parse()
-	if flag.NArg() != 0 || *config == "" || *token == "" {
-		return errors.New("provide config and token-file")
+	if *verify {
+		if flag.NArg() != 0 || *kb != "" || *config != "" || *token != "" || *cert != "" || *key != "" || *local {
+			return errors.New("use only a workspace, receipt file, proof key and optional tail when verifying")
+		}
+		return verifyKnowledgeReceipts(*ws, *proof, *receipts, *expected, os.Stdout)
+	}
+	if *expected != "" {
+		return errors.New("a receipt tail requires verification mode")
+	}
+	if flag.NArg() != 0 || (*config == "") == (*kb == "") || *token == "" || *kb == "" && (*ws != "" || *proof != "" || *receipts != "") {
+		return errors.New("provide exactly one file or knowledge source and its private credential")
 	}
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil {
@@ -476,11 +506,21 @@ func run() error {
 	if !*local && (*cert == "" || *key == "") {
 		return errors.New("HTTPS requires tls-cert and tls-key")
 	}
-	source, err := newSource(*config, *token)
-	if err != nil {
-		return err
+	var source *fileSource
+	if *kb != "" {
+		source, err = newKnowledgeSource(*ws, *kb, *token, *proof, *receipts, *local)
+		if err != nil {
+			return err
+		}
+		defer source.knowledge.db.Close()
+		defer source.knowledge.log.Close()
+	} else {
+		source, err = newSource(*config, *token)
+		if err != nil {
+			return err
+		}
+		defer source.root.Close()
 	}
-	defer source.root.Close()
 	server := &http.Server{
 		Addr: *listen, Handler: source.handler(), ReadHeaderTimeout: 2 * time.Second,
 		ErrorLog:    log.New(io.Discard, "", 0),

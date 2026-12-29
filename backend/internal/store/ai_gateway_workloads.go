@@ -18,6 +18,8 @@ type GatewayWorkloadInput struct {
 	Subject       string          `json:"subject"`
 	JWKS          json.RawMessage `json:"jwks"`
 	MaxTTLSeconds int64           `json:"maxTtlSeconds"`
+	RequireMTLS   bool            `json:"requireMtls,omitempty"`
+	SpearScope    string          `json:"spearScope,omitempty"`
 }
 
 type GatewayWorkloadBinding struct {
@@ -35,10 +37,10 @@ type GatewayWorkloadPage struct {
 	NextCursor string                   `json:"nextCursor"`
 }
 
-const gatewayWorkloadColumns = `id,name,application_id,issuer,audience,subject,jwks,max_ttl_seconds,enabled,revision,created_at,updated_at`
+const gatewayWorkloadColumns = `id,name,application_id,issuer,audience,subject,jwks,max_ttl_seconds,enabled,revision,created_at,updated_at,require_mtls,spear_scope`
 
 func scanGatewayWorkload(row pgx.Row) (out GatewayWorkloadBinding, err error) {
-	err = row.Scan(&out.ID, &out.Name, &out.ApplicationID, &out.Issuer, &out.Audience, &out.Subject, &out.JWKS, &out.MaxTTLSeconds, &out.Enabled, &out.Revision, &out.CreatedAt, &out.UpdatedAt)
+	err = row.Scan(&out.ID, &out.Name, &out.ApplicationID, &out.Issuer, &out.Audience, &out.Subject, &out.JWKS, &out.MaxTTLSeconds, &out.Enabled, &out.Revision, &out.CreatedAt, &out.UpdatedAt, &out.RequireMTLS, &out.SpearScope)
 	return out, storeError(err)
 }
 
@@ -53,23 +55,26 @@ func gatewayWorkloadLock(ctx context.Context, tx pgx.Tx, ws int64) error {
 
 // Trust coordinates and public keys stay in the owner-managed configuration.
 type gatewayWorkloadAuditResult struct {
-	Version       int   `json:"version"`
-	BindingID     int64 `json:"bindingId"`
-	Revision      int64 `json:"revision"`
-	Enabled       bool  `json:"enabled"`
-	MaxTTLSeconds int64 `json:"maxTtlSeconds"`
-	CredentialID  int64 `json:"credentialId,omitempty"`
+	Version       int    `json:"version"`
+	BindingID     int64  `json:"bindingId"`
+	Revision      int64  `json:"revision"`
+	Enabled       bool   `json:"enabled"`
+	MaxTTLSeconds int64  `json:"maxTtlSeconds"`
+	CredentialID  int64  `json:"credentialId,omitempty"`
+	RequireMTLS   bool   `json:"requireMtls,omitempty"`
+	SpearScope    string `json:"spearScope,omitempty"`
+	MTLSBound     bool   `json:"mtlsBound,omitempty"`
 }
 
 func gatewayWorkloadAudit(in GatewayWorkloadBinding) gatewayWorkloadAuditResult {
-	return gatewayWorkloadAuditResult{Version: 1, BindingID: in.ID, Revision: in.Revision, Enabled: in.Enabled, MaxTTLSeconds: in.MaxTTLSeconds}
+	return gatewayWorkloadAuditResult{Version: 1, BindingID: in.ID, Revision: in.Revision, Enabled: in.Enabled, MaxTTLSeconds: in.MaxTTLSeconds, RequireMTLS: in.RequireMTLS, SpearScope: in.SpearScope}
 }
 func publicWorkloadAudit(e GatewayAuditEvent, browser bool) GatewayAuditEvent {
 	var v gatewayWorkloadAuditResult
 	if json.Unmarshal(e.Payload, &v) == nil && v.Version == 1 && v.BindingID > 0 && fmt.Sprint(v.BindingID) == e.Target && v.Revision > 0 && v.MaxTTLSeconds >= 1 && v.MaxTTLSeconds <= 300 {
 		canonical, _ := json.Marshal(v)
 		exchange := e.Action == "gateway.workload_token_exchanged"
-		if string(canonical) == string(e.Payload) && ((exchange && v.CredentialID > 0 && v.Enabled) || (!exchange && v.CredentialID == 0)) && (e.Action != "gateway.workload_binding_revoked" || !v.Enabled) {
+		if validSpearScope(v.SpearScope) && (!v.MTLSBound || exchange) && string(canonical) == string(e.Payload) && ((exchange && v.CredentialID > 0 && v.Enabled) || (!exchange && v.CredentialID == 0)) && (e.Action != "gateway.workload_binding_revoked" || !v.Enabled) {
 			return e
 		}
 	}
@@ -131,8 +136,16 @@ func (s *Store) GatewayWorkloads(ctx context.Context, ws, actor int64, cursor st
 	return out, storeError(err)
 }
 
+func validSpearScope(scope string) bool {
+	switch scope {
+	case "", "dedicated", "shared", "critical", "exercise":
+		return true
+	}
+	return false
+}
+
 func (s *Store) SaveGatewayWorkload(ctx context.Context, ws, actor, id, expected int64, in GatewayWorkloadInput, enabled bool) (out GatewayWorkloadBinding, err error) {
-	if id < 0 || id == 0 && (expected != 0 || !enabled) || id > 0 && expected < 1 || !gatewayText(in.Name, 128) || len(in.Name) > 128 || !gatewayRuntimeID.MatchString(in.ApplicationID) {
+	if !validSpearScope(in.SpearScope) || id < 0 || id == 0 && (expected != 0 || !enabled) || id > 0 && expected < 1 || !gatewayText(in.Name, 128) || len(in.Name) > 128 || !gatewayRuntimeID.MatchString(in.ApplicationID) {
 		return out, ErrInvalid
 	}
 	if _, e := workloadidentity.New(in.policy()); e != nil {
@@ -160,7 +173,7 @@ func (s *Store) SaveGatewayWorkload(ctx context.Context, ws, actor, id, expected
 			return ErrConflict
 		}
 		if id == 0 {
-			out, e = scanGatewayWorkload(tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_workload_bindings(workspace_id,name,application_id,issuer,audience,subject,jwks,max_ttl_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+gatewayWorkloadColumns, ws, in.Name, in.ApplicationID, in.Issuer, in.Audience, in.Subject, in.JWKS, in.MaxTTLSeconds))
+			out, e = scanGatewayWorkload(tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_workload_bindings(workspace_id,name,application_id,issuer,audience,subject,jwks,max_ttl_seconds,require_mtls,spear_scope) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+gatewayWorkloadColumns, ws, in.Name, in.ApplicationID, in.Issuer, in.Audience, in.Subject, in.JWKS, in.MaxTTLSeconds, in.RequireMTLS, in.SpearScope))
 		} else {
 			old, readErr := scanGatewayWorkload(tx.QueryRow(ctx, `SELECT `+gatewayWorkloadColumns+` FROM plume.ai_gateway_workload_bindings WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, id))
 			if readErr != nil {
@@ -169,7 +182,7 @@ func (s *Store) SaveGatewayWorkload(ctx context.Context, ws, actor, id, expected
 			if old.Revision != expected || expected == 9223372036854775807 {
 				return ErrConflict
 			}
-			out, e = scanGatewayWorkload(tx.QueryRow(ctx, `UPDATE plume.ai_gateway_workload_bindings SET name=$3,application_id=$4,issuer=$5,audience=$6,subject=$7,jwks=$8,max_ttl_seconds=$9,enabled=$10,revision=revision+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING `+gatewayWorkloadColumns, ws, id, in.Name, in.ApplicationID, in.Issuer, in.Audience, in.Subject, in.JWKS, in.MaxTTLSeconds, enabled))
+			out, e = scanGatewayWorkload(tx.QueryRow(ctx, `UPDATE plume.ai_gateway_workload_bindings SET name=$3,application_id=$4,issuer=$5,audience=$6,subject=$7,jwks=$8,max_ttl_seconds=$9,enabled=$10,require_mtls=$11,spear_scope=$12,revision=revision+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING `+gatewayWorkloadColumns, ws, id, in.Name, in.ApplicationID, in.Issuer, in.Audience, in.Subject, in.JWKS, in.MaxTTLSeconds, enabled, in.RequireMTLS, in.SpearScope))
 			if e == nil {
 				_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_credentials SET enabled=false,revoked_at=COALESCE(revoked_at,clock_timestamp()),revocation_reason=COALESCE(revocation_reason,'binding_changed') WHERE workspace_id=$1 AND workload_binding_id=$2 AND (enabled OR revoked_at IS NULL)`, ws, id)
 			}

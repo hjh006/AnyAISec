@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/internal/agentpoll"
+	"github.com/hjh006/scarlet-plume/backend/internal/eventack"
 	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 )
@@ -258,7 +259,7 @@ func deliverSecurityEventContext(parent context.Context, client *http.Client, en
 		}
 		response, err := client.Do(r)
 		status := 0
-		confirmed, retryLater := false, time.Duration(0)
+		confirmed, retryLater := eventack.Unconfirmed, time.Duration(0)
 		if err == nil {
 			status = response.StatusCode
 			if status == http.StatusOK {
@@ -268,7 +269,10 @@ func deliverSecurityEventContext(parent context.Context, client *http.Client, en
 			_ = response.Body.Close()
 		}
 		cancel()
-		if confirmed {
+		if confirmed == eventack.Detached {
+			return errors.New("event accepted without a transfer link; verify registration, source and time window before new transfers")
+		}
+		if confirmed == eventack.Confirmed {
 			return nil
 		}
 		if status >= 200 && status < 300 {

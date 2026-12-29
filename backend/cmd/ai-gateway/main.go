@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/hjh006/scarlet-plume/backend/internal/mediaprobe"
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
+	"github.com/hjh006/scarlet-plume/backend/pkg/workloadidentity"
 )
 
 func privateFile(path string, limit int64) ([]byte, error) {
@@ -81,6 +83,7 @@ func run() error {
 	nodeID := flags.String("node-id", defaultNode, "stable controller-scoped node identifier")
 	cert := flags.String("tls-cert", "", "public HTTPS certificate")
 	key := flags.String("tls-key", "", "public HTTPS private key")
+	workloadCA := flags.String("workload-client-ca-file", "", "trusted workload client CA PEM for direct HTTPS")
 	mediaURL := flags.String("media-inspector-url", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_URL"), "fixed private media inspection endpoint")
 	mediaTokenFile := flags.String("media-inspector-token-file", "", "private media inspection token")
 	mediaCA := flags.String("media-inspector-ca-file", os.Getenv("SCARLET_GATEWAY_MEDIA_INSPECTOR_CA_FILE"), "additional public CA for scanner TLS only")
@@ -125,11 +128,21 @@ func run() error {
 		return errors.New("invalid gateway listener")
 	}
 	if *local {
+		if *workloadCA != "" {
+			return errors.New("workload client verification requires a TLS listener")
+		}
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 			return errors.New("synthetic listener must be literal loopback")
 		}
 	} else if *cert == "" || *key == "" || *binary == "" || *controlURL == "" || *controlTokenPath == "" || *workspace == "" {
 		return errors.New("production requires HTTPS, managed Bifrost and remote governance")
+	}
+	var workloadTLS *tls.Config
+	if *workloadCA != "" {
+		workloadTLS, err = workloadidentity.ClientTLS(*workloadCA)
+		if err != nil {
+			return err
+		}
 	}
 	var profiles []aisecurity.BifrostProfile
 	var automatic map[string]int
@@ -421,6 +434,7 @@ func run() error {
 	}()
 	defer func() { cancelMonitor(); <-monitorDone }()
 	server := &http.Server{Addr: *listen, Handler: handler, ErrorLog: privateLog, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	server.TLSConfig = workloadTLS
 	serverExit := make(chan error, 2)
 	go func() { serverExit <- healthServer.Serve(healthListener) }()
 	go func() {

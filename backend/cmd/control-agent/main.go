@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/controltime"
 	"github.com/hjh006/scarlet-plume/backend/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -132,7 +133,10 @@ func (a *controlAgent) post(ctx context.Context, path string, input, output any)
 	if err != nil || len(data) > 64<<10 {
 		return errors.New("invalid platform response")
 	}
-	if output != nil && json.Unmarshal(data, output) != nil {
+	if output == nil && !controltime.Accepted(response.StatusCode, data) {
+		return errors.New("unconfirmed control receipt")
+	}
+	if output != nil && (response.StatusCode != http.StatusOK || json.Unmarshal(data, output) != nil) {
 		return errors.New("invalid command envelope")
 	}
 	return nil
@@ -157,6 +161,7 @@ func (a *controlAgent) runOne(ctx context.Context) error {
 		Command *store.ControlCommand `json:"command"`
 		Retired bool                  `json:"retired"`
 	}
+	sent := time.Now()
 	if err := a.post(ctx, "/api/v1/operations/control/claim", struct{}{}, &response); err != nil {
 		return err
 	}
@@ -170,6 +175,7 @@ func (a *controlAgent) runOne(ctx context.Context) error {
 		return nil
 	}
 	command := *response.Command
+	anchor := controltime.New(command.IssuedAt, sent, time.Now())
 	if command.ID < 1 || command.Revision < 1 || command.Lease == "" || command.Phase != "apply" && command.Phase != "rollback" {
 		return errors.New("invalid command envelope")
 	}
@@ -177,9 +183,9 @@ func (a *controlAgent) runOne(ctx context.Context) error {
 	entry, ok := a.journal[key]
 	if !ok || entry.State != "completed" {
 		if a.scopeConflict(command, key) {
-			entry = journalEntry{State: "completed", Result: store.ControlResult{Phase: command.Phase, Code: "scope_changed", ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}}
+			entry = journalEntry{State: "completed", Result: store.ControlResult{Phase: command.Phase, Code: "scope_changed", ObservedAt: anchor.Observed(time.Now())}}
 		} else {
-			result, err := a.execute(ctx, command, key)
+			result, err := a.executeAt(ctx, command, key, anchor)
 			if err != nil {
 				return err
 			}
@@ -200,7 +206,11 @@ const directSelectQuery = `SELECT COALESCE(bool_or(a.privilege_type='SELECT'),fa
  WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN('r','p') AND a.grantee=CASE WHEN $3::text='PUBLIC' THEN 0::oid ELSE (SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$3) END`
 
 func (a *controlAgent) execute(parent context.Context, command store.ControlCommand, key string) (store.ControlResult, error) {
-	result := store.ControlResult{Phase: command.Phase, Code: "execution_failed", ObservedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	now := time.Now()
+	return a.executeAt(parent, command, key, controltime.New(command.IssuedAt, now, now))
+}
+func (a *controlAgent) executeAt(parent context.Context, command store.ControlCommand, key string, anchor controltime.Clock) (store.ControlResult, error) {
+	result := store.ControlResult{Phase: command.Phase, Code: "execution_failed", ObservedAt: anchor.Observed(time.Now())}
 	spec := command.Spec
 	intent, recovering := a.journal[key]
 	recovering = recovering && intent.State == "intent"
@@ -214,7 +224,7 @@ func (a *controlAgent) execute(parent context.Context, command store.ControlComm
 		}
 		return result, nil
 	}
-	if command.Phase == "apply" && !time.Now().Before(command.ExpiresAt) && !recovering {
+	if command.Phase == "apply" && !time.Now().Before(anchor.Deadline(command.ExpiresAt)) && !recovering {
 		result.Code = "expired"
 		return result, nil
 	}
@@ -284,7 +294,7 @@ func (a *controlAgent) execute(parent context.Context, command store.ControlComm
 			result.HadSelect = &before
 		}
 		if command.Phase == "apply" {
-			if before && !time.Now().Before(command.ExpiresAt) {
+			if before && !time.Now().Before(anchor.Deadline(command.ExpiresAt)) {
 				result.Code = "expired"
 				return errors.New("permission change expired")
 			}
@@ -351,7 +361,7 @@ func (a *controlAgent) execute(parent context.Context, command store.ControlComm
 	if journalErr != nil {
 		return result, journalErr
 	}
-	result.ObservedAt = time.Now().UTC().Truncate(time.Microsecond)
+	result.ObservedAt = anchor.Observed(time.Now())
 	if err != nil {
 		if recovering && result.Code == "execution_failed" {
 			return result, errors.New("pending intent requires a confirmed database observation")

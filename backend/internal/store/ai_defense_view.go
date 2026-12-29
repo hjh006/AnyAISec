@@ -30,6 +30,7 @@ type DefenseCase struct {
 	Revision       int64        `json:"revision"`
 	Hold           *DefenseHold `json:"hold,omitempty"`
 	Categories     []string     `json:"categories"`
+	WorkID         int64        `json:"workId,omitempty"`
 }
 type DefenseHold struct {
 	ID           int64     `json:"id"`
@@ -146,11 +147,13 @@ type DefenseOverview struct {
 	Trend       []DefenseHour       `json:"trend"`
 }
 
+const caseWorkID = `(SELECT t.id FROM plume.security_work_items t JOIN plume.workspaces w ON w.id=t.workspace_id WHERE t.workspace_id=c.workspace_id AND t.case_id=c.id AND t.opened_at>transaction_timestamp()-w.result_retention_days*interval '24 hours')`
+const visibleCase = ` AND (c.origin NOT IN ('verification','operations') OR ` + caseWorkID + ` IS NOT NULL) `
 const defenseCaseColumns = `c.id,c.lane,c.origin,c.source_id,c.credential_id,c.operation,c.signal,c.priority,c.state,c.hits,c.denied,c.reported_denied,c.first_seen,c.last_seen,c.changed_at,c.revision,
  (SELECT jsonb_build_object('id',h.id,'caseId',h.case_id,'credentialId',h.credential_id,'actorId',h.actor_id,'until',h.until_at)
  FROM plume.ai_defense_holds h WHERE h.workspace_id=c.workspace_id AND h.credential_id=c.credential_id
  AND h.released_at IS NULL AND h.until_at>statement_timestamp() ORDER BY h.id DESC LIMIT 1),
- COALESCE((SELECT categories FROM plume.ai_defense_evidence WHERE case_id=c.id AND observed_at>statement_timestamp()-interval '7 days' ORDER BY observed_at DESC,id DESC LIMIT 1),'{}')`
+ COALESCE((SELECT categories FROM plume.ai_defense_evidence WHERE case_id=c.id AND observed_at>statement_timestamp()-interval '7 days' ORDER BY observed_at DESC,id DESC LIMIT 1),'{}'),COALESCE(` + caseWorkID + `,0)`
 
 const defenseObservationColumns = `
     COALESCE((SELECT e.case_id FROM plume.ai_defense_evidence e
@@ -180,11 +183,11 @@ func readDefenseActions(ctx context.Context, tx pgx.Tx, ws, id int64) ([]Defense
 
 func (s *Store) DefenseCases(ctx context.Context, ws, actor int64, f DefenseFilter) (out DefenseCases, err error) {
 	if !slices.Contains([]string{"", "ai", "data", "coverage"}, f.Lane) || !slices.Contains([]string{"", "open", "acknowledged", "resolved", "active", "held"}, f.State) ||
-		!slices.Contains([]string{"", "gateway", "runtime", "observer", "observer_chain", "observer_context", "endpoint", "inventory", "discovery", "observer_health"}, f.Origin) ||
+		!slices.Contains([]string{"", "gateway", "runtime", "observer", "observer_chain", "observer_context", "endpoint", "inventory", "discovery", "observer_health", "verification", "operations"}, f.Origin) ||
 		f.Priority < 0 || f.Priority > 3 || f.Page < 1 || f.Page > 100000 || f.Limit < 1 || f.Limit > 100 || f.SourceID < 0 || f.CredentialID < 0 {
 		return out, ErrInvalid
 	}
-	const filter = ` FROM plume.ai_defense_cases c WHERE c.workspace_id=$1 AND c.changed_at>statement_timestamp()-interval '90 days'
+	const filter = ` FROM plume.ai_defense_cases c WHERE c.workspace_id=$1 AND c.changed_at>statement_timestamp()-interval '90 days'` + visibleCase + `
  AND ($2='' OR c.lane=$2) AND ($3='' OR c.state=$3 OR ($3='active' AND c.state<>'resolved') OR ($3='held' AND EXISTS(
  SELECT FROM plume.ai_defense_holds h WHERE h.case_id=c.id AND h.credential_id=c.credential_id AND h.workspace_id=c.workspace_id AND h.released_at IS NULL AND h.until_at>statement_timestamp())))
  AND ($4='' OR c.origin=$4) AND ($5::int=0 OR c.priority=$5)
@@ -212,7 +215,7 @@ func (s *Store) DefenseCaseDetail(ctx context.Context, ws, actor, id, anchor int
 		if _, e := checkRole(ctx, tx, ws, actor, false); e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, "SELECT "+defenseCaseColumns+` FROM plume.ai_defense_cases c WHERE c.workspace_id=$1 AND c.id=$2 AND c.changed_at>statement_timestamp()-interval '90 days'`, ws, id)
+		rows, e := tx.Query(ctx, "SELECT "+defenseCaseColumns+` FROM plume.ai_defense_cases c WHERE c.workspace_id=$1 AND c.id=$2 AND c.changed_at>statement_timestamp()-interval '90 days'`+visibleCase, ws, id)
 		if e != nil {
 			return e
 		}

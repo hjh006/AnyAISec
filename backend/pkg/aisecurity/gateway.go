@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
+	"github.com/hjh006/scarlet-plume/backend/pkg/workloadidentity"
 )
 
 // GatewayAuthorization is content-free, derived after credential authentication
@@ -188,7 +188,11 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 		gatewayError(w, 401, "authentication_required")
 		return
 	}
-	credentialHash := tokenHash(strings.TrimPrefix(auth, "Bearer "))
+	credentialHash := workloadidentity.CredentialDigest(strings.TrimPrefix(auth, "Bearer "), in.TLS)
+	if credentialHash == "" {
+		gatewayError(w, 401, "authentication_required")
+		return
+	}
 	in = in.WithContext(withGatewayDefense(in.Context()))
 	identity, authErr := g.runtime.authenticate(in.Context(), credentialHash)
 	if authErr != nil {
@@ -237,11 +241,6 @@ func (g *gatewayHandler) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 	default:
 		gatewayError(w, 404, "not_found")
 	}
-}
-
-func tokenHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
 }
 
 func (g *gatewayHandler) executeAttempt(w http.ResponseWriter, in *http.Request, identity Identity, wire RuntimeRequest, c Config) {

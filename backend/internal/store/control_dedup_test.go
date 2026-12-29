@@ -78,7 +78,7 @@ func TestPostgresActiveControlBlocksDuplicateApprovalAndSourceRevocation(t *test
 		t.Fatal("missing approved command")
 	}
 	had, has := true, false
-	f.must(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: time.Now().UTC()}}))
+	f.must(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: command.IssuedAt}}))
 	first, err = repo.ControlAction(ctx, ws.ID, f.owner.ID, first.ID)
 	f.must(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, first.ID)
@@ -95,7 +95,7 @@ func TestPostgresActiveControlBlocksDuplicateApprovalAndSourceRevocation(t *test
 		t.Fatal("missing rollback command")
 	}
 	had, has = false, true
-	f.must(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "rollback", Success: true, Code: "select_restored", HadSelect: &had, HasSelect: &has, ObservedAt: time.Now().UTC()}}))
+	f.must(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "rollback", Success: true, Code: "select_restored", HadSelect: &had, HasSelect: &has, ObservedAt: command.IssuedAt}}))
 	f.must(t, repo.RevokeOperationsSource(ctx, ws.ID, f.owner.ID, source.ID))
 	_, err = repo.ApproveControlAction(ctx, ws.ID, f.reviewer.ID, second.ID, second.Revision)
 	f.want(t, err, ErrConflict)

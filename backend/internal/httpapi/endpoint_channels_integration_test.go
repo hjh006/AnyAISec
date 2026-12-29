@@ -68,7 +68,7 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 	source, e := repo.CreateOperationsSource(ctx, ws.ID, owner.ID, store.OperationsSourceInput{Name: "Synthetic Windows endpoint contract", Kind: "security_events", OwnerTeam: "test"}, sessionHash(token))
 	must(e)
 	handler := New(repo, "https://example.invalid", true)
-	call := func(method, path, cookie, bearer string, body any, status int) *httptest.ResponseRecorder {
+	call := func(method, path, cookie, bearer string, body any, status int, delivery ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal(body)
 		r := httptest.NewRequest(method, path, strings.NewReader(string(raw)))
@@ -77,6 +77,9 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		}
 		if bearer != "" {
 			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		for _, v := range delivery {
+			r.Header.Add("X-Scarlet-Endpoint-Delivery", v)
 		}
 		if method != "GET" {
 			r.Header.Set("Content-Type", "application/json")
@@ -98,7 +101,7 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		executor := map[string]string{"usb": "usb_copy_guard", "print": "windows_print_gdi", "clipboard": "windows_clipboard_write"}[channel]
 		caps = append(caps, store.EndpointCapability{Channel: channel, Scope: "controlled_operations", Supported: true, Modes: []string{"monitor", "block_sensitive", "block_all"}, Executor: executor, Reason: "synthetic protocol fixture; not physical Windows acceptance"})
 	}
-	hb := store.EndpointHeartbeatInput{DeviceRef: device, OS: "windows", AgentVersion: "synthetic-endpoint-v1", ObservedAt: time.Now().UTC(), Capabilities: caps}
+	hb := store.EndpointHeartbeatInput{DeviceRef: device, OS: "windows", OSVersion: "10.0.26100", AgentVersion: "synthetic-endpoint-v1", ObservedAt: time.Now().UTC(), Capabilities: caps}
 	call("POST", endpointHeartbeatPath, "", token, hb, 200)
 	other := hb
 	other.DeviceRef = strings.Repeat("b", 64)
@@ -118,6 +121,45 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 			t.Fatal("endpoint policies must return a JSON array")
 		}
 		return page.Items
+	}
+	acceptancePath := fmt.Sprintf("%s/acceptance?sourceId=%d", base, source.ID)
+	call("GET", acceptancePath+"&sourceId=1", ownerCookie, "", nil, 400)
+	call("GET", base+"/acceptance", ownerCookie, "", nil, 400)
+	trial := store.BrowserTrialInput{SourceID: source.ID, Report: store.BrowserTrial{Protocol: "managed-form-v1", DeviceRef: device, OS: hb.OS, OSVersion: hb.OSVersion, Browser: "edge", Build: "142.0.0.1", SuiteDigest: store.ManagedBrowserSuiteDigest, CheckedAt: time.Now().UTC(), Checks: []string{"sensitive_paste", "sensitive_submit", "sensitive_csv", "unsupported_pdf", "normal_submit", "changed_action", "unmanaged_page", "observe_delivery"}}}
+	call("POST", base+"/acceptance", reviewCookie, "", trial, 403)
+	bad := trial
+	bad.Report.Checks = bad.Report.Checks[:2]
+	call("POST", base+"/acceptance", ownerCookie, "", bad, 400)
+	bad = trial
+	bad.Report.OSVersion = "10.0.12345"
+	call("POST", base+"/acceptance", ownerCookie, "", bad, 409)
+	bad = trial
+	bad.Report.SuiteDigest = strings.Repeat("e", 64)
+	call("POST", base+"/acceptance", ownerCookie, "", bad, 409)
+	bad.Report.SuiteDigest = "raw-browser-title"
+	call("POST", base+"/acceptance", ownerCookie, "", bad, 400)
+	call("POST", base+"/acceptance", ownerCookie, "", trial, 201)
+	call("POST", base+"/acceptance", ownerCookie, "", trial, 200)
+	if filename := os.Getenv("PLUME_ENDPOINT_BROWSER_TRIAL"); filename != "" {
+		// Optional integration with the local managed-form runner. The registration
+		// is an isolated test record and does not attest production deployment.
+		data, e := os.ReadFile(filename)
+		must(e)
+		var local store.BrowserTrial
+		must(json.Unmarshal(data, &local))
+		value, e := sessionToken()
+		must(e)
+		tkn := runtimeTokenPrefix + value
+		src, e := repo.CreateOperationsSource(ctx, ws.ID, owner.ID, store.OperationsSourceInput{Name: "Isolated browser trial", Kind: "security_events", OwnerTeam: "test"}, sessionHash(tkn))
+		must(e)
+		call("POST", endpointHeartbeatPath, "", tkn, store.EndpointHeartbeatInput{DeviceRef: local.DeviceRef, OS: local.OS, OSVersion: local.OSVersion, AgentVersion: "endpoint-agent-v2", ObservedAt: time.Now().UTC(), Capabilities: []store.EndpointCapability{{Channel: "usb", Scope: "controlled_operations", Supported: false, Executor: "usb_copy_guard", Modes: []string{}, Reason: "unsupported_os"}}}, 200)
+		call("POST", base+"/acceptance", ownerCookie, "", store.BrowserTrialInput{SourceID: src.ID, Report: local}, 201)
+		var check store.EndpointAcceptance
+		decode(call("GET", fmt.Sprintf("%s/acceptance?sourceId=%d", base, src.ID), reviewCookie, "", nil, 200), &check)
+		if len(check.Browser) != 1 || !check.Browser[0].MatchesBuild || check.Browser[0].Report.SuiteDigest != local.SuiteDigest || check.BrowserSuiteDigest != local.SuiteDigest {
+			t.Fatal("browser trial did not round-trip")
+		}
+		t.Logf("local %s build %s %s %s, %d checks received", local.Browser, local.Build, local.OS, local.OSVersion, len(local.Checks))
 	}
 	var frozenExports []int64
 	for index, channel := range []string{"usb", "print", "clipboard"} {
@@ -159,8 +201,13 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 		operationRef := fmt.Sprintf("%064x", index+101)
 		nativeCalls := 0
 		audit := func(fact datasafety.Context) error {
+			fact.Endpoint.Fixture = "email"
+			fact.Endpoint.OSVersion = hb.OSVersion
 			event := store.SecurityEventInput{DataContext: &fact, EventID: "endpoint:" + operationRef, ObservedAt: time.Now().UTC(), Outcome: "observed", Category: "data_leak", Rule: "endpoint:blocked", Severity: "high", Count: 1, WindowSeconds: 1}
 			call("POST", securityEventsPath, "", token, event, 200)
+			call("POST", securityEventsPath, "", token, event, 200, "replay")
+			call("POST", securityEventsPath, "", token, event, 200, "replay")
+			call("POST", securityEventsPath, "", token, event, 400, "replay", "replay")
 			return nil
 		}
 		fact, err := endpointguard.Run(endpointguard.Policy{ID: p.ID, Revision: p.Revision, DeviceRef: device, Channel: channel, Scope: p.Scope, Mode: p.Mode, Digest: p.Digest, Categories: p.Categories, ExpiresAt: p.ExpiresAt}, endpointguard.Identity{DeviceRef: device, OperationRef: operationRef}, "json", []byte(`{"value":"private\u0040example.test"}`), audit, func([]byte) error { nativeCalls++; return nil })
@@ -207,16 +254,59 @@ func TestEndpointHTTPThreeChannelsEvidenceAndBoundaries(t *testing.T) {
 				t.Fatal("historical endpoint export leaked labels or lost snapshot integrity references")
 			}
 		}
+		serial := index*10 + 4000
+		plainAudit := func(c datasafety.Context) error {
+			serial++
+			c.Endpoint.Fixture = "plain"
+			c.Endpoint.OSVersion = hb.OSVersion
+			input := store.SecurityEventInput{DataContext: &c, EventID: fmt.Sprintf("endpoint:%064x", serial), ObservedAt: time.Now().UTC(), Outcome: "activity", Category: "data_leak", Rule: "endpoint:activity", Severity: "low", Count: 1, WindowSeconds: 1}
+			call("POST", securityEventsPath, "", token, input, 200)
+			return nil
+		}
+		_, err = endpointguard.Run(endpointguard.Policy{ID: p.ID, Revision: p.Revision, DeviceRef: device, Channel: channel, Scope: p.Scope, Mode: p.Mode, Digest: p.Digest, Categories: p.Categories, ExpiresAt: p.ExpiresAt}, endpointguard.Identity{DeviceRef: device, OperationRef: fmt.Sprintf("%064x", index+201)}, "txt", []byte("public synthetic plain"), plainAudit, func([]byte) error { nativeCalls++; return nil })
+		if err != nil || nativeCalls != 1 {
+			t.Fatal("synthetic action was not completed once")
+		}
 		frozenExports = append(frozenExports, exported.ID)
 		html := call("GET", fmt.Sprintf("%s/exports/%d/export?format=html", base, exported.ID), ownerCookie, "", nil, 200).Body.String()
 		if strings.Contains(html, "<script>unsafe</script>") || strings.Contains(html, "private@example.test") || strings.Contains(html, token) {
 			t.Fatal("unsafe export content")
 		}
 	}
+	var matrix store.EndpointAcceptance
+	decode(call("GET", acceptancePath, reviewCookie, "", nil, 200), &matrix)
+	if len(matrix.Rows) != 10 || len(matrix.Browser) != 1 || !matrix.Browser[0].MatchesBuild || matrix.OtherPolicyEvents != 0 {
+		t.Fatal("incomplete endpoint acceptance matrix")
+	}
+	for _, r := range matrix.Rows {
+		if r.Scope == "controlled_operations" {
+			if r.Support != "supported" || r.Observations != 1 || r.Blocked != 1 || r.Completed != 1 || r.Replayed != 1 || !r.FixturePair || r.Receipts != 1 || r.LoadReceipts != 1 {
+				t.Fatalf("terminal vs receipt facts %+v", r)
+			}
+		} else if r.Support != "unreported" || r.FixturePair {
+			t.Fatal("unreported scope counted as verified")
+		}
+	}
+	hb.OSVersion = "10.0.26101"
+	hb.ObservedAt = time.Now().UTC()
+	call("POST", endpointHeartbeatPath, "", token, hb, 200)
+	decode(call("GET", acceptancePath, ownerCookie, "", nil, 200), &matrix)
+	if matrix.Browser[0].MatchesBuild {
+		t.Fatal("old browser fixture was presented as current after system upgrade")
+	}
+	for _, r := range matrix.Rows {
+		if r.FixturePair || r.Scope == "controlled_operations" && r.OtherBuild != 2 {
+			t.Fatalf("system update retained evidence %+v", r)
+		}
+	}
 	// Frozen exports stay available after source revocation, but no new source
 	// heartbeat/policy fetch can restore this revoked token.
 	must(repo.RevokeOperationsSource(ctx, ws.ID, owner.ID, source.ID))
 	call("GET", endpointPolicyPath+"?deviceRef="+device, "", token, nil, 401)
+	decode(call("GET", acceptancePath, ownerCookie, "", nil, 200), &matrix)
+	if matrix.Device.Current {
+		t.Fatal("revoked source is presented as current")
+	}
 	for _, id := range frozenExports {
 		call("GET", fmt.Sprintf("%s/exports/%d/export?format=json", base, id), ownerCookie, "", nil, 200)
 	}

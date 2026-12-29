@@ -150,6 +150,10 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	var publication store.ClassificationPublication
 	must(json.Unmarshal(call("POST", base+"/publications", publicationInput, ownCookie, 201).Body.Bytes(), &publication))
 	pubPath := base + "/publications/" + fmt.Sprint(publication.ID)
+	retrieved := contractDecode[store.ClassificationPublication](t, call("GET", pubPath, nil, ownCookie, 200))
+	if retrieved.SnapshotDigest != publication.SnapshotDigest {
+		t.Fatal("returned snapshot digest changed")
+	}
 	if publication.Status != "submitted" || len(publication.Items) != 1 || len(publication.SnapshotDigest) != 64 {
 		t.Fatal("publication was not an immutable submitted snapshot")
 	}
@@ -161,6 +165,9 @@ func TestClassificationWorkbenchHTTPReviewPublicationAndIsolation(t *testing.T) 
 	if published.Status != "published" || published.SnapshotDigest != publication.SnapshotDigest {
 		t.Fatal("independent publication changed frozen contents")
 	}
+	t.Run("local_model_approval_rollout_and_rollback", func(t *testing.T) {
+		checkClassificationReleases(t, call, handler, base, published, ownCookie, reviewCookie, foreignCookie)
+	})
 	exported := call("GET", pubPath+"/export.csv", nil, reviewCookie, 200)
 	if !strings.HasPrefix(exported.Header().Get("Content-Type"), "text/csv") || !strings.Contains(exported.Header().Get("Content-Disposition"), "attachment;") {
 		t.Fatal("CSV export headers incorrect")

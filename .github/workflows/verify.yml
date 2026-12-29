@@ -49,7 +49,7 @@ jobs:
   next-stack:
     name: Verify Go and Vue (PostgreSQL)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       APP_DB_NAME: scarlet_plume_go_ci
       APP_DB_USER: scarlet_plume_go_ci
@@ -78,6 +78,7 @@ jobs:
           echo "::add-mask::$password"
           echo "::add-mask::$dsn"
           echo "PLUME_STORE_TEST_DSN=$dsn" >> "$GITHUB_ENV"
+          echo "PLUME_KNOWLEDGE_TEST_DSN=postgres://${APP_DB_USER}:$password@${APP_DB_HOST}:${APP_DB_PORT}/scarlet_plume_knowledge_ci?sslmode=disable" >> "$GITHUB_ENV"
           echo "APP_DB_PASSWORD=$password" >> "$GITHUB_ENV"
           APP_DB_PASSWORD="$password" docker compose up -d --wait --wait-timeout 90 db
       - name: Create Django history fixture
@@ -85,6 +86,7 @@ jobs:
           APP_ENV: development
         run: |
           docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" createdb -h 127.0.0.1 -U "$POSTGRES_USER" scarlet_plume_legacy_ci'
+          docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" createdb -h 127.0.0.1 -U "$POSTGRES_USER" scarlet_plume_knowledge_ci'
           export APP_DB_NAME=scarlet_plume_legacy_ci
           dsn="postgres://${APP_DB_USER}:$APP_DB_PASSWORD@${APP_DB_HOST}:${APP_DB_PORT}/${APP_DB_NAME}?sslmode=disable"
           echo "::add-mask::$dsn"
@@ -100,6 +102,10 @@ jobs:
           # Integration packages share one database and the global job queue.
           go test -race -p 1 ./...
           go vet ./...
+          go build -trimpath -o "$RUNNER_TEMP/anyaisec-server" ./cmd/server
+          pg_image="$(awk '/^  db:$/ {getline; print $2; exit}' ../compose.yaml)"
+          python3 tools/http_contracts.py --scoped-server "$RUNNER_TEMP/anyaisec-server" --postgres-image "$pg_image"
+          python3 -m unittest discover -s tools -p 'test_release*.py'
       - name: Build Vue console
         working-directory: web
         run: |
@@ -107,6 +113,30 @@ jobs:
           npm run build
           node --experimental-strip-types --test src/*.test.mjs
           node --test ../extension/browser-field-labeler/test.mjs
+      - name: Verify managed-browser fixture and runtime release drill
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome)"
+          # Reuse the exact PostgreSQL image started by Compose. The drill
+          # provisions its own private clusters and never uses the CI DB.
+          pg_image="$(awk '/^  db:$/ {getline; print $2; exit}' compose.yaml)"
+          docker image inspect "$pg_image" >/dev/null
+          (
+            cd extension/browser-ai-dlp
+            npm ci --ignore-scripts
+            npm test
+            SCARLET_DLP_CHROME_EXECUTABLE="$chrome" \
+              SCARLET_DLP_TEST_DEVICE_REF="$(openssl rand -hex 32)" \
+              SCARLET_DLP_TEST_REPORT="$RUNNER_TEMP/managed-form.json" npm run test:browser
+          )
+          cd backend
+          PLUME_ENDPOINT_BROWSER_TRIAL="$RUNNER_TEMP/managed-form.json" \
+            go test -count=1 -run '^TestEndpointHTTPThreeChannelsEvidenceAndBoundaries$' ./internal/httpapi
+          go build -trimpath -o "$RUNNER_TEMP/anyaisec-projector" ./cmd/result-projector
+          python3 tools/release_drill.py --server "$RUNNER_TEMP/anyaisec-server" \
+            --projector "$RUNNER_TEMP/anyaisec-projector" --browser "$chrome" \
+            --postgres-image "$pg_image" --requests 60
+
 
   native-discovery:
     name: Verify native discovery (MySQL, MariaDB, MongoDB)
@@ -190,7 +220,7 @@ jobs:
         run: go test -race -p 1 ./internal/collector -run '^TestDiscovery(MySQL|MariaDB|Mongo)Live$' -count=1 -timeout=90s -v
 
   endpoint-windows:
-    name: Verify Windows endpoint discovery, clipboard, and PowerShell syntax
+    name: Verify Windows endpoint, managed browser and PowerShell syntax
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -227,5 +257,37 @@ jobs:
           # Native fake/ABI tests never capture a live clipboard or install a task.
           go test ./internal/endpointnative ./pkg/aiendpointdiscovery -count=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go vet ./cmd/endpoint-agent ./internal/endpointnative
+          go test ./cmd/endpoint-agent -run '^Test(EndpointFixtureFinalAuthorization|EndpointFinalAuditOutboxReplayCannotRepeatAction|EndpointOfflinePreflightRemainsAnUnperformedAttemptAfterReplay|NativeReplayPreservesPhaseOrderWithoutNativeActions)$' -count=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./cmd/endpoint-agent ./internal/endpointnative ./cmd/classification-delivery-agent ./cmd/result-projector
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: extension/browser-ai-dlp/package-lock.json
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - name: Exercise managed form on a temporary Windows browser profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')
+            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
+          )
+          $chrome = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $chrome) { throw 'Windows test Chrome missing' }
+          $env:SCARLET_DLP_CHROME_EXECUTABLE = $chrome
+          $env:SCARLET_DLP_TEST_DEVICE_REF = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+          $env:SCARLET_DLP_TEST_REPORT = Join-Path $env:RUNNER_TEMP 'managed-windows.json'
+          Push-Location extension/browser-ai-dlp
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Set-Location backend
+          go test ./cmd/endpoint-agent ./internal/store -count=1 -run '^Test(EndpointBuildAndBrowser|BrowserAcceptanceSuiteMatchesSources)$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

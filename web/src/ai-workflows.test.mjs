@@ -19,6 +19,18 @@ test('AI workflows resolve only to current product pages and scenarios', () => {
   }
 })
 
+test('AI security keeps its own checks and links to the independent modules', () => {
+  for (const path of ['aidr', 'osiris', 'spear', 'ai-security/continuous-verification', 'ai-security/agent-behavior', 'ai-security/risk-graph']) {
+    for (const role of ['owner', 'operator', 'reviewer', 'viewer']) {
+      const current = activeWorkspaceNavigation(path + '?workflow=security', role)
+      assert.equal(current?.group.id, path.startsWith('ai-security/') ? 'security' : path)
+      assert.equal(current?.item.path, path)
+      assert.equal(current?.parent, undefined)
+    }
+    assert.ok(aiWorkflows.security.sections.some(section => section.actions.some(link => link.path === path)))
+  }
+})
+
 test('workflow evidence only uses a binding from the selected activity and asset', () => {
   const scope = { activityId: '1', assetId: '2' }
   const evidence = { ...scope, status: 'current', href: '#/workspace/ai-security?tab=evidence&applicationId=kb&catalogDigest=version' }
@@ -41,7 +53,7 @@ test('grouped sidebar covers public tool roots and scenarios with one canonical 
   assert.equal(paths.size, entries.length)
   for (const { path } of productNavigation) assert.ok(paths.has(path), path)
   for (const { id } of toolPages.filter(item => !['governance-ops', 'reports'].includes(item.id))) assert.ok(entries.some(item => item.path.split(/[/?]/)[0] === id), id)
-  assert.deepEqual(workspaceNavigationGroups.map(group => group.id), ['workspace','security','data','gateway','operations'])
+  assert.deepEqual(workspaceNavigationGroups.map(group => group.id), ['workspace','security','data','aidr','osiris','spear','gateway','operations'])
   assert.deepEqual(workspaceNavigationEntries(workspaceNavigationGroups[0]).map(item => item.path),
     ['overview', 'automation-center', 'ai-defense'])
   assert.ok(!paths.has('scenarios'))
@@ -59,6 +71,9 @@ test('former category destinations are direct second-level links with their orig
     ['workspace', 'overview', '工作区概览'],
     ['security', 'ai-security/workflows', 'AI 安全工作台'],
     ['data', 'ai-data-security', 'AI 数据安全工作台'],
+    ['aidr', 'aidr', '风险线索'],
+    ['osiris', 'osiris', '调查记录'],
+    ['spear', 'spear', '隔离值守'],
     ['gateway', 'ai-gateway', '接入概览'],
   ]) {
     const group = workspaceNavigationGroups.find(entry => entry.id === id)
@@ -309,4 +324,12 @@ test('菜单和全局查找优先直接入口，高亮不会丢字或重复叠�
   const parts = highlightSearchTerms(text,['ai','ai','巡','巡检',''])
   assert.equal(parts.map(s=>s.text).join(''), text)
   assert.deepEqual(parts.filter(s=>s.hit).map(s=>s.text), ['AI','巡检','AI'])
+})
+
+test('Spear of Judgment keeps old investigation bookmarks out of the response module', () => {
+  const item = activeWorkspaceNavigation('spear', 'owner').item
+  for (const query of ['审判之矛', 'Spear of Judgment', '隔离值守']) assert.ok(navigationRank(item, query) >= 0)
+  for (const query of ['奥西里斯', 'Osiris', 'tracewing']) assert.equal(navigationRank(item, query), -1)
+  assert.equal(workspaceProductPath('spear-of-judgment?tab=checks'), 'osiris?tab=checks')
+  assert.equal(workspaceProductPath('spear'), 'spear')
 })

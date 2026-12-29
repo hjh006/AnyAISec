@@ -1,10 +1,29 @@
 import { parseResultJSON } from './result-fields.ts'
 
-export interface GatewayWorkloadBinding {id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwks:{keys:Record<string,unknown>[]};maxTtlSeconds:number;enabled:boolean;createdAt:string;updatedAt:string}
+export const spearScopes = {
+  '': '兼容模式 · 单枚凭据',
+  dedicated: '专用工作负载',
+  shared: '共享工作负载',
+  critical: '关键业务',
+  exercise: '授权演练',
+} as const
+export type SpearScope = keyof typeof spearScopes
+
+interface WorkloadProtection {
+  spearScope?: SpearScope
+  requireMtls?: boolean
+}
+
+export function validWorkloadProtection(value: WorkloadProtection) {
+  return !!value && (value.spearScope === undefined || typeof value.spearScope === 'string' && Object.hasOwn(spearScopes, value.spearScope)) &&
+    (value.requireMtls === undefined || typeof value.requireMtls === 'boolean')
+}
+
+export interface GatewayWorkloadBinding extends WorkloadProtection {id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwks:{keys:Record<string,unknown>[]};maxTtlSeconds:number;enabled:boolean;createdAt:string;updatedAt:string}
 export interface GatewayWorkloadPage {items:GatewayWorkloadBinding[];hasMore:boolean;nextCursor:string}
-export interface GatewayWorkloadDraft {id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwksJSON:string;maxTtlSeconds:number;enabled:boolean}
+export interface GatewayWorkloadDraft {requireMtls:boolean;spearScope:SpearScope;id:number;revision:number;name:string;applicationId:string;issuer:string;audience:string;subject:string;jwksJSON:string;maxTtlSeconds:number;enabled:boolean}
 export function workloadDraft(binding?:GatewayWorkloadBinding):GatewayWorkloadDraft {
-  return {id:binding?.id || 0,revision:binding?.revision || 0,name:binding?.name || '',applicationId:binding?.applicationId || '',issuer:binding?.issuer || '',audience:binding?.audience || '',subject:binding?.subject || '',jwksJSON:JSON.stringify(binding?.jwks || {keys:[]},null,2),maxTtlSeconds:binding?.maxTtlSeconds || 300,enabled:binding?.enabled ?? true}
+  return {requireMtls:binding?.requireMtls ?? false,spearScope:binding?.spearScope ?? '',id:binding?.id || 0,revision:binding?.revision || 0,name:binding?.name || '',applicationId:binding?.applicationId || '',issuer:binding?.issuer || '',audience:binding?.audience || '',subject:binding?.subject || '',jwksJSON:JSON.stringify(binding?.jwks || {keys:[]},null,2),maxTtlSeconds:binding?.maxTtlSeconds || 300,enabled:binding?.enabled ?? true}
 }
 export function workloadPublicKeys(input:string):{keys:Record<string,unknown>[]} {
   if(new TextEncoder().encode(input).length>16384)throw new Error('公钥 JWKS 超过 16 KiB，请缩小到本绑定实际需要的公钥。')
@@ -42,7 +61,8 @@ export function workloadPayload(draft:GatewayWorkloadDraft) {
   if(issuer.protocol!=='https:' || issuer.username || issuer.password || issuer.search || issuer.hash)throw new Error('issuer 应为不含凭证、查询或片段的 HTTPS 地址。')
   if(!Number.isSafeInteger(draft.maxTtlSeconds) || draft.maxTtlSeconds<1 || draft.maxTtlSeconds>300)throw new Error('短期凭据期限须为 1—300 秒整数。')
   if(draft.id && (!Number.isSafeInteger(draft.revision) || draft.revision<1))throw new Error('缺少已保存绑定的修订，请重新读取。')
-  return {name:draft.name.trim(),applicationId:draft.applicationId,issuer:draft.issuer,audience:draft.audience,subject:draft.subject,jwks:workloadPublicKeys(draft.jwksJSON),maxTtlSeconds:draft.maxTtlSeconds,...(draft.id?{expectedRevision:draft.revision,enabled:draft.enabled}: {})}
+  if (!validWorkloadProtection(draft) || draft.spearScope === undefined || draft.requireMtls === undefined) throw new Error('请核对工作负载用途和持有证明设置。')
+  return {spearScope:draft.spearScope,requireMtls:draft.requireMtls,name:draft.name.trim(),applicationId:draft.applicationId,issuer:draft.issuer,audience:draft.audience,subject:draft.subject,jwks:workloadPublicKeys(draft.jwksJSON),maxTtlSeconds:draft.maxTtlSeconds,...(draft.id?{expectedRevision:draft.revision,enabled:draft.enabled}: {})}
 }
 export function workloadExchangeExample(slug:string,id:number,origin:string):string {
   return `POST ${origin}/api/v1/workspaces/${encodeURIComponent(slug)}/ai-gateway/workload-token\nAuthorization: Bearer <工作负载以受信任私钥签发的短期 JWT>\nContent-Type: application/json\n\n${JSON.stringify({bindingId:id},null,2)}`
@@ -50,5 +70,7 @@ export function workloadExchangeExample(slug:string,id:number,origin:string):str
 
 export function workloadResumeDraft(draft:GatewayWorkloadDraft,current:GatewayWorkloadBinding):GatewayWorkloadDraft {
   if(draft.id!==current.id || !Number.isSafeInteger(current.revision) || current.revision<1)throw new Error('只能采用原绑定的有效修订，不能改用其他记录。')
-  return {...draft,revision:current.revision,enabled:current.enabled}
+  // Never restore an earlier identity-wide scope or a weaker proof policy
+  // after an uncertain write. The current server values take precedence.
+  return {...draft,revision:current.revision,enabled:current.enabled,spearScope:current.spearScope ?? '',requireMtls:current.requireMtls ?? false}
 }

@@ -84,9 +84,8 @@ func alertAuthority(ctx context.Context, tx pgx.Tx, digest string) (ws, id int64
 	return
 }
 
-// Pull only the latest snapshot per changed case. A slow consumer coalesces
-// repeated hits but can never advance past a concurrently committed update.
-// Receipts are scoped to one reader, not a global offset.
+// PullDefenseAlerts returns the latest snapshot of each changed case.
+// Receipts advance only the requesting reader and cannot skip a concurrent commit.
 func (s *Store) PullDefenseAlerts(ctx context.Context, digest string, limit int) (out []AlertCloudEvent, err error) {
 	if limit < 1 || limit > 100 {
 		return nil, ErrInvalid
@@ -100,7 +99,7 @@ func (s *Store) PullDefenseAlerts(ctx context.Context, digest string, limit int)
 		rows, e := tx.Query(ctx, `WITH pending AS (
    SELECT c.id,c.revision,c.lane,c.origin,c.operation,c.signal,c.priority,c.state,c.hits,c.denied,c.reported_denied,c.last_seen,c.changed_at
    FROM plume.ai_defense_cases c LEFT JOIN plume.ai_alert_delivery d ON d.reader_id=$2 AND d.case_id=c.id
-   WHERE c.workspace_id=$1 AND c.priority<=$3 AND c.changed_at>statement_timestamp()-interval '7 days'
+   WHERE c.workspace_id=$1 AND c.priority<=$3 AND c.changed_at>statement_timestamp()-interval '7 days'`+visibleCase+`
     AND (d.confirmed_revision IS NULL OR d.confirmed_revision<c.revision)
    ORDER BY c.changed_at,c.id LIMIT $4
   ), offered AS (

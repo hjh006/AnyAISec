@@ -1,0 +1,390 @@
+[
+  {
+    "role": "会话用户",
+    "component": "控制台",
+    "protocols": [
+      "v1"
+    ],
+    "service": "api",
+    "routes": [
+      "DELETE /api/v1/session",
+      "GET /api/v1/session"
+    ]
+  },
+  {
+    "role": "登录用户",
+    "component": "控制台",
+    "protocols": [
+      "v1"
+    ],
+    "service": "api",
+    "routes": [
+      "POST /api/v1/session"
+    ]
+  },
+  {
+    "role": "OIDC 登录流程",
+    "component": "企业单点登录",
+    "protocols": [
+      "OIDC"
+    ],
+    "service": "api",
+    "routes": [
+      "GET /api/v1/identity/{slug}/oidc/callback",
+      "GET /api/v1/identity/{slug}/oidc/start"
+    ]
+  },
+  {
+    "role": "SCIM 预配令牌",
+    "component": "企业目录同步",
+    "protocols": [
+      "SCIM 2.0"
+    ],
+    "service": "api",
+    "routes": [
+      "DELETE /scim/v2/{slug}/Groups/{identity}",
+      "DELETE /scim/v2/{slug}/Users/{identity}",
+      "GET /scim/v2/{slug}/Groups",
+      "GET /scim/v2/{slug}/Groups/{identity}",
+      "GET /scim/v2/{slug}/ServiceProviderConfig",
+      "GET /scim/v2/{slug}/Users",
+      "GET /scim/v2/{slug}/Users/{identity}",
+      "PATCH /scim/v2/{slug}/Groups/{identity}",
+      "PATCH /scim/v2/{slug}/Users/{identity}",
+      "POST /scim/v2/{slug}/Groups",
+      "POST /scim/v2/{slug}/Users",
+      "PUT /scim/v2/{slug}/Groups/{identity}",
+      "PUT /scim/v2/{slug}/Users/{identity}"
+    ]
+  },
+  {
+    "role": "告警读取方",
+    "component": "值班接收端",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "GET /api/v1/ai-alerts",
+      "POST /api/v1/ai-alerts/ack"
+    ]
+  },
+  {
+    "role": "旁路观测节点",
+    "component": "AI 观测器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/ai-observations"
+    ]
+  },
+  {
+    "role": "Kubernetes 来源",
+    "component": "命名空间引用采集器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/ai-security/agent-inventory/kubernetes/results"
+    ]
+  },
+  {
+    "role": "独立运行来源",
+    "component": "AI 运行时回执",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/ai-security/runtime-events"
+    ]
+  },
+  {
+    "role": "安全事件来源",
+    "component": "API 验证节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/api-validation/claim",
+      "POST /api/v1/api-validation/result"
+    ]
+  },
+  {
+    "role": "应用节点",
+    "component": "应用配置采集器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/application-agent/results"
+    ]
+  },
+  {
+    "role": "安全事件来源",
+    "component": "制品检查节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/automation/artifacts/results"
+    ]
+  },
+  {
+    "role": "对应通道的来源令牌",
+    "component": "数据接收节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/automation/feeds/heartbeat",
+      "POST /api/v1/automation/feeds/preflight"
+    ]
+  },
+  {
+    "role": "自动化任务令牌",
+    "component": "自动化采集节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/automation/runs",
+      "POST /api/v1/automation/runs/preflight"
+    ]
+  },
+  {
+    "role": "分类交付节点",
+    "component": "分类交付代理",
+    "protocols": [
+      "results-v1",
+      "results-v2"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/classification-delivery-agent/claim",
+      "POST /api/v1/classification-delivery-agent/receipts"
+    ]
+  },
+  {
+    "role": "分类交付节点",
+    "component": "分类模型交付代理",
+    "protocols": [
+      "results-v2"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/classification-delivery-agent/models/desired",
+      "POST /api/v1/classification-delivery-agent/models/receipts"
+    ]
+  },
+  {
+    "role": "发现节点",
+    "component": "发现节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/discovery-agent/results",
+      "POST /api/v1/discovery-agent/results/claim",
+      "POST /api/v1/discovery-agent/results/preflight"
+    ]
+  },
+  {
+    "role": "终端节点",
+    "component": "终端盘点代理",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/endpoint/ai-discovery/results"
+    ]
+  },
+  {
+    "role": "终端节点",
+    "component": "通道策略与回执",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "GET /api/v1/endpoint/policy",
+      "POST /api/v1/endpoint/heartbeat",
+      "POST /api/v1/endpoint/receipts",
+      "POST /api/v1/endpoint/session-events"
+    ]
+  },
+  {
+    "role": "网关审计节点",
+    "component": "网关审计导出",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "GET /api/v1/internal/ai-gateway/audit/export"
+    ]
+  },
+  {
+    "role": "网关节点",
+    "component": "网关",
+    "protocols": [
+      "results-v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/internal/ai-gateway/authorize",
+      "POST /api/v1/internal/ai-gateway/heartbeat",
+      "POST /api/v1/internal/ai-gateway/resolve",
+      "POST /api/v1/internal/ai-gateway/results",
+      "POST /api/v1/internal/ai-gateway/task/check",
+      "POST /api/v1/internal/ai-gateway/task/steps/admit",
+      "POST /api/v1/internal/ai-gateway/task/steps/complete"
+    ]
+  },
+  {
+    "role": "容量读取令牌",
+    "component": "运维监测",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "GET /api/v1/internal/capacity"
+    ]
+  },
+  {
+    "role": "数据库控制节点",
+    "component": "数据库处置代理",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/operations/control/claim",
+      "POST /api/v1/operations/control/receipts"
+    ]
+  },
+  {
+    "role": "安全事件来源",
+    "component": "主机保护节点",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/operations/host-protection/node-snapshots",
+      "POST /api/v1/operations/shirudo/node-snapshots"
+    ]
+  },
+  {
+    "role": "安全事件来源",
+    "component": "安全事件投递",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/operations/security-events"
+    ]
+  },
+  {
+    "role": "运行控制节点",
+    "component": "运行处置代理",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "GET /api/v1/runtime/controls",
+      "POST /api/v1/runtime/controls/receipts"
+    ]
+  },
+  {
+    "role": "转换证据来源",
+    "component": "链路引用 SDK",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/runtime/crypto-transforms/results"
+    ]
+  },
+  {
+    "role": "运行来源",
+    "component": "日志采集器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/runtime/gateway/results"
+    ]
+  },
+  {
+    "role": "运行来源",
+    "component": "OTLP 本地接收器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/runtime/otlp/results"
+    ]
+  },
+  {
+    "role": "工作负载身份断言",
+    "component": "工作负载凭据",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/workspaces/{slug}/ai-gateway/workload-token"
+    ]
+  },
+  {
+    "role": "网关应用凭据",
+    "component": "任务凭据预检",
+    "protocols": [
+      "v1"
+    ],
+    "service": "api",
+    "routes": [
+      "GET /api/v1/workspaces/{slug}/ai-gateway/tasks/{task}/credential-renewal"
+    ]
+  },
+  {
+    "role": "网关应用凭据",
+    "component": "任务凭据续期",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/workspaces/{slug}/ai-gateway/tasks/{task}/credential-renewal",
+      "POST /api/v1/workspaces/{slug}/ai-gateway/tasks/{task}/credential-renewal/complete-step"
+    ]
+  },
+  {
+    "role": "绑定信号通道的 AIDR 来源令牌",
+    "component": "AIDR 端侧采集与安全事件适配器",
+    "protocols": [
+      "v1"
+    ],
+    "service": "ingest",
+    "routes": [
+      "POST /api/v1/aidr/signals"
+    ]
+  }
+]

@@ -12,14 +12,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hjh006/scarlet-plume/backend/internal/controltime"
 	"github.com/hjh006/scarlet-plume/backend/internal/runtimesecurity"
 )
 
 type runtimeControlCommand struct {
-	ID       int64  `json:"id"`
-	Revision int64  `json:"revision"`
-	Phase    string `json:"phase"`
-	Status   string `json:"status"`
+	IssuedAt time.Time `json:"issuedAt,omitzero"`
+	ID       int64     `json:"id"`
+	Revision int64     `json:"revision"`
+	Phase    string    `json:"phase"`
+	Status   string    `json:"status"`
 	Spec     struct {
 		Method string `json:"method"`
 		Route  string `json:"route"`
@@ -93,6 +95,7 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 		return err
 	}
 	r.Header.Set("Authorization", "Bearer "+c.token)
+	sent := time.Now()
 	response, err := c.client.Do(r)
 	if err != nil {
 		return errors.New("control source unavailable")
@@ -108,11 +111,31 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 	if err != nil || len(raw) > 512<<10 {
 		return errors.New("control scope exceeds limit")
 	}
-	if json.Unmarshal(raw, &state) != nil || len(state.Items) > 200 {
+	if json.Unmarshal(raw, &state) != nil || state.Items == nil || len(state.Items) > 200 {
 		return errors.New("invalid control state")
 	}
+	received := time.Now()
+	keys := make(map[string]bool, len(state.Items))
+	seen := map[int64]bool{}
 	next := map[string]runtimeControlCommand{}
+	// Validate the whole snapshot before replacing the previous controls.
+	// An expired command must never generate a successful apply receipt.
+	type observation struct {
+		command  runtimeControlCommand
+		clock    controltime.Clock
+		deadline time.Time
+		key      string
+	}
+	var observations []observation
 	for _, cmd := range state.Items {
+		if seen[cmd.ID] || cmd.ExpiresAt.IsZero() ||
+			cmd.Phase == "apply" && cmd.Status != "approved" && cmd.Status != "applied" ||
+			cmd.Phase == "rollback" && cmd.Status != "rollback_requested" && cmd.Status != "approved" && cmd.Status != "applied" {
+			return errors.New("inconsistent control state")
+		}
+		seen[cmd.ID] = true
+		clock := controltime.New(cmd.IssuedAt, sent, received)
+		deadline := clock.Deadline(cmd.ExpiresAt)
 		if cmd.ID < 1 || cmd.Revision < 1 || !strings.HasPrefix(cmd.Spec.Route, "/") || (cmd.Phase != "apply" && cmd.Phase != "rollback") {
 			return errors.New("invalid control command")
 		}
@@ -133,18 +156,46 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 		if localPattern == "" {
 			return errors.New("control route is outside configured templates")
 		}
-		if cmd.Phase == "apply" && time.Now().Before(cmd.ExpiresAt) {
-			next[cmd.Spec.Method+" "+runtimesecurity.RouteKey(localPattern)] = cmd
+		if cmd.Phase == "apply" {
+			if !time.Now().Before(deadline) {
+				continue
+			}
+			routeKey := cmd.Spec.Method + " " + runtimesecurity.RouteKey(localPattern)
+			if _, duplicate := next[routeKey]; duplicate {
+				return errors.New("duplicate active route")
+			}
+			cmd.ExpiresAt = deadline
+			next[routeKey] = cmd
+		} else if cmd.Status != "rollback_requested" && clock.Observed(received).Before(cmd.ExpiresAt) {
+			return errors.New("unconfirmed route release")
 		}
-	}
-	c.mu.Lock()
-	c.blocks = next
-	c.mu.Unlock()
-	for _, cmd := range state.Items {
-		if cmd.Status != "approved" && cmd.Status != "rollback_requested" && cmd.Phase != "rollback" {
+		if cmd.Status == "applied" && cmd.Phase == "apply" {
 			continue
 		}
 		key := strconv.FormatInt(cmd.ID, 10) + "/" + strconv.FormatInt(cmd.Revision, 10) + "/" + cmd.Phase
+		keys[key] = true
+		observations = append(observations, observation{cmd, clock, deadline, key})
+	}
+	c.mu.Lock()
+	c.blocks = next
+	applied := time.Now()
+	c.mu.Unlock()
+	for key := range c.confirmed {
+		if !keys[key] {
+			delete(c.confirmed, key)
+		}
+	}
+	for key := range c.receipts {
+		if !keys[key] {
+			delete(c.receipts, key)
+		}
+	}
+	var unconfirmed bool
+	for _, entry := range observations {
+		cmd, key := entry.command, entry.key
+		if cmd.Phase == "apply" && !applied.Before(entry.deadline) {
+			continue
+		}
 		if c.confirmed[key] {
 			continue
 		}
@@ -154,7 +205,7 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 			if cmd.Phase == "rollback" {
 				code = "route_released"
 			}
-			payload, _ = json.Marshal(map[string]any{"actionId": cmd.ID, "revision": cmd.Revision, "result": map[string]any{"phase": cmd.Phase, "success": true, "code": code, "observedAt": time.Now().UTC()}})
+			payload, _ = json.Marshal(map[string]any{"actionId": cmd.ID, "revision": cmd.Revision, "result": map[string]any{"phase": cmd.Phase, "success": true, "code": code, "observedAt": entry.clock.Observed(applied)}})
 			c.receipts[key] = payload
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/receipts", bytes.NewReader(payload))
@@ -167,12 +218,17 @@ func (c *runtimeControls) refresh(ctx context.Context) error {
 		if err != nil {
 			return errors.New("control receipt unavailable")
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(receipt.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(receipt.Body, 1025))
 		_ = receipt.Body.Close()
-		if receipt.StatusCode == 200 {
+		if readErr == nil && controltime.Accepted(receipt.StatusCode, body) {
 			c.confirmed[key] = true
 			delete(c.receipts, key)
+		} else {
+			unconfirmed = true
 		}
+	}
+	if unconfirmed {
+		return errors.New("control receipt not confirmed")
 	}
 	return nil
 }

@@ -140,7 +140,7 @@ onBeforeUnmount(() => active.abort())
     </dl>
     <div v-if="!scanId" class="api-scan-layout">    <section  class="panel api-panel" aria-labelledby="api-history-title" :aria-busy="loading">
       <div class="api-panel-heading">
-        <div><h2 id="api-history-title">历史契约记录</h2><p>最近 25 次已登记扫描。客户节点新上报的计数可在统一结果中查看。</p></div>
+        <div><h2 id="api-history-title">历史契约记录</h2><p>此处保留最近 25 次历史扫描。新扫描统计见统一结果，逐项版本变化与流量证据见运行时契约。</p></div>
         <button type="button" class="button button-secondary" :disabled="loading" @click="load">刷新扫描</button>
       </div>
       <p v-if="loadError" class="message message-error report-feedback" role="alert">{{ loadError }}{{ scans.length ? ' 已保留上次读取的扫描记录。' : '' }}</p>
@@ -162,7 +162,7 @@ onBeforeUnmount(() => active.abort())
           </tbody>
         </table>
       </div>
-      <div v-else-if="!loading && !loadError" class="empty-state"><strong>暂无 API 扫描</strong><p>在客户侧完成扫描后，请前往统一结果核对上报计数。</p></div>
+      <div v-else-if="!loading && !loadError" class="empty-state"><strong>暂无 API 扫描</strong><p>可在客户节点生成 openapi_contract 结果，在运行时契约登记并核对新版本。</p></div>
     </section>
 
 <aside class="context-rail api-scan-rail">

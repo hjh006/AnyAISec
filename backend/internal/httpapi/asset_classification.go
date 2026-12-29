@@ -70,6 +70,9 @@ func (s *server) getAssetClassification(w http.ResponseWriter, r *http.Request, 
 		classificationFailure(w, err)
 		return
 	}
+	if c := detail.Collection; c != nil && c.Kind == "managed" && s.managed == nil && c.State != "revoked" {
+		c.State = "migration_required"
+	}
 	respond(w, http.StatusOK, detail)
 }
 
@@ -105,6 +108,9 @@ func (s *server) updateAssetClassification(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		classificationFailure(w, err)
 		return
+	}
+	if c := detail.Collection; c != nil && c.Kind == "managed" && s.managed == nil && c.State != "revoked" {
+		c.State = "migration_required"
 	}
 	respond(w, http.StatusOK, detail)
 }

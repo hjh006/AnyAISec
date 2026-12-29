@@ -41,16 +41,17 @@ func gatewayTaskLeasePin(in gatewaygovernance.TaskContext, chain []GatewayTask, 
 type leaseCredential struct {
 	GatewayCredential
 	StoredEnabled    bool
+	MTLSBound        bool
 	ExpiryDisabledAt *time.Time
 	Binding          *GatewayWorkloadBinding
 }
 
 func readTaskLeaseCredential(ctx context.Context, tx pgx.Tx, ws, id int64, lock bool) (c leaseCredential, err error) {
-	q := `SELECT id,application_id,name,prefix,enabled,created_at,expires_at,workload_binding_id,workload_binding_revision,revoked_at,COALESCE(revocation_reason,''),expiry_disabled_at,(enabled AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())) FROM plume.ai_gateway_credentials WHERE workspace_id=$1 AND id=$2`
+	q := `SELECT id,application_id,name,prefix,enabled,created_at,expires_at,workload_binding_id,workload_binding_revision,revoked_at,COALESCE(revocation_reason,''),expiry_disabled_at,(mtls_thumbprint IS NOT NULL),(enabled AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())) FROM plume.ai_gateway_credentials WHERE workspace_id=$1 AND id=$2`
 	if lock {
 		q += ` FOR SHARE`
 	}
-	err = tx.QueryRow(ctx, q, ws, id).Scan(&c.ID, &c.ApplicationID, &c.Name, &c.Prefix, &c.StoredEnabled, &c.CreatedAt, &c.ExpiresAt, &c.WorkloadBindingID, &c.WorkloadBindingRevision, &c.RevokedAt, &c.RevocationReason, &c.ExpiryDisabledAt, &c.Enabled)
+	err = tx.QueryRow(ctx, q, ws, id).Scan(&c.ID, &c.ApplicationID, &c.Name, &c.Prefix, &c.StoredEnabled, &c.CreatedAt, &c.ExpiresAt, &c.WorkloadBindingID, &c.WorkloadBindingRevision, &c.RevokedAt, &c.RevocationReason, &c.ExpiryDisabledAt, &c.MTLSBound, &c.Enabled)
 	if err != nil {
 		return c, storeError(err)
 	}
@@ -211,6 +212,9 @@ func machineLeaseCredential(ctx context.Context, tx pgx.Tx, slug, hash string) (
 		return 0, c, err
 	}
 	_, err = c.identity()
+	if err == nil {
+		err = spearLeaseAllowed(ctx, tx, ws, id)
+	}
 	return ws, c, err
 }
 func (s *Store) GatewayTaskLeasePreflight(ctx context.Context, slug, hash, id string) (out TaskLeaseView, err error) {
@@ -233,7 +237,7 @@ func (s *Store) GatewayTaskLeasePreflight(ctx context.Context, slug, hash, id st
 			return e
 		}
 		b, e := fresh.identity()
-		if e != nil || a != b || fresh.ApplicationID != leaf.ApplicationID {
+		if e != nil || a != b || old.MTLSBound && !fresh.MTLSBound || fresh.ApplicationID != leaf.ApplicationID {
 			return ErrForbidden
 		}
 		out, e = taskLeaseViewTx(ctx, tx, ws, 0, id)

@@ -144,7 +144,7 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 		return s.ReceiveGatewayResultWithProof(ctx, f.ws.Slug, v, h)
 	}
 	for i := range 2 {
-		_, e = submit(i+1, time.Now())
+		_, e = submit(i+1, f.dbNow(t))
 		defenseOK(t, e)
 	}
 	pre, e := s.PreviewDefense(ctx, ws, a, d)
@@ -164,7 +164,7 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 		t.Fatal(policy)
 	}
 	for i := range 2 {
-		_, e = submit(i+10, time.Now())
+		_, e = submit(i+10, f.dbNow(t))
 		defenseOK(t, e)
 	}
 	view, e = s.DefenseOverview(ctx, ws, a)
@@ -192,16 +192,16 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 	in.RepairRevision = x.RepairRevision
 	grant, e := s.AuthorizeGateway(ctx, in)
 	defenseOK(t, e)
-	_, e = submit(29, time.Now().Add(-time.Hour))
+	_, e = submit(29, f.dbNow(t).Add(-time.Hour))
 	defenseOK(t, e)
-	v, h := defenseDenial(in, id, identity.ConfigRevision, 30, time.Now())
+	v, h := defenseDenial(in, id, identity.ConfigRevision, 30, f.dbNow(t))
 	v.Result.Code = "document_acl_denied"
 	if _, e = s.ReceiveGatewayResultWithProof(ctx, f.ws.Slug, v, h); !errors.Is(e, ErrForbidden) {
 		t.Fatal("forged", e)
 	}
 	_, e = s.ReceiveGatewayResult(ctx, f.ws.Slug, v)
 	defenseOK(t, e)
-	v, h = defenseDenial(in, id, identity.ConfigRevision, 31, time.Now())
+	v, h = defenseDenial(in, id, identity.ConfigRevision, 31, f.dbNow(t))
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
@@ -215,7 +215,7 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 	wg.Wait()
 	_, e = resolve()
 	defenseOK(t, e)
-	_, e = submit(32, time.Now())
+	_, e = submit(32, f.dbNow(t))
 	defenseOK(t, e)
 	if _, e = s.AuthorizeGateway(ctx, in); !errors.Is(e, ErrForbidden) {
 		t.Fatal("admission ignored", e)
@@ -228,7 +228,7 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 	if _, e = resolve(); !errors.Is(e, ErrForbidden) {
 		t.Fatal("hold ignored", e)
 	}
-	ok := aisecurity.ResultEnvelope{Version: 1, ReservationID: grant.ReservationID, Binding: grant.RequestDigest, Result: aisecurity.Result{Stage: "completed", Kind: "model", Decision: "allow", Code: "allowed", EventID: strings.Repeat("9", 32), ObservedAt: time.Now().UTC(), TextRepair: "both", Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}}
+	ok := aisecurity.ResultEnvelope{Version: 1, ReservationID: grant.ReservationID, Binding: grant.RequestDigest, Result: aisecurity.Result{Stage: "completed", Kind: "model", Decision: "allow", Code: "allowed", EventID: strings.Repeat("9", 32), ObservedAt: f.dbNow(t), TextRepair: "both", Execution: aisecurity.Execution{Attempted: true, Outcome: "succeeded", HTTPStatus: 200}}}
 	for range 2 {
 		_, e = s.ReceiveGatewayResult(ctx, f.ws.Slug, ok)
 		defenseOK(t, e)
@@ -251,7 +251,7 @@ func TestDefensePolicySimulationIsolationRollback(t *testing.T) {
 	_, e = resolve()
 	defenseOK(t, e)
 	for i := range 3 {
-		_, e = submit(i+40, time.Now())
+		_, e = submit(i+40, f.dbNow(t))
 		defenseOK(t, e)
 	}
 	_, e = resolve()

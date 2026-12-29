@@ -179,6 +179,14 @@ export async function downloadFile(path: string, filename: string, signal: Abort
       throw new ApiError(response.status, typeof body?.error === 'string' ? body.error.slice(0, 300) : '', retryAfterSeconds(response.headers.get('Retry-After')))
     }
     const blob = await response.blob()
+    const digest = response.headers.get('X-File-SHA256')
+    if (digest) {
+      if (!crypto.subtle) throw new InputError('请在安全连接下校验下载文件。')
+      const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+      if (Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('') !== digest) {
+        throw new InputError('下载内容与导出记录不一致，已停止保存。')
+      }
+    }
     if (signal.aborted) return
     const fileUrl = URL.createObjectURL(blob)
     const link = document.createElement('a')

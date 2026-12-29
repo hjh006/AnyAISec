@@ -217,15 +217,16 @@ func (c *GatewayController) confirmAttempt(ctx context.Context, operation, ref s
 }
 
 type gatewayResolved struct {
-	RepairRevision int64               `json:"repairRevision,omitempty"`
-	RequireTask    bool                `json:"requireTask,omitempty"`
-	CredentialID   int64               `json:"credentialId"`
-	ConfigRevision int64               `json:"configRevision"`
-	ToolIDs        []string            `json:"toolIds"`
-	ModelIDs       []string            `json:"modelIds,omitempty"`
-	CatalogDigest  string              `json:"catalogDigest"`
-	Fallbacks      map[string][]string `json:"fallbacks"`
-	OpenModelIDs   []string            `json:"openModelIds"`
+	SpearRequestKey string              `json:"spearRequestKey,omitempty"`
+	RepairRevision  int64               `json:"repairRevision,omitempty"`
+	RequireTask     bool                `json:"requireTask,omitempty"`
+	CredentialID    int64               `json:"credentialId"`
+	ConfigRevision  int64               `json:"configRevision"`
+	ToolIDs         []string            `json:"toolIds"`
+	ModelIDs        []string            `json:"modelIds,omitempty"`
+	CatalogDigest   string              `json:"catalogDigest"`
+	Fallbacks       map[string][]string `json:"fallbacks"`
+	OpenModelIDs    []string            `json:"openModelIds"`
 	Identity
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReferWork from './ReferWork.vue'
 import { computed, ref } from 'vue'
 import { formatDate, type Workspace } from './api'
 import { runtimeRuleLabels, runtimeRiskSeverityLabels, type RuntimeFinding, type RuntimeRisk } from './runtime-findings'
@@ -134,7 +135,9 @@ const filtered = computed(() => props.findings.filter(finding =>
       {{ findings.length ? '暂无符合筛选条件的发现。' : '尚未登记运行时发现。接入授权来源并观测到满足已启用规则的信号后，结果会在此显示。' }}
     </p>
     <button v-if="filtered.length > limit" type="button" class="button button-secondary runtime-findings-more" @click="limit += 25">显示更多发现</button>
-</div><aside v-if="selectedFinding" class="context-rail runtime-risk-rail"><section class="runtime-risk-selected-proof"><h3>{{ runtimeRuleLabels[selectedFinding.rule] || selectedFinding.rule }}</h3><p class="mono">{{ selectedFinding.method }} {{ selectedFinding.route }}</p><p>{{ selectedFinding.source }} · 来源 #{{ selectedFinding.sourceId }}</p><span class="badge status" :class="'status-' + selectedFinding.checkStatus">{{ checkStatusLabels[selectedFinding.checkStatus] || selectedFinding.checkStatus || '待核验' }}</span><p class="runtime-risk-caution">来源信号与模式命中，不等于已发生泄露或已验证漏洞。</p><RuntimeDetectionFacts v-if="selectedFinding.detection" :detection="selectedFinding.detection" /><a class="button button-secondary" :href="home + '/checks/' + selectedFinding.checkId">查看检查 #{{ selectedFinding.checkId }}</a></section><section class="runtime-risk-selected-proof"><h3>风险研判与分派</h3><RuntimeRiskEditor :key="selectedFinding.id" :workspace="workspace" :finding="selectedFinding" :risk="riskFor(selectedFinding)" :overdue="isOverdue(selectedFinding)" @updated="localRisk[selectedFinding.id]=$event" @session-expired="emit('sessionExpired')" /></section></aside></div>
+</div><aside v-if="selectedFinding" class="context-rail runtime-risk-rail"><section class="runtime-risk-selected-proof">
+<ReferWork :key="selectedFinding.id" :workspace="workspace" kind="finding" :id="selectedFinding.id" @session-expired="emit('sessionExpired')" />
+<h3>{{ runtimeRuleLabels[selectedFinding.rule] || selectedFinding.rule }}</h3><p class="mono">{{ selectedFinding.method }} {{ selectedFinding.route }}</p><p>{{ selectedFinding.source }} · 来源 #{{ selectedFinding.sourceId }}</p><span class="badge status" :class="'status-' + selectedFinding.checkStatus">{{ checkStatusLabels[selectedFinding.checkStatus] || selectedFinding.checkStatus || '待核验' }}</span><p class="runtime-risk-caution">来源信号与模式命中，不等于已发生泄露或已验证漏洞。</p><RuntimeDetectionFacts v-if="selectedFinding.detection" :detection="selectedFinding.detection" /><a class="button button-secondary" :href="home + '/checks/' + selectedFinding.checkId">查看检查 #{{ selectedFinding.checkId }}</a></section><section class="runtime-risk-selected-proof"><h3>风险研判与分派</h3><RuntimeRiskEditor :key="selectedFinding.id" :workspace="workspace" :finding="selectedFinding" :risk="riskFor(selectedFinding)" :overdue="isOverdue(selectedFinding)" @updated="localRisk[selectedFinding.id]=$event" @session-expired="emit('sessionExpired')" /></section></aside></div>
   </section>
 </template>
 

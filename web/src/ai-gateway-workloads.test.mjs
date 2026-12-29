@@ -64,3 +64,31 @@ test('workload recovery preserves the draft and adopts only the original binding
  assert.equal(draft.revision,2)
  for(const override of [{id:6},{revision:0}])assert.throws(()=>workloadResumeDraft(draft,{...current,...override}))
 })
+
+test('用途及持有证明要求以显式值提交，兼容旧绑定且拒绝未知策略', () => {
+  const base = validDraft()
+  assert.equal(base.spearScope, '')
+  assert.equal(base.requireMtls, false)
+  for (const spearScope of ['', 'dedicated', 'shared', 'critical', 'exercise']) {
+    for (const requireMtls of [true, false]) {
+      const saved = { ...workloadPayload({ ...base, spearScope, requireMtls }), id: 5, revision: 2, enabled: true }
+      const read = workloadDraft(saved)
+      assert.equal(read.spearScope, spearScope)
+      assert.equal(read.requireMtls, requireMtls)
+      const disabled = workloadPayload({ ...read, requireMtls: false, spearScope: '' })
+      assert.equal(disabled.requireMtls, false)
+      assert.equal(disabled.spearScope, '')
+    }
+  }
+  for (const extra of [{ spearScope: 'all' }, { spearScope: 'constructor' }, { spearScope: null }, { requireMtls: 'false' }, { requireMtls: 1 }]) {
+    assert.throws(() => workloadPayload({ ...base, ...extra }), /用途和持有证明/)
+  }
+})
+
+test('写入结果不确定时，旧草稿不能覆盖服务器上更新的用途和持有证明', () => {
+  const draft = { ...validDraft(), id: 4, revision: 2, spearScope: 'dedicated', requireMtls: false }
+  const current = { ...draft, revision: 3, spearScope: 'critical', requireMtls: true }
+  const resumed = workloadResumeDraft(draft, current)
+  assert.equal(resumed.spearScope, 'critical')
+  assert.equal(resumed.requireMtls, true)
+})

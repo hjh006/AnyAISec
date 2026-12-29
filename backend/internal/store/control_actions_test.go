@@ -87,8 +87,14 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 		t.Fatalf("bad command %+v", command)
 	}
 	had, has := true, false
-	receipt := ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: time.Now().UTC()}}
+	receipt := ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: command.IssuedAt}}
 	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", otherToken, receipt), ErrForbidden)
+	if command.IssuedAt.IsZero() || command.IssuedAt.Before(action.UpdatedAt) {
+		t.Fatal("unanchored SQL command")
+	}
+	stale := receipt
+	stale.Result.ObservedAt = action.UpdatedAt.Add(-time.Microsecond)
+	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", token, stale), ErrConflict)
 	wrongLease := receipt
 	wrongLease.Lease = "incorrect-lease"
 	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", token, wrongLease), ErrConflict)
@@ -169,7 +175,7 @@ func TestControlActionsIndependentApprovalScopedReceiptsAndPostgresTTL(t *testin
 		t.Fatal("explicit rollback lacks original source result")
 	}
 	had, has = false, true
-	receipt = ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "rollback", Success: true, Code: "select_restored", HadSelect: &had, HasSelect: &has, ObservedAt: time.Now().UTC()}}
+	receipt = ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "rollback", Success: true, Code: "select_restored", HadSelect: &had, HasSelect: &has, ObservedAt: command.IssuedAt}}
 	f.must(t, repo.RecordControlReceipt(ctx, "postgres_control", token, receipt))
 	action, err = repo.ControlAction(ctx, ws.ID, f.viewer.ID, action.ID)
 	f.must(t, err)
@@ -204,7 +210,7 @@ func TestControlScopeChangedAndGatewayTTL(t *testing.T) {
 	_, err = repo.ClaimPostgresControl(ctx, token, "after-scope-change")
 	f.want(t, err, ErrConflict)
 	had, has := true, false
-	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: time.Now().UTC()}}), ErrConflict)
+	f.want(t, repo.RecordControlReceipt(ctx, "postgres_control", token, ControlReceipt{ActionID: command.ID, Revision: command.Revision, Lease: command.Lease, Result: ControlResult{Phase: "apply", Success: true, Code: "select_revoked", HadSelect: &had, HasSelect: &has, ObservedAt: command.IssuedAt}}), ErrConflict)
 	gatewayToken := operationsTestDigest(f.slug + "-gateway")
 	gateway, err := repo.CreateRuntimeSource(ctx, ws.ID, f.owner.ID, "Gateway", "Gateway app", "gateway", gatewayToken)
 	f.must(t, err)
@@ -216,10 +222,10 @@ func TestControlScopeChangedAndGatewayTTL(t *testing.T) {
 	f.must(t, err)
 	commands, err := repo.RuntimeControlCommands(ctx, gatewayToken)
 	f.must(t, err)
-	if len(commands) != 1 || commands[0].Phase != "apply" {
+	if len(commands) != 1 || commands[0].Phase != "apply" || commands[0].IssuedAt.Before(block.UpdatedAt) {
 		t.Fatal("gateway canonical target not dispatched")
 	}
-	f.must(t, repo.RecordControlReceipt(ctx, "gateway", gatewayToken, ControlReceipt{ActionID: block.ID, Revision: block.Revision, Result: ControlResult{Phase: "apply", Success: true, Code: "route_blocked", ObservedAt: time.Now().UTC()}}))
+	f.must(t, repo.RecordControlReceipt(ctx, "gateway", gatewayToken, ControlReceipt{ActionID: block.ID, Revision: block.Revision, Result: ControlResult{Phase: "apply", Success: true, Code: "route_blocked", ObservedAt: commands[0].IssuedAt}}))
 	_, err = f.pool.Exec(ctx, `UPDATE plume.control_actions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, block.ID)
 	f.must(t, err)
 	commands, err = repo.RuntimeControlCommands(ctx, gatewayToken)

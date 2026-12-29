@@ -57,6 +57,9 @@ func lockTaskLeaseChange(ctx context.Context, tx pgx.Tx, ws int64, id string, ex
 		if e != nil {
 			return nil, nil, e
 		}
+		if e = spearLeaseAllowed(ctx, tx, ws, cred); e != nil {
+			return nil, nil, e
+		}
 		creds[cred] = c
 	}
 	if _, err = gatewayConfig(ctx, tx, ws, " FOR SHARE"); err != nil {
@@ -125,6 +128,9 @@ func validateTaskLeaseChange(ctx context.Context, tx pgx.Tx, ws int64, chain []G
 			if fresh.ExpiresAt == nil {
 				return nil, expiry, ErrForbidden
 			}
+		}
+		if old.MTLSBound && !fresh.MTLSBound {
+			return nil, expiry, leaseError("credential_downgrade", "证书绑定的任务只能续期或换绑到同样经过持有证明验证的凭据。", ErrForbidden)
 		}
 		if old.RevokedAt != nil {
 			return nil, expiry, leaseError("source_credential_revoked", "来源凭据已有明确撤销事实，不可恢复。", ErrForbidden)
@@ -301,7 +307,7 @@ func (s *Store) RenewGatewayTaskCredential(ctx context.Context, slug, hash, id s
 			}
 			a, identityErr := current.identity()
 			b, freshIdentityErr := fresh.identity()
-			if identityErr != nil || freshIdentityErr != nil || a != b || current.ApplicationID != fresh.ApplicationID {
+			if identityErr != nil || freshIdentityErr != nil || a != b || current.MTLSBound && !fresh.MTLSBound || current.ApplicationID != fresh.ApplicationID {
 				return ErrForbidden
 			}
 			out.Change = publicLeaseChange(key, prior)

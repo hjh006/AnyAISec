@@ -38,23 +38,9 @@ type Options struct {
 }
 
 func CollectWithOptions(home string, opts Options) Report {
-	report := Report{
-		OS: "other", Tools: []string{}, Skills: []Skill{}, SkillScans: []SkillScan{},
-	}
-	switch runtime.GOOS {
-	case "windows", "darwin", "linux":
-		report.OS = runtime.GOOS
-	}
-	seen := make(map[string]bool)
-	report.ProcessScan = nativeProcessNames(func(name string) {
-		if id := toolForExecutable(report.OS, name); id != "" {
-			seen[id] = true
-		}
-	})
-	for id := range seen {
-		report.Tools = append(report.Tools, id)
-	}
-	slices.Sort(report.Tools)
+	report := ProcessSnapshot()
+	report.Skills = []Skill{}
+	report.SkillScans = []SkillScan{}
 
 	if home == "" {
 		home, _ = os.UserHomeDir()
@@ -284,4 +270,40 @@ func markerDigest(root *os.Root, expected os.FileInfo) string {
 		return ""
 	}
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// ProcessSnapshot inspects only executable names, without reopening the
+// home, enumerating skills or reading any model settings on every tick.
+func ProcessSnapshot() Report {
+	report := Report{
+		OS: "other", Tools: []string{},
+	}
+	switch runtime.GOOS {
+	case "windows", "darwin", "linux":
+		report.OS = runtime.GOOS
+	}
+	seen := make(map[string]bool)
+	report.ProcessScan = nativeProcessNames(func(name string) {
+		if id := toolForExecutable(report.OS, name); id != "" {
+			seen[id] = true
+		}
+	})
+	for id := range seen {
+		report.Tools = append(report.Tools, id)
+	}
+	slices.Sort(report.Tools)
+
+	return report
+}
+
+// ProcessSource excludes editor add-ons and installed-only catalog entries.
+func ProcessSource(id string) string {
+	d := toolCatalog[id]
+	if d.windows == "" && d.darwin == "" && d.linux == "" {
+		return ""
+	}
+	if d.category == "coding" {
+		return "coding"
+	}
+	return "desktop"
 }

@@ -13,6 +13,7 @@ import (
 )
 
 var ErrAPIValidationProjection = errors.New("validation result saved; security event projection pending")
+var ErrAPIValidationTimeline = fmt.Errorf("%w: later evidence required", ErrAPIValidationProjection)
 
 const apiValidationRunSelect = `SELECT id,plan_id,plan_revision,run_ref,plan_snapshot,state,result,event_ids,check_ids,error_code,projection_state,mode,created_at,completed_at FROM plume.api_validation_runs`
 
@@ -69,14 +70,14 @@ func (s *Store) ClaimAPIValidation(ctx context.Context, digest string, sourceID 
 			return err
 		}
 		ref := hex.EncodeToString(raw)
-		until := time.Now().UTC().Add(2 * time.Minute)
+		var until time.Time
 		if _, err := tx.Exec(ctx, `UPDATE plume.api_validation_runs SET state='failed',error_code='lease_expired',completed_at=clock_timestamp()WHERE plan_id=$1 AND state='leased'`, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO plume.api_validation_runs(workspace_id,plan_id,source_id,plan_revision,run_ref,plan_snapshot,mode,state)VALUES($1,$2,$3,$4,$5,$6,$7,'leased')`, ws, id, source.ID, p.Revision, ref, p, mode); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE plume.api_validation_plans SET lease_ref=$2,lease_expires_at=$3,lease_revision=revision,run_requested=false,next_run_at=clock_timestamp()+make_interval(mins=>interval_minutes)WHERE id=$1`, id, ref, until)
+		err = tx.QueryRow(ctx, `UPDATE plume.api_validation_plans SET lease_ref=$2,lease_expires_at=clock_timestamp()+interval '2 minutes',lease_revision=revision,run_requested=false,next_run_at=clock_timestamp()+make_interval(mins=>interval_minutes) WHERE id=$1 RETURNING lease_expires_at`, id, ref).Scan(&until)
 		if err != nil {
 			return err
 		}
@@ -195,14 +196,14 @@ func (s *Store) SubmitAPIValidationResult(ctx context.Context, digest string, in
 			replayed = true
 			return nil
 		}
-		if run.State != "leased" || in.ObservedAt.Before(run.CreatedAt.Add(-5*time.Second)) || in.ObservedAt.Before(time.Now().Add(-5*time.Minute)) || in.ObservedAt.After(time.Now().Add(30*time.Second)) {
+		if run.State != "leased" || in.ObservedAt.Before(run.CreatedAt.Add(-5*time.Second)) {
 			return ErrConflict
 		}
 		p, err := scanAPIValidationPlan(tx.QueryRow(ctx, apiValidationPlanSelect+` WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, run.PlanID))
 		if err != nil {
 			return err
 		}
-		if p.Revision != in.Revision || p.State != "approved" || p.LeaseExpiresAt == nil || !p.LeaseExpiresAt.After(time.Now()) {
+		if p.Revision != in.Revision || p.State != "approved" || p.LeaseExpiresAt == nil {
 			return ErrConflict
 		}
 		if err := validationApproverCurrent(ctx, tx, ws, p); err != nil {
@@ -212,7 +213,11 @@ func (s *Store) SubmitAPIValidationResult(ctx context.Context, digest string, in
 		if err := tx.QueryRow(ctx, `SELECT lease_ref FROM plume.api_validation_plans WHERE id=$1`, p.ID).Scan(&lease); err != nil {
 			return err
 		}
-		if lease != in.RunRef || in.Mode != run.Mode {
+		var now time.Time
+		if e := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); e != nil {
+			return e
+		}
+		if lease != in.RunRef || in.Mode != run.Mode || !p.LeaseExpiresAt.After(now) || in.ObservedAt.Before(now.Add(-5*time.Minute)) || in.ObservedAt.After(now.Add(30*time.Second)) {
 			return ErrConflict
 		}
 
@@ -261,10 +266,17 @@ func (s *Store) projectAPIValidationRun(ctx context.Context, digest string, run 
 		id := "validation." + run.RunRef + "." + r.Rule
 		event, _, err := s.ReceiveSecurityEvent(ctx, digest, SecurityEventInput{Outcome: outcome, EventID: id, ObservedAt: run.Result.ObservedAt, Category: "api", Rule: validationEventRule(run.Plan, r.Rule), Severity: "high", Service: run.Plan.Service, Method: run.Plan.Method, Route: run.Plan.Route, Count: count, WindowSeconds: 1})
 		if err != nil {
-			_, _ = s.pool.Exec(ctx, `UPDATE plume.api_validation_runs SET projection_state='error',error_code='projection_failed',event_ids=$2,check_ids=$3 WHERE id=$1`, run.ID, ids, checks)
-			run.ProjectionState = "error"
-			run.ErrorCode = "projection_failed"
-			return ErrAPIValidationProjection
+			cause, code := ErrAPIValidationProjection, "projection_failed"
+			if outcome == "cleared" && errors.Is(err, ErrEvidenceRequired) {
+				cause, code = ErrAPIValidationTimeline, "later_evidence_required"
+			}
+			// A late failure must never downgrade an already successful replay.
+			_, saveErr := s.pool.Exec(ctx, `UPDATE plume.api_validation_runs SET projection_state='error',error_code=$4,event_ids=$2,check_ids=$3 WHERE id=$1 AND projection_state<>'complete'`, run.ID, ids, checks, code)
+			if saveErr != nil {
+				return ErrAPIValidationProjection
+			}
+			run.ProjectionState, run.ErrorCode = "error", code
+			return cause
 		}
 		ids = append(ids, id)
 		if !slices.Contains(checks, event.CheckID) {

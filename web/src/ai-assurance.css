@@ -1,0 +1,66 @@
+.ai-assurance { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.ai-assurance .page-header, .ai-assurance .message { margin: 0; }
+.ai-assurance .page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.ai-assurance .panel .message { margin: var(--card-block) var(--card-inline); }
+.ai-assurance .page-header > div:first-child { flex: 1 1 24rem; }
+.ai-assurance .assurance-selector {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+.ai-assurance button[aria-pressed] {
+  min-height: 36px;
+  padding: 6px 12px;
+  color: var(--secondary);
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  font-size: var(--type-meta);
+  cursor: pointer;
+  border-radius: calc(var(--control-radius) - 2px);
+  border: 1px solid transparent;
+}
+.ai-assurance button[aria-pressed]:not(:disabled):hover { background-color: var(--nav-hover); color: var(--ink); }
+.ai-assurance button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--state-info-line); }
+.ai-assurance button[aria-pressed]:disabled { cursor: progress; }
+.ai-assurance :is(button, a, select, summary, [tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.assurance-body {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: var(--card-block) var(--card-inline);
+}
+.assurance-body :is(h3, p) { margin: 0; }
+.assurance-stats {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0, 1fr));
+  gap: var(--card-block) 0;
+  margin: 0;
+  padding: var(--card-block) 0;
+  font-variant-numeric: tabular-nums;
+}
+.assurance-stats div { padding-inline: var(--card-inline); }
+.assurance-stats div + div { border-inline-start: 1px solid var(--line); }
+.assurance-stats dt, .assurance-stats small { color: var(--secondary); font-size: var(--type-meta); font-weight: 500; }
+.assurance-stats dd { margin: 4px 0 0; font-weight: 700; font-size: 24px; line-height: 1.25; }
+.assurance-details { border-top: 1px solid var(--line); }
+.assurance-details summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--card-block) var(--card-inline);
+  cursor: pointer;
+  gap: 8px 14px;
+  list-style: none;
+}
+.assurance-details summary:hover { background: var(--surface-subtle); }
+.assurance-details summary::-webkit-details-marker { display: none; }
+@media (max-width: 48rem) {
+  .assurance-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assurance-stats div:nth-child(odd) { border-inline-start: 0; }
+  .ai-assurance .assurance-selector { width: 100%; }
+  .ai-assurance .assurance-selector button { flex: 1 0 auto; min-height: 44px; padding-inline: 8px; }
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ComponentInventory from './ComponentInventory.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, describeError, request, workspacePath, type Workspace } from './api'
 
@@ -93,6 +94,7 @@ onBeforeUnmount(() => controller.abort())
       </div>
     </template>
   </details>
+  <ComponentInventory :key="kind + '/' + (assetId || '')" :workspace="workspace" :kind="kind" :asset-id="assetId" @session-expired="emit('sessionExpired')" />
 </template>
 
 <style scoped>

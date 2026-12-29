@@ -30,6 +30,7 @@ func TestPlatformTimeAnchorsReceiptsEventsAndLocalTTLAcrossHostSkew(t *testing.T
 					return
 				}
 				var at time.Time
+				var ack *store.SecurityEventInput
 				switch r.URL.Path {
 				case "/api/v1/endpoint/heartbeat":
 					var b struct {
@@ -65,6 +66,7 @@ func TestPlatformTimeAnchorsReceiptsEventsAndLocalTTLAcrossHostSkew(t *testing.T
 						return
 					}
 					at = e.ObservedAt
+					ack = &e
 					eventTimes = append(eventTimes, at)
 					events++
 				default:
@@ -74,6 +76,10 @@ func TestPlatformTimeAnchorsReceiptsEventsAndLocalTTLAcrossHostSkew(t *testing.T
 				// Retain strict server approval/expiry gates; do not add skew here.
 				if at.Before(approved) || !at.Before(p.ExpiresAt) {
 					w.WriteHeader(409)
+					return
+				}
+				if ack != nil {
+					writeTestEventReceipt(w, *ack)
 					return
 				}
 				w.WriteHeader(201)
@@ -169,7 +175,7 @@ func TestSlowHostCannotStartActionAfterAuditCrossesPlatformTTL(t *testing.T) {
 		timer := time.NewTimer(300 * time.Millisecond)
 		defer timer.Stop()
 		<-timer.C
-		w.WriteHeader(201)
+		writeTestEventReceipt(w, event)
 	}))
 	defer s.Close()
 	c := &endpointClient{origin: s.URL, key: []byte(strings.Repeat("k", 32)), scope: "ttl-test", device: device, http: s.Client()}

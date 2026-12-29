@@ -12,6 +12,7 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/pkg/aisecurity"
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func gatewayAuditHash(e GatewayAuditEvent) string { return gatewaygovernance.HashEvent(e) }
@@ -145,24 +146,41 @@ func withheldGatewayAuditEvent(event GatewayAuditEvent) GatewayAuditEvent {
 // identityAudit appends a shared governance event inside the caller's transaction.
 // The per-workspace head row serializes writers on every API and runtime node.
 func identityAudit(ctx context.Context, tx pgx.Tx, ws, actor int64, action, target string, payload any) error {
-	raw, e := json.Marshal(payload)
-	if e != nil {
-		return e
+	return identityAuditAfter(ctx, tx, &pgx.Batch{}, ws, actor, action, target, payload)
+}
+
+func oneGatewayRow(tag pgconn.CommandTag) error {
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
 	}
-	if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_audit_heads(workspace_id) VALUES($1) ON CONFLICT DO NOTHING`, ws); e != nil {
-		return e
+	return nil
+}
+
+// Execute the caller's ordered writes and acquire the audit head in one
+// round trip. Keep separate SQL statements so the lock sees the latest
+// committed head, including when another node created it concurrently.
+// Never issue the dependent append until every preceding write succeeded.
+func identityAuditAfter(ctx context.Context, tx pgx.Tx, writes *pgx.Batch, ws, actor int64, action, target string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
 	}
-	event := GatewayAuditEvent{WorkspaceID: ws, ActorID: actor, Action: action, Target: target, Payload: raw, OccurredAt: time.Now().UTC().Truncate(time.Microsecond)}
-	if e = tx.QueryRow(ctx, `SELECT sequence,head_hash FROM plume.ai_gateway_audit_heads WHERE workspace_id=$1 FOR UPDATE`, ws).Scan(&event.Sequence, &event.PreviousHash); e != nil {
-		return e
+	event := GatewayAuditEvent{WorkspaceID: ws, ActorID: actor, Action: action, Target: target, Payload: raw}
+	writes.Queue(`INSERT INTO plume.ai_gateway_audit_heads(workspace_id) VALUES($1) ON CONFLICT DO NOTHING`, ws)
+	writes.Queue(`SELECT sequence,head_hash FROM plume.ai_gateway_audit_heads WHERE workspace_id=$1 FOR UPDATE`, ws).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&event.Sequence, &event.PreviousHash)
+	})
+	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
+		return err
 	}
+	event.OccurredAt = time.Now().UTC().Truncate(time.Microsecond)
 	event.Sequence++
 	event.Hash = gatewayAuditHash(event)
-	if _, e = tx.Exec(ctx, `INSERT INTO plume.ai_gateway_audit(workspace_id,sequence,actor_id,action,target,payload,occurred_at,previous_hash,hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, ws, event.Sequence, actor, action, target, string(raw), event.OccurredAt, event.PreviousHash, event.Hash); e != nil {
-		return e
-	}
-	_, e = tx.Exec(ctx, `UPDATE plume.ai_gateway_audit_heads SET sequence=$2,head_hash=$3 WHERE workspace_id=$1`, ws, event.Sequence, event.Hash)
-	return e
+	var appendEvent pgx.Batch
+	appendEvent.Queue(`INSERT INTO plume.ai_gateway_audit(workspace_id,sequence,actor_id,action,target,payload,occurred_at,previous_hash,hash)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, ws, event.Sequence, actor, action, target, string(raw), event.OccurredAt, event.PreviousHash, event.Hash).Exec(oneGatewayRow)
+	appendEvent.Queue(`UPDATE plume.ai_gateway_audit_heads SET sequence=$2,head_hash=$3 WHERE workspace_id=$1`, ws, event.Sequence, event.Hash).Exec(oneGatewayRow)
+	return tx.SendBatch(ctx, &appendEvent).Close()
 }
 
 func (s *Store) GatewayAudit(ctx context.Context, ws, actor, after int64, limit int) (GatewayAuditPage, error) {
@@ -264,7 +282,7 @@ func (s *Store) gatewayAudit(ctx context.Context, ws, actor, after int64, limit 
 	return
 }
 
-// Route selection is an authenticated projection over the complete chain page.
+// GatewayAuditRoute projects a selected route over an authenticated chain page.
 // Keeping all page events preserves independently verifiable sequence continuity.
 func (s *Store) GatewayAuditRoute(ctx context.Context, ws, actor int64, after int64, limit int, providerID string) (out GatewayAuditPage, err error) {
 	return s.gatewayAudit(ctx, ws, actor, after, limit, false, true, providerID)

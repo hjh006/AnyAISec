@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { containDialogTab } from './dialog-keyboard'
-import { canOpenNavigationEntry, highlightSearchTerms, navigationRank, type NavigationEntry } from './navigation'
+import { canOpenNavigationEntry, highlightSearchTerms, navigationRank, workspaceProductPath, type NavigationEntry } from './navigation'
 
 const props = defineProps<{
   entries: readonly NavigationEntry[]
@@ -26,7 +26,8 @@ const recentPaths = ref<string[]>([])
 function loadRecents() {
   try {
     const raw = JSON.parse(localStorage.getItem(recentKey.value) || '[]')
-    recentPaths.value = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').slice(0, 4) : []
+    const paths = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').slice(0, 4) : []
+    recentPaths.value = [...new Set(paths.map(workspaceProductPath))]
   } catch {
     recentPaths.value = []
   }

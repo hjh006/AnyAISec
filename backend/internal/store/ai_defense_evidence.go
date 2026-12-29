@@ -24,9 +24,12 @@ type defenseHit struct {
 }
 
 type defenseBinding struct {
-	CredentialID    int64
-	GatewayRevision int64
-	PolicyRevision  int64
+	SpearNodeID, SpearNodeRevision int64
+	SpearRequestRef                string
+	SpearDedicated                 bool
+	CredentialID                   int64
+	GatewayRevision                int64
+	PolicyRevision                 int64
 }
 
 func rankDefense(h *defenseHit) {
@@ -69,12 +72,24 @@ func defenseHits(ctx context.Context, tx pgx.Tx, ws int64, origin string, source
  DO UPDATE SET hits=c.hits+excluded.hits,denied=c.denied+excluded.denied,reported_denied=c.reported_denied+excluded.reported_denied,
  priority=least(c.priority,excluded.priority),first_seen=least(c.first_seen,excluded.first_seen),last_seen=greatest(c.last_seen,excluded.last_seen),
  state=CASE WHEN excluded.priority<c.priority THEN 'open' ELSE c.state END,changed_at=clock_timestamp(),revision=c.revision+1
- RETURNING id,operation,signal
+ RETURNING id,operation,signal,priority,last_seen
+ ), reopen AS (
+  UPDATE plume.security_work_items t SET submitted_by=NULL,resolution='',evidence_digest='',
+   state=CASE WHEN t.owner_id IS NULL THEN 'open' ELSE 'assigned' END,priority=least(t.priority,g.priority),
+   last_seen=greatest(t.last_seen,g.last_seen),revision=t.revision+1,changed_at=clock_timestamp()
+  FROM grouped g WHERE t.workspace_id=$1 AND t.kind='defense' AND t.case_id=g.id AND t.state='submitted'
+  RETURNING t.id,t.revision
+ ), invalidate AS (
+  INSERT INTO plume.security_work_events(workspace_id,work_id,revision,action)
+  SELECT $1,id,revision,'regressed' FROM reopen
+ ), refresh AS (
+  UPDATE plume.security_work_items t SET last_seen=greatest(t.last_seen,g.last_seen),priority=least(t.priority,g.priority)
+  FROM grouped g WHERE t.workspace_id=$1 AND t.kind='defense' AND t.case_id=g.id AND t.state IN ('open','assigned')
  ), evidence AS (
- INSERT INTO plume.ai_defense_evidence(workspace_id,case_id,origin,ref_id,credential_id,signal,outcome,categories,observed_at,gateway_revision,policy_revision)
- SELECT $1,g.id,$2,h.ref,$4,h.signal,h.outcome,coalesce(h.categories,'{}'),h.seen,$5,$6
+ INSERT INTO plume.ai_defense_evidence(workspace_id,case_id,origin,ref_id,credential_id,signal,outcome,categories,observed_at,gateway_revision,policy_revision,spear_node_id,spear_node_revision,spear_request_ref)
+ SELECT $1,g.id,$2,h.ref,$4,h.signal,h.outcome,coalesce(h.categories,'{}'),h.seen,$5,$6,NULLIF($8::bigint,0),NULLIF($9::bigint,0),NULLIF($10::text,'')
  FROM incoming h JOIN grouped g USING(operation,signal) ORDER BY h.ref RETURNING case_id
- ) SELECT min(case_id) FROM evidence`, ws, origin, source, b.CredentialID, b.GatewayRevision, b.PolicyRevision, hits).Scan(&id)
+ ) SELECT min(case_id) FROM evidence`, ws, origin, source, b.CredentialID, b.GatewayRevision, b.PolicyRevision, hits, b.SpearNodeID, b.SpearNodeRevision, b.SpearRequestRef).Scan(&id)
 	return id, err
 }
 

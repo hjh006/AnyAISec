@@ -1,3 +1,5 @@
+import { investigationModule } from './investigation-module.ts'
+
 export type AIWorkflowKind = 'security' | 'data'
 
 interface ActivityScope {
@@ -67,6 +69,7 @@ export const aiWorkflows: Record<AIWorkflowKind, AIWorkflow> = {
           { path: 'ai-gateway?tab=applications', label: '配置应用授权与预算', keywords: 'AI 网关 Bifrost 应用接入 工作负载' },
           { path: 'ai-security?section=tools', label: '配置工具动作权限', keywords: 'Agent MCP 动作 目标 参数 授权' },
           { path: 'ai-security?tab=evaluations', label: '运行回归与发布策略', keywords: '回归门禁 评测 版本 独立审核' },
+          { path: 'ai-security/continuous-verification', label: '配置持续安全验证', keywords: '定时验证 策略基线 运行回执覆盖' },
         ],
         related: [
           { path: 'ai-security?tab=agent', label: '评估 Agent 工具请求' },
@@ -93,7 +96,12 @@ export const aiWorkflows: Record<AIWorkflowKind, AIWorkflow> = {
         description: '用运行回执和来源事件定位风险，跟踪处置、整改和独立复核。',
         icon: 'warning',
         actions: [
+          { path: 'aidr', label: 'AIDR 检测与响应', keywords: 'AIDR 终端 多源事件 响应' },
+          { path: 'spear', label: 'Spear of Judgment 隔离值守', keywords: '审判之矛 工作负载 自动判断 限时隔离 紧急解除 分级处置 自动恢复' },
+          { path: investigationModule.path, label: investigationModule.name + ' 防护核验与调查', keywords: '自动调查 研判 复测 证据 报告' },
           { path: 'ai-security?tab=evidence', label: '核对 AI 运行时回执', keywords: '决策 执行 来源 策略版本' },
+          { path: 'ai-security/agent-behavior', label: '分析 Agent 行为风险', keywords: '父子任务 委托 连续拒绝 工具输出' },
+          { path: 'ai-security/risk-graph', label: '从风险图谱核对关联应用', keywords: '风险图谱 资产关系 影响分析' },
           { path: 'operations?tab=events&scene=incident', label: '查看告警与安全事件' },
           { path: 'scenarios/incident', label: '开展风险检查与复测' },
         ],

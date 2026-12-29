@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Bootstrap applies only to an unconfigured gateway. An existing deployment,
-// even a disabled one, must retain its operator's explicit routing choices.
+// AIGatewaySetup supports initial configuration of an unconfigured gateway.
+// Existing deployments retain explicit routing choices even while disabled.
 type AIGatewaySetup struct {
 	PublishedRevision int64             `json:"publishedRevision"`
 	Apply             bool              `json:"apply"`
@@ -166,7 +166,11 @@ func (s *Store) SetupAIGateway(ctx context.Context, ws, actor int64, in AIGatewa
 		if in.PublishedRevision > 0 && in.PublishedRevision != v.PublishedRevision {
 			return ErrConflict
 		}
-		now := time.Now().UTC()
+		var now time.Time
+		if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); e != nil {
+			return e
+		}
+		now = now.UTC()
 		out.Draft = draftSetup(v.Configuration, v.Revision, now)
 		controls := AIMarketReadiness{AsOf: now}
 		if e = readAIControls(ctx, tx, ws, &controls); e != nil {

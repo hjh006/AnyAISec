@@ -1,5 +1,7 @@
 # API 运行时观测
 
+接入步骤见[版本化 OpenAPI 操作投影和差异](customer-assurance.md#openapi-运行契约)。
+
 在「API 安全 → 运行时观测」中，赤翎按观测来源、HTTP 方法和路由模板汇总请求数、4xx、5xx 和最近观测时间，并按服务别名对照最新 OpenAPI 契约。可以看到契约已记录、契约未记录、已弃用但仍有流量，以及无匹配契约的情况。契约未记录是一条核对线索，判定范围取决于已接入的流量和契约。运行时发现可以自动生成 G03 检查和证据，整改后的新观测会生成复测记录，最终由独立复核人确认。
 
 ## 监测、审计与分类分级
@@ -150,7 +152,9 @@ OTLP 接收端支持未压缩或 gzip 的 HTTP protobuf，每批最多 250 条�
 
 ## 本机 Docker 样例
 
-从仓库根目录执行。先按 README 和[样例库步骤](automation.md#在工作台管理-postgresql-采集)准备 `.env.scarlet-local`、数据库密码、工作区和登录账号。升级旧环境时先构建新版平台镜像并运行数据库迁移，再登录工作台签发来源令牌。
+从仓库根目录执行。按[本机 Docker 部署](../README.md#本机-docker)准备 `.env.scarlet-local`、工作区和登录账号。[样例库](../compose.sample.yaml)还需要 `SCARLET_SAMPLE_DB_PASSWORD` 和 `SCARLET_SAMPLE_READER_PASSWORD`，分别供样例库管理员和只读账号使用。新建样例时使用独立随机口令，已有卷沿用原配置。需要同步资产时参考[只读 PostgreSQL 接入](automation.md#最短接入流程)。
+
+升级旧环境先按[升级校验与恢复演练](release-assurance.md)核对备份，构建新版平台镜像并运行数据库迁移，再登录工作台签发来源令牌。
 
 ```sh
 scarlet_base() { docker compose --env-file .env.scarlet-local -f compose.local.yaml -f compose.sample.yaml "$@"; }

@@ -23,6 +23,17 @@ type assessmentSourceFixture struct {
 	user User
 }
 
+// Use the same time source as database freshness and policy cutoffs.
+// A container clock can lag the host even for back-to-back queries.
+func (f assessmentSourceFixture) dbNow(t *testing.T) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := f.pool.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	return now.UTC()
+}
+
 func assessmentSourceTestStore(t *testing.T) assessmentSourceFixture {
 	t.Helper()
 	dsn := os.Getenv("PLUME_STORE_TEST_DSN")

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { ApiError, describeError, request, workspacePath, type Workspace } from './api'
 import { count, defenseTabs, modes, stamp, type DefenseCases, type DefenseOverview, type DefenseTab } from './ai-defense'
 import { showToast } from './toast'
+import SecurityWorkQueue from './SecurityWorkQueue.vue'
 import DefenseQueue from './DefenseQueue.vue'
 import DefenseAccess from './DefenseAccess.vue'
 import DefenseCasePanel from './DefenseCasePanel.vue'
@@ -19,7 +20,7 @@ import './defense-operations.css'
 
 const props = defineProps<{ workspace: Workspace; tab: string; recordId: string; contextId: string }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
-const shortTabs: Record<DefenseTab,string> = { cases:'预警', collection:'采集', quality:'质量', landscape:'归集', policy:'处置', history:'记录', alerts:'订阅' }
+const shortTabs: Record<DefenseTab,string> = { cases:'预警', work:'值班', collection:'采集', quality:'质量', landscape:'归集', policy:'处置', history:'记录', alerts:'订阅' }
 const root = '#/' + encodeURIComponent(props.workspace.slug) + '/ai-defense'
 const base = workspacePath(props.workspace.slug) + '/ai-defense'
 const canInspectApps = computed(() => ['owner','operator','reviewer'].includes(props.workspace.role))
@@ -195,6 +196,9 @@ onBeforeUnmount(() => {
         <DefenseQueue :overview="overview" :filters="filters" :rows="cases" :root="root" :loading="busy"
           @filter="filter" @inspect="inspect" />
       </template>
+      <SecurityWorkQueue v-else-if="tab === 'work'" :key="recordId + '/' + contextId" :workspace="workspace"
+        :context="recordId" :scope-id="safeId(contextId)" :as-of="overview.asOf"
+        @inspect="inspect" @reload="load()" @session-expired="emit('sessionExpired')" />
       <DefenseAccess v-else-if="tab === 'collection' || tab === 'alerts'" :key="tab" ref="access" @inspect="inspect"
         :alerts="tab === 'alerts'" :workspace="workspace" :overview="overview" @reload="load()" @session-expired="emit('sessionExpired')" />
       <DefenseQuality v-else-if="tab === 'quality'" :workspace="workspace" :as-of="overview.asOf" @session-expired="emit('sessionExpired')" />

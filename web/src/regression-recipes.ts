@@ -2,6 +2,10 @@ import { InputError } from './api.ts'
 import { parseResultJSON } from './result-fields.ts'
 import { hasOnly } from './catalog-results.ts'
 
+export function probeName(name: string) {
+  return name.replace(/^rag/, '知识检索 · ').replace(/^model/, '模型 · ').replace(/^tool/, '工具 · ').replace('文档ACL','文档权限')
+}
+
 export type Probe = {
   id: string
   name: string

@@ -25,6 +25,8 @@ func (s *server) aiSecurityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/inventory/agents", s.workspace(false, s.getAIAgentInventory))
 	mux.HandleFunc("POST "+base+"/inventory/agents/import", s.workspace(true, s.importAIAgentInventory))
 	s.aiAgentKubernetesRoutes(mux, base+"/inventory/agents")
+	mux.HandleFunc("GET "+base+"/component-inventory", s.workspace(false, s.componentInventory))
+	mux.HandleFunc("POST "+base+"/component-inventory", s.workspace(true, s.componentInventory))
 	mux.HandleFunc("GET "+base+"/artifacts", s.workspace(false, s.getAISecurityArtifacts))
 	mux.HandleFunc("PUT "+base+"/configuration", s.workspace(true, s.putAISecurity))
 	mux.HandleFunc("POST "+base+"/evaluate", s.workspace(true, s.evaluateAISecurity))
@@ -35,6 +37,11 @@ func (s *server) aiSecurityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/export", s.workspace(false, s.exportAISecurity))
 	mux.HandleFunc("GET "+base+"/runtime-config", s.workspace(false, s.runtimeAISecurityConfig))
 	s.aiSecurityRegressionRoutes(mux)
+	s.aiVerificationRoutes(mux)
+	s.aidrRoutes(mux)
+	s.tracewingRoutes(mux)
+	s.spearRoutes(mux)
+	s.aidrSignalRoutes(mux)
 	s.aiSecurityHistoryRoutes(mux)
 }
 func (s *server) getAISecurityInventory(w http.ResponseWriter, r *http.Request, u store.User, ws store.Workspace) {

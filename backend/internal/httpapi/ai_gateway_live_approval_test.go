@@ -19,14 +19,19 @@ import (
 	"github.com/hjh006/scarlet-plume/backend/pkg/gatewaygovernance"
 )
 
+func contractApprovalCatalog() aisecurity.Config {
+	c := aisecurity.DefaultConfig()
+	c.Applications = []aisecurity.Application{{ID: "app", Enabled: true, PrincipalIDs: []string{"principal"}, ToolIDs: []string{"tool"}}}
+	c.Principals = []aisecurity.Principal{{ID: "principal", Enabled: true, ApplicationIDs: []string{"app"}}}
+	c.Tools = []aisecurity.Tool{{ID: "tool", Enabled: true, EndpointRef: "tool", AllowedApplicationIDs: []string{"app"}, AllowedPrincipalIDs: []string{"principal"}, Actions: []string{"update"}, Targets: []string{"record-17"}, AllowedArguments: map[string][]string{"status": {"reviewed", "pending"}}, RequiredArguments: []string{"status"}, HighImpact: true, Protocol: "mcp_http", ProtocolVersion: aisecurity.MCPVersion, TargetArgument: "recordId"}}
+	return c
+}
+
 func TestGatewayHighImpactApprovalInvalidatedWithoutCatalogChangeCannotExecute(t *testing.T) {
 	for _, mode := range []string{"current", "current_mcp_facade", "invalidated_before", "invalidated_at_admission", "invalidated_after_dispatch", "expired_at_admission", "principal_expired_at_admission", "handling_expired_at_admission", "reviewer_demoted", "arguments_changed", "parent_cancelled_at_admission", "parent_cancelled_after_dispatch"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newIdentityHTTPFixture(t)
-			c := aisecurity.DefaultConfig()
-			c.Applications = []aisecurity.Application{{ID: "app", Enabled: true, PrincipalIDs: []string{"principal"}, ToolIDs: []string{"tool"}}}
-			c.Principals = []aisecurity.Principal{{ID: "principal", Enabled: true, ApplicationIDs: []string{"app"}}}
-			c.Tools = []aisecurity.Tool{{ID: "tool", Enabled: true, EndpointRef: "tool", AllowedApplicationIDs: []string{"app"}, AllowedPrincipalIDs: []string{"principal"}, Actions: []string{"update"}, Targets: []string{"record-17"}, AllowedArguments: map[string][]string{"status": {"reviewed", "pending"}}, RequiredArguments: []string{"status"}, HighImpact: true, Protocol: "mcp_http", ProtocolVersion: aisecurity.MCPVersion, TargetArgument: "recordId"}}
+			c := contractApprovalCatalog()
 			clockBase := time.Now().UTC()
 			deadline := clockBase.Add(3 * time.Second)
 			if mode == "principal_expired_at_admission" {

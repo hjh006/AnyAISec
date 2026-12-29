@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/hmac"
 	"errors"
 	"slices"
 	"time"
@@ -20,10 +19,11 @@ func gatewayDenialBinding(ctx context.Context, tx pgx.Tx, ws int64, slug, proof 
 		return b, ErrInvalid
 	}
 	var hash, catalog string
-	e := tx.QueryRow(ctx, `SELECT c.token_hash,g.configuration->>'catalogDigest'
+	var dedicated bool
+	e := tx.QueryRow(ctx, `SELECT c.token_hash,g.configuration->>'catalogDigest',EXISTS(SELECT FROM plume.ai_gateway_workload_bindings b WHERE b.workspace_id=c.workspace_id AND b.id=c.workload_binding_id AND b.revision=c.workload_binding_revision AND b.spear_scope='dedicated')
  FROM plume.ai_gateway_credentials c JOIN plume.ai_gateway_settings g ON g.workspace_id=c.workspace_id
  WHERE c.workspace_id=$1 AND c.id=$2 AND c.enabled AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())
- AND g.revision=$3 AND g.configuration->'enabled'='true'::jsonb`, ws, id, rev).Scan(&hash, &catalog)
+ AND g.revision=$3 AND g.configuration->'enabled'='true'::jsonb`, ws, id, rev).Scan(&hash, &catalog, &dedicated)
 	// A stale proof cannot address a credential. Retain only an unbound denial.
 	if errors.Is(e, pgx.ErrNoRows) {
 		return b, nil
@@ -31,11 +31,35 @@ func gatewayDenialBinding(ctx context.Context, tx pgx.Tx, ws int64, slug, proof 
 	if e != nil {
 		return b, e
 	}
-	expected := aisecurity.GatewayDenialProof(hash, slug, catalog, id, rev, r)
-	if expected == "" || !hmac.Equal([]byte(proof), []byte(expected)) {
+	ref, valid := aisecurity.VerifyGatewayDenial(hash, slug, catalog, proof, r)
+	if !valid {
 		return b, ErrForbidden
 	}
-	return defenseBinding{CredentialID: id, GatewayRevision: rev}, nil
+	b = defenseBinding{CredentialID: id, GatewayRevision: rev}
+	// Only the binding-scoped format can contribute to cross-token decisions.
+	if dedicated != (len(ref) == 65) {
+		return b, nil
+	}
+	if dedicated {
+		ref = ref[1:]
+	}
+	// An authenticated session or a legacy node key is insufficient. Bind the
+	// verified denial to the current node registration, never a client field.
+	if signal := gatewaySignal(r); ref != "" && (signal == "injection" || signal == "tool_abuse") {
+		if p, ok := ctx.Value(nodeAuthorityKey{}).(nodeAuthority); ok && p.id > 0 && p.ws == ws && p.purpose == "gateway" {
+			e = tx.QueryRow(ctx, `SELECT n.id,n.revision FROM plume.node_registrations n
+    JOIN plume.node_secrets k ON k.workspace_id=n.workspace_id AND k.node_id=n.id AND k.revision=n.revision
+    WHERE n.workspace_id=$1 AND n.id=$2 AND n.purpose='gateway' AND n.heartbeat_ref=$3 AND k.token_digest=$4
+      AND n.revoked_at IS NULL AND least(n.expires_at,k.valid_until)>clock_timestamp()`, ws, p.id, p.ref, p.digest).Scan(&b.SpearNodeID, &b.SpearNodeRevision)
+			if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+				return defenseBinding{}, e
+			}
+			if e == nil {
+				b.SpearRequestRef, b.SpearDedicated = ref, dedicated
+			}
+		}
+	}
+	return b, nil
 }
 
 func defenseAction(ctx context.Context, tx pgx.Tx, ws, caseID, credential, actor, revision int64, action string, until *time.Time) error {
@@ -88,7 +112,32 @@ func defenseDecision(ctx context.Context, tx pgx.Tx, ws int64, b defenseBinding,
 			b.PolicyRevision = policy.Revision
 		}
 	}
+	// Under defenseLock, bind only the first receipt for a logical request.
+	// Preserve later denials for investigation without giving retries another vote.
+	if b.SpearRequestRef != "" {
+		var seen bool
+		// A cross-token retry must not open a watch with a first reference
+		// that the decision's distinct-request check will later discard.
+		e = tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT FROM plume.ai_gateway_credentials current_key
+			JOIN plume.ai_gateway_credentials sibling ON sibling.workspace_id=current_key.workspace_id
+			  AND (sibling.id=current_key.id OR ($4 AND sibling.application_id=current_key.application_id
+			    AND sibling.workload_binding_id=current_key.workload_binding_id
+			    AND sibling.workload_binding_revision=current_key.workload_binding_revision))
+			JOIN plume.ai_defense_evidence e ON e.workspace_id=sibling.workspace_id AND e.credential_id=sibling.id
+			WHERE current_key.workspace_id=$1 AND current_key.id=$2 AND e.spear_request_ref=$3)`,
+			ws, b.CredentialID, b.SpearRequestRef, b.SpearDedicated).Scan(&seen)
+		if e != nil {
+			return e
+		}
+		if seen {
+			b.SpearRequestRef, b.SpearNodeID, b.SpearNodeRevision = "", 0, 0
+		}
+	}
 	id, e := defenseHits(ctx, tx, ws, "gateway", 0, b, []defenseHit{h})
+	if e == nil && b.SpearNodeID > 0 {
+		e = observeSpear(ctx, tx, ws, id, b, h.Ref)
+	}
 	if e != nil || b.PolicyRevision == 0 {
 		return e
 	}
@@ -183,6 +232,18 @@ func (s *Store) ActOnDefenseCase(ctx context.Context, ws, actor, id int64, in De
 		e := tx.QueryRow(ctx, `SELECT credential_id,revision,state,origin FROM plume.ai_defense_cases WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, id).Scan(&credential, &revision, &state, &origin)
 		if e != nil {
 			return e
+		}
+		if origin == "verification" || origin == "operations" {
+			return ErrForbidden
+		}
+		if !control {
+			var linked bool
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plume.security_work_items t JOIN plume.workspaces w ON w.id=t.workspace_id WHERE t.workspace_id=$1 AND t.case_id=$2 AND t.state<>'closed' AND t.opened_at>now()-w.result_retention_days*interval '24 hours')`, ws, id).Scan(&linked); e != nil {
+				return e
+			}
+			if linked {
+				return ErrConflict
+			}
 		}
 		if control && (origin != "gateway" || credential <= 0 || credential != in.CredentialID) {
 			return ErrForbidden

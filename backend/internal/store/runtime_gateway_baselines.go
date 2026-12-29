@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,14 +50,17 @@ func runtimeBaselineOperationMap(in RuntimeRouteBaseline) (map[string]bool, erro
 		}
 		ops[key] = op.Deprecated
 	}
+	if !validContractReview(in.Review, ops) {
+		return nil, ErrInvalid
+	}
 	return ops, nil
 }
 
 func readGatewayRouteBaseline(ctx context.Context, tx pgx.Tx, ws, source int64) (RuntimeRouteBaselineRecord, map[string]bool, error) {
 	var out RuntimeRouteBaselineRecord
 	var ops map[string]bool
-	err := tx.QueryRow(ctx, `SELECT source_id,revision,active,key_ref,operations,updated_at,actor_id FROM plume.runtime_gateway_route_baselines
-		WHERE workspace_id=$1 AND source_id=$2 ORDER BY revision DESC LIMIT 1`, ws, source).Scan(&out.SourceID, &out.Revision, &out.Active, &out.KeyRef, &ops, &out.UpdatedAt, &out.signerID)
+	err := tx.QueryRow(ctx, `SELECT source_id,revision,active,key_ref,operations,updated_at,actor_id,review FROM plume.runtime_gateway_route_baselines
+		WHERE workspace_id=$1 AND source_id=$2 ORDER BY revision DESC LIMIT 1`, ws, source).Scan(&out.SourceID, &out.Revision, &out.Active, &out.KeyRef, &ops, &out.UpdatedAt, &out.signerID, &out.Review)
 	if err != nil {
 		return out, nil, err
 	}
@@ -89,14 +93,14 @@ func (s *Store) SaveRuntimeRouteBaseline(ctx context.Context, ws, actor, source,
 	if err != nil {
 		return RuntimeRouteBaselineRecord{}, err
 	}
-	return s.changeRuntimeRouteBaseline(ctx, ws, actor, source, expectedRevision, true, in.KeyRef, ops)
+	return s.changeRuntimeRouteBaseline(ctx, ws, actor, source, expectedRevision, true, in.KeyRef, ops, in.Review)
 }
 
 func (s *Store) RetireRuntimeRouteBaseline(ctx context.Context, ws, actor, source, expectedRevision int64) (RuntimeRouteBaselineRecord, error) {
-	return s.changeRuntimeRouteBaseline(ctx, ws, actor, source, expectedRevision, false, "", nil)
+	return s.changeRuntimeRouteBaseline(ctx, ws, actor, source, expectedRevision, false, "", nil, nil)
 }
 
-func (s *Store) changeRuntimeRouteBaseline(ctx context.Context, ws, actor, source, expected int64, active bool, key string, ops map[string]bool) (out RuntimeRouteBaselineRecord, err error) {
+func (s *Store) changeRuntimeRouteBaseline(ctx context.Context, ws, actor, source, expected int64, active bool, key string, ops map[string]bool, review *runtimesecurity.ContractScan) (out RuntimeRouteBaselineRecord, err error) {
 	if source < 1 || expected < 0 {
 		return out, ErrInvalid
 	}
@@ -129,7 +133,11 @@ func (s *Store) changeRuntimeRouteBaseline(ctx context.Context, ws, actor, sourc
 		if !active && current.Revision == 0 {
 			return ErrNotFound
 		}
-		same := current.Revision > 0 && current.Active == active && (!active || current.KeyRef == key && maps.Equal(previous, ops))
+		// Never silently drop the scan when a route-only client replays the baseline.
+		if current.Active && current.Review != nil && active && review == nil {
+			return ErrConflict
+		}
+		same := current.Revision > 0 && current.Active == active && (!active || current.KeyRef == key && maps.Equal(previous, ops) && reflect.DeepEqual(current.Review, review))
 		if expected != current.Revision && !(same && expected == current.Revision-1) {
 			return ErrConflict
 		}
@@ -147,10 +155,10 @@ func (s *Store) changeRuntimeRouteBaseline(ctx context.Context, ws, actor, sourc
 			return nil
 		}
 		if !active {
-			key, ops = current.KeyRef, previous
+			key, ops, review = current.KeyRef, previous, current.Review
 		}
 		revision := current.Revision + 1
-		if _, e = tx.Exec(ctx, `INSERT INTO plume.runtime_gateway_route_baselines(source_id,revision,workspace_id,actor_id,active,key_ref,operations) VALUES($1,$2,$3,$4,$5,$6,$7)`, source, revision, ws, actor, active, key, ops); e != nil {
+		if _, e = tx.Exec(ctx, `INSERT INTO plume.runtime_gateway_route_baselines(source_id,revision,workspace_id,actor_id,active,key_ref,operations,review) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, source, revision, ws, actor, active, key, ops, review); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, `DELETE FROM plume.runtime_gateway_baseline_witnesses WHERE source_id=$1 AND revision<$2`, source, revision); e != nil {
@@ -162,6 +170,9 @@ func (s *Store) changeRuntimeRouteBaseline(ctx context.Context, ws, actor, sourc
 			}
 		}
 		out, _, e = readGatewayRouteBaseline(ctx, tx, ws, source)
+		if e == nil && active && review != nil {
+			e = registerContractWork(ctx, tx, ws, out)
+		}
 		return e
 	})
 	return out, storeError(err)

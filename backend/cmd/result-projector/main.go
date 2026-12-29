@@ -108,15 +108,29 @@ func decodeInput(body []byte, target any) error {
 }
 
 func main() {
-	kind := flag.String("kind", "", "openapi_scan, rule_calibration, classification_training, classification_evaluation, browser_annotation, runtime_contract or ai_regression_pack")
+	kind := flag.String("kind", "", "openapi_scan, rule_calibration, classification_training, classification_evaluation, classification_model, classification_prediction, context_evaluation, component_inventory, transfer_domain, transfer_observation, browser_annotation, runtime_contract, openapi_contract or ai_regression_pack")
+	signingFile := flag.String("component-seed-file", "", "private Ed25519 publisher seed file for local component inventory signing")
+	modelDir := flag.String("model-dir", "", "private local artifact directory for classification_model and classification_prediction")
 	assetID := flag.Int64("asset-id", 0, "workspace asset for browser_annotation")
 	scanID := flag.Int64("scan-id", 0, "optional registered scan for browser_annotation")
 	pageRef := flag.String("page-ref", "", "existing random page reference for browser_annotation retries")
 	flag.Parse()
 	var envelope any
 	var err error
-	if *kind == "ai_regression_pack" {
+	if *kind == "transfer_domain" || *kind == "transfer_observation" {
+		envelope, err = projectTransfer(*kind, os.Stdin, os.Getenv("SCARLET_TRANSFER_KEY_HEX"))
+	} else if *kind == "component_inventory" {
+		envelope, err = projectComponents(os.Stdin, *signingFile, os.Getenv("SCARLET_COMPONENT_KEY_HEX"))
+	} else if *kind == "context_evaluation" {
+		envelope, err = projectContext(os.Stdin, os.Getenv("SCARLET_CONTEXT_EVALUATION_KEY_HEX"))
+	} else if *kind == "classification_prediction" {
+		envelope, err = projectClassificationPrediction(os.Stdin, *modelDir, os.Getenv("SCARLET_CLASSIFICATION_MODEL_KEY_HEX"), os.Getenv("SCARLET_CLASSIFICATION_NODE_REF"))
+	} else if *kind == "classification_model" {
+		envelope, err = projectClassificationModel(os.Stdin, *modelDir, os.Getenv("SCARLET_CLASSIFICATION_MODEL_KEY_HEX"))
+	} else if *kind == "ai_regression_pack" {
 		envelope, err = projectRegressionPack(os.Stdin, os.Getenv("SCARLET_AI_PACK_PRIVACY_KEY"))
+	} else if *kind == "openapi_contract" {
+		envelope, err = projectContract(os.Stdin, os.Getenv("SCARLET_OTLP_PRIVACY_KEY"), true)
 	} else if *kind == "runtime_contract" {
 		envelope, err = projectRuntimeContract(os.Stdin, os.Getenv("SCARLET_OTLP_PRIVACY_KEY"))
 	} else if *kind == "browser_annotation" {

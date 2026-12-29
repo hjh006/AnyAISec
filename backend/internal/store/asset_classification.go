@@ -74,6 +74,8 @@ type AssetClassificationHistory struct {
 }
 
 type AssetClassificationDetail struct {
+	Collection        *ClassificationCollection `json:"collection,omitempty"`
+	InventorySnapshot *AutomaticClassification  `json:"inventorySnapshot,omitempty"`
 	AssetClassificationItem
 	History          []AssetClassificationHistory `json:"history"`
 	HistoryTruncated bool                         `json:"historyTruncated,omitempty"`
@@ -316,11 +318,15 @@ func classificationDetail(ctx context.Context, tx pgx.Tx, workspaceID int64, ite
 	if err != nil {
 		return AssetClassificationDetail{}, err
 	}
-	return AssetClassificationDetail{
+	out := AssetClassificationDetail{
 		AssetClassificationItem: items[0],
 		History:                 history[:min(len(history), classificationHistoryLimit)],
 		HistoryTruncated:        len(history) > classificationHistoryLimit,
-	}, nil
+	}
+	if err := classificationCollection(ctx, tx, workspaceID, &out); err != nil {
+		return AssetClassificationDetail{}, err
+	}
+	return out, nil
 }
 
 func loadClassificationCandidates(ctx context.Context, tx pgx.Tx, workspaceID int64, items []AssetClassificationItem) error {

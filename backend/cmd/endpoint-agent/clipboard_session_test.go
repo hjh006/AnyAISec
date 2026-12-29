@@ -184,7 +184,12 @@ func TestClipboardReplayIsOrderedMetadataOnly(t *testing.T) {
 	defer server.Close()
 	r.c.origin = server.URL
 	r.c.http = server.Client()
-	if r.queue.replay(t.Context()) != nil || r.queue.replay(t.Context()) != nil || *calls != 1 || strings.Join(codes, ",") != "session_clear_intent,session_cleared_after_change" {
+	for range 2 {
+		if err := r.queue.replay(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *calls != 1 || strings.Join(codes, ",") != "session_clear_intent,session_cleared_after_change" {
 		t.Fatal("replay reordered evidence or repeated action")
 	}
 }

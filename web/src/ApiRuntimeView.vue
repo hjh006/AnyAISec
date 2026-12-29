@@ -411,7 +411,7 @@ onBeforeUnmount(() => {
         <div class="api-metric glass-spotlight"><dt><span class="api-metric-icon api-metric-icon--coral"><Icon name="checks" /></span>未闭环发现</dt><dd>{{ findingsLoaded ? openFindings.toLocaleString('zh-CN') : '—' }}</dd></div>
       </dl>
 
-      <RuntimeContract v-if="owner && view === 'contract'" :base="runtimePath" :sources="sources" :initial-source="contractSource"
+      <RuntimeContract :home="home" v-if="owner && view === 'contract'" :base="runtimePath" :sources="sources" :initial-source="contractSource"
         @sources="view='sources'" @session-expired="emit('sessionExpired')" @saved="load" />
       <RuntimeMonitor v-show="view === 'monitor'" :api-path="runtimePath" :audit-href="home + '/audit'" :sources="sources" :refresh="monitorRefresh"
                       @session-expired="emit('sessionExpired')" />

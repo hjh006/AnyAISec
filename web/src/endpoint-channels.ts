@@ -98,6 +98,7 @@ export interface EndpointCapability {
 }
 
 export interface EndpointDevice {
+  osVersion?: string
   sourceId: number
   sourceName: string
   deviceRef: string

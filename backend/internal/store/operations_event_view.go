@@ -17,6 +17,7 @@ func operationsSourceLabel(id int64) string {
 // Stored rows predate source-side pseudonyms. Their database IDs can be
 // disclosed as evidence references without disclosing the original payload.
 func operationsEventView(e OperationsSecurityEvent) OperationsSecurityEvent {
+	e.Transfer = nil
 	e.Source = operationsSourceLabel(e.SourceID)
 	if !nativeEventID.MatchString(e.EventID) {
 		e.EventID = fmt.Sprintf("operations-event:%d", e.ID)

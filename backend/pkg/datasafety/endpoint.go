@@ -1,10 +1,17 @@
 package datasafety
 
-import "slices"
+import (
+	"regexp"
+	"slices"
+)
+
+var endpointBuild = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,7}$`)
 
 // EndpointEvidence describes the actual interception point. It is a source
 // receipt, never proof that every application on a device was intercepted.
 type EndpointEvidence struct {
+	Fixture        string `json:"fixture,omitempty"`
+	OSVersion      string `json:"osVersion,omitempty"`
 	Version        int    `json:"version"`
 	PolicyID       int64  `json:"policyId,omitempty"`
 	PolicyRevision int64  `json:"policyRevision,omitempty"`
@@ -25,6 +32,11 @@ func (e EndpointEvidence) valid(c Context) bool {
 	}
 	if !slices.Contains(executors[c.Channel], e.Executor) {
 		return false
+	}
+	if e.Fixture != "" || e.OSVersion != "" {
+		if e.Scope != "controlled_operations" || !slices.Contains([]string{"email", "plain"}, e.Fixture) || !endpointBuild.MatchString(e.OSVersion) {
+			return false
+		}
 	}
 	if e.Scope == "observation" {
 		return e.PolicyID == 0 && e.PolicyRevision == 0 && c.PolicyDigest == "" && e.Stage == "observed" && (c.Enforcement == "observed" || c.Enforcement == "unknown")

@@ -89,7 +89,8 @@ func TestDiscoveryPrivateModelRefsAndPreview(t *testing.T) {
 		}
 		return result.Assets.Models[0].Ref
 	}
-	if preview() == preview() {
+	first, second := preview(), preview()
+	if first == second {
 		t.Fatal("preview identities are linkable")
 	}
 }

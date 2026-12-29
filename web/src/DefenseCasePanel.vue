@@ -15,6 +15,13 @@ const path = '/ai-defense/cases/' + props.id
 const home = '#/' + encodeURIComponent(props.workspace.slug) + '/'
 const data = shallowRef<DefenseCaseView>()
 const item = computed(() => data.value?.item)
+function refer() {
+  void run(async () => {
+    await send('/ai-defense/work', { kind: 'defense', id: props.id })
+    emit('close')
+    location.hash = home + 'ai-defense/case/' + props.id + '?tab=work'
+  })
+}
 const currentLink = computed(() => {
   const view = data.value
   if (!view?.traceAnchor) return
@@ -103,7 +110,9 @@ onMounted(() => refresh(props.anchor))
         <button v-if="id !== item.hold.caseId" class="ad-link" @click="emit('inspect',item.hold.caseId)">查看隔离预警</button>
       </div>
       <div class="ad-note">
-        <p v-if="item.origin === 'observer_health'">核对监听进程、网络和来源授权。采集状态恢复后，系统自动更新此预警。</p>
+        <p v-if="item.origin === 'verification'">验证结果需要人工核实。关联事项不执行网关操作，关闭需要另一名成员复核。</p>
+        <p v-else-if="item.origin === 'operations'">请核对关联来源和处置依据，再由独立复核人确认。</p>
+        <p v-else-if="item.origin === 'observer_health'">核对监听进程、网络和来源授权。采集状态恢复后，系统自动更新此预警。</p>
         <p v-else-if="item.origin === 'discovery'">检查采集节点和读取权限，下一次实际采集成功后系统会记录恢复。</p>
         <p v-else-if="item.signal === 'injection_then_tool'">同一调用链在注入信号后 10 分钟内出现工具调用。请核对工具权限和审批记录，确认调用是否符合原意。</p>
         <template v-else-if="currentLink">
@@ -150,6 +159,7 @@ onMounted(() => refresh(props.anchor))
     </template>
     <template v-if="item" #footer>
       <div v-if="error" class="ad-banner" role="alert">{{ error }}<button class="ad-link" @click="refresh()">重新核对</button></div>
+      <a v-if="item.workId" class="ad-link" :href="home + 'ai-defense/case/' + id + '?tab=work'" @click="emit('close')">值班事项 #{{ item.workId }} ↗</a>
       <div v-if="choice === 'hold'" class="ad-confirm">
         <p>隔离凭据 #{{ item.credentialId }} 将拒绝新的网关请求。所有共用此凭据的客户端都会受到影响，可提前解除。</p>
         <button class="ad-link" :disabled="busy" @click="emit('consult',{intent:'impact',credentialId:item.credentialId})">先评估影响范围</button>
@@ -168,8 +178,9 @@ onMounted(() => refresh(props.anchor))
       <div v-else-if="!conflict && editor && item.state !== 'resolved'" class="ad-actions">
         <button v-if="actions && item.hold?.caseId === id" class="ad-button" :disabled="busy" @click="choice='release'">提前解除</button>
         <button v-else-if="canHold && !item.hold" class="ad-button ad-destructive" :disabled="busy" @click="choice='hold'">临时隔离</button>
-        <button v-if="!item.hold && item.origin !== 'observer_health'" class="ad-button" :disabled="busy" @click="choice='close'">结案</button>
-        <button v-if="item.state === 'open'" class="ad-button ad-primary" :disabled="busy" @click="act('acknowledge')">开始处理</button>
+        <button v-if="!item.workId && item.lane !== 'coverage'" class="ad-button" :disabled="busy" @click="refer">转入值班</button>
+        <button v-if="!item.workId && !item.hold && item.origin !== 'observer_health'" class="ad-button" :disabled="busy" @click="choice='close'">结案</button>
+        <button v-if="!item.workId && item.state === 'open'" class="ad-button ad-primary" :disabled="busy" @click="act('acknowledge')">开始处理</button>
         <span v-if="item.state !== 'open' && item.origin === 'observer_health'">等待来源恢复</span>
       </div>
       <button v-else-if="!conflict" class="ad-button" @click="emit('close')">关闭</button>

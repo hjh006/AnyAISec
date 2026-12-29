@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,10 +19,15 @@ var ErrWorkloadAssertion = errors.New("workload assertion rejected")
 type GatewayWorkloadToken struct {
 	Credential GatewayCredential `json:"credential"`
 	Token      string            `json:"token"`
+	MTLSBound  bool              `json:"mtlsBound,omitempty"`
 	ExpiresAt  time.Time         `json:"expiresAt"`
 }
 
 func (s *Store) ExchangeGatewayWorkloadToken(ctx context.Context, slug string, bindingID int64, assertion string) (out GatewayWorkloadToken, err error) {
+	return s.ExchangeGatewayWorkloadTokenTLS(ctx, slug, bindingID, assertion, nil)
+}
+
+func (s *Store) ExchangeGatewayWorkloadTokenTLS(ctx context.Context, slug string, bindingID int64, assertion string, state *tls.ConnectionState) (out GatewayWorkloadToken, err error) {
 	if !gatewayText(slug, 128) || bindingID < 1 || len(assertion) == 0 || len(assertion) > 12288 {
 		return out, ErrInvalid
 	}
@@ -43,12 +49,24 @@ func (s *Store) ExchangeGatewayWorkloadToken(ctx context.Context, slug string, b
 	if err != nil {
 		return out, ErrWorkloadAssertion
 	}
+	if binding.RequireMTLS && proof.ClientThumbprint == "" || proof.ClientThumbprint != "" && proof.ClientThumbprint != workloadidentity.ClientThumbprint(state) {
+		return out, ErrWorkloadAssertion
+	}
 	var random [32]byte
 	if _, err = rand.Read(random[:]); err != nil {
 		return out, err
 	}
 	token := "sgw_" + hex.EncodeToString(random[:])
-	hash := sha256.Sum256([]byte(token))
+	if proof.ClientThumbprint != "" {
+		token += workloadidentity.BoundSuffix
+		if deadline := state.PeerCertificates[0].NotAfter; deadline.Before(proof.ExpiresAt) {
+			proof.ExpiresAt = deadline
+		}
+	}
+	hash := workloadidentity.CredentialDigest(token, state)
+	if hash == "" {
+		return out, ErrWorkloadAssertion
+	}
 	issuerDigest := sha256.Sum256([]byte(proof.Issuer))
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if e := gatewayWorkloadLock(ctx, tx, ws); e != nil {
@@ -62,6 +80,11 @@ func (s *Store) ExchangeGatewayWorkloadToken(ctx context.Context, slug string, b
 		if e != nil || !current.Enabled || current.Revision != binding.Revision {
 			return ErrWorkloadAssertion
 		}
+		if current.SpearScope == "dedicated" {
+			if e = spearExchangeAllowed(ctx, tx, ws, bindingID, current.Revision); e != nil {
+				return e
+			}
+		}
 		if _, ok := gatewayTaskApp(cfg, current.ApplicationID); !cfg.Enabled || !ok {
 			return ErrForbidden
 		}
@@ -69,7 +92,7 @@ func (s *Store) ExchangeGatewayWorkloadToken(ctx context.Context, slug string, b
 		if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); e != nil {
 			return e
 		}
-		if !proof.ExpiresAt.After(now) || proof.IssuedAt.After(now.Add(30*time.Second)) {
+		if proof.ClientThumbprint != "" && proof.ClientThumbprint != workloadidentity.ClientThumbprint(state) || !proof.ExpiresAt.After(now) || proof.IssuedAt.After(now.Add(30*time.Second)) {
 			return ErrWorkloadAssertion
 		}
 		// One exchange performs bounded maintenance. Expired assertions cannot be
@@ -100,16 +123,18 @@ func (s *Store) ExchangeGatewayWorkloadToken(ctx context.Context, slug string, b
 			return ErrConflict
 		}
 		out.ExpiresAt = proof.ExpiresAt
-		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_credentials(workspace_id,application_id,name,prefix,token_hash,expires_at,workload_binding_id,workload_binding_revision) VALUES($1,$2,'','',$3,$4,$5,$6) RETURNING id,application_id,'credential-'||id::text,prefix,enabled,created_at,expires_at,workload_binding_id,workload_binding_revision`, ws, current.ApplicationID, hex.EncodeToString(hash[:]), out.ExpiresAt, bindingID, current.Revision).Scan(&out.Credential.ID, &out.Credential.ApplicationID, &out.Credential.Name, &out.Credential.Prefix, &out.Credential.Enabled, &out.Credential.CreatedAt, &out.Credential.ExpiresAt, &out.Credential.WorkloadBindingID, &out.Credential.WorkloadBindingRevision)
+		e = tx.QueryRow(ctx, `INSERT INTO plume.ai_gateway_credentials(workspace_id,application_id,name,prefix,token_hash,expires_at,workload_binding_id,workload_binding_revision,mtls_thumbprint) VALUES($1,$2,'','',$3,$4,$5,$6,NULLIF($7::text,'')) RETURNING id,application_id,'credential-'||id::text,prefix,enabled,created_at,expires_at,workload_binding_id,workload_binding_revision`, ws, current.ApplicationID, hash, out.ExpiresAt, bindingID, current.Revision, proof.ClientThumbprint).Scan(&out.Credential.ID, &out.Credential.ApplicationID, &out.Credential.Name, &out.Credential.Prefix, &out.Credential.Enabled, &out.Credential.CreatedAt, &out.Credential.ExpiresAt, &out.Credential.WorkloadBindingID, &out.Credential.WorkloadBindingRevision)
 		if e != nil {
 			return e
 		}
 		metadata := gatewayWorkloadAudit(current)
 		metadata.CredentialID = out.Credential.ID
+		metadata.MTLSBound = proof.ClientThumbprint != ""
 		return identityAudit(ctx, tx, ws, 0, "gateway.workload_token_exchanged", fmt.Sprint(current.ID), metadata)
 	})
 	if err == nil {
 		out.Token = token
+		out.MTLSBound = proof.ClientThumbprint != ""
 	}
 	return out, storeError(err)
 }

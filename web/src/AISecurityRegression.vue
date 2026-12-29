@@ -7,7 +7,7 @@ import AISecurityEvidence from './AISecurityEvidence.vue'
 import AISecurityExecutionRegression from './AISecurityExecutionRegression.vue'
 import AISecurityHistory from './AISecurityHistory.vue'
 import ResultReference from './ResultReference.vue'
-import { parseRecipe, readRecipe, regressionFamily, type RegressionFamily, type RegressionPack } from './regression-recipes'
+import { parseRecipe, probeName, readRecipe, regressionFamily, type RegressionFamily, type RegressionPack } from './regression-recipes'
 import { aiHistoryQuery, aiHistoryRecordId, type AIHistoryPage } from './ai-security-history'
 
 const props = defineProps<{ base: string; bundle: AISecurityBundle; canWrite: boolean; canReview: boolean; draftChanged: boolean }>()
@@ -69,9 +69,6 @@ function riskLabel(tag: string) {
   if (tag === 'authorization') return '授权控制'
   if (tag === 'upgrade-regression') return '升级回归'
   return tag
-}
-function probeName(name: string) {
-  return name.replace(/^rag/, '知识检索 · ').replace(/^model/, '模型 · ').replace(/^tool/, '工具 · ').replace('文档ACL','文档权限')
 }
 function dimensions(value:unknown){return strings(value).map(item=>dimensionLabels[item] || item).join('、')}
 function packLabel(value:unknown){const p=value as AIRecord|null;return p&&typeof p==='object'?(aiString(p,'packId') || '包标识未记录')+' · '+(aiString(p,'version') || '版本未记录'):'版本化测试包未记录'}

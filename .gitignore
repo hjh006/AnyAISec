@@ -38,3 +38,5 @@ __pycache__/
 /governance/static/extensions/*.zip
 /governance/static/downloads/scarlet-macos-discovery.zip
 /governance/static/downloads/scarlet-macos-discovery.pkg
+
+/extension/browser-ai-dlp/node_modules/
